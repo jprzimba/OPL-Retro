@@ -1,15 +1,13 @@
 # Open PS2 Loader
 
-![logo](https://github.com/ps2homebrew/Open-PS2-Loader/blob/master/gfx/logo.png)
+![logo](https://github.com/jprzimba/OPL-Retro/blob/main/gfx/logo.png)
 
 Copyright 2013, Ifcaro & jimmikaelkael  
 Licensed under Academic Free License version 3.0  
 Review the LICENSE file for further details.  
 
-[![CI](https://github.com/ps2homebrew/Open-PS2-Loader/actions/workflows/compilation.yml/badge.svg?branch=master)](https://github.com/ps2homebrew/Open-PS2-Loader/actions/workflows/compilation.yml)
-[![Codacy Badge](https://app.codacy.com/project/badge/Grade/99032a6a180243bfa0d0e23efeb0608d)](https://www.codacy.com/gh/ps2homebrew/Open-PS2-Loader/dashboard?utm_source=github.com&amp;utm_medium=referral&amp;utm_content=ps2homebrew/Open-PS2-Loader&amp;utm_campaign=Badge_Grade)
+[![CI](https://github.com/jprzimba/OPL-Retro/actions/workflows/compilation.yml/badge.svg?branch=main)](https://github.com/jprzimba/OPL-Retro/actions/workflows/compilation.yml)
 [![Discord](https://img.shields.io/discord/652861436992946216?style=flat&logo=Discord)](https://discord.gg/CVFUa9xh6B)
-[![Mega](https://img.shields.io/badge/Mega-%23D90007.svg?style=flat&logo=Mega&logoColor=white)](https://mega.nz/folder/Ndwi1bAK#oLWNhH_g-h0p4BoT4c556A)
 
 ## Introduction
 
@@ -263,7 +261,7 @@ For example, to use `hdl_dump` to install a game to the expansion port HDD:
 
 To use the NBD server in OPL:
 
-- Grab the latest beta version (OPL 1.1.0 (current stable) has some bugs in the NBD server) - go to the [Releases](https://github.com/ps2homebrew/Open-PS2-Loader/releases) section and grab the one at the top.
+- Grab the latest beta version (OPL 1.1.0 (current stable) has some bugs in the NBD server) - go to the [Releases](https://github.com/jprzimba/OPL-Retro/releases) section and grab the one at the top.
 - Ensure OPL is configured with an IP address (either static or DHCP).
 - Open the menu and select "Start NBD server". Once it's ready, it should update the screen to say "NBD Server running..."
 - Now you can connect with any of the following NBD clients.
@@ -400,7 +398,7 @@ Open PS2 Loader needs the [**latest PS2SDK**](https://github.com/ps2dev/ps2sdk)
   <summary> <b> OPL Archive </b> </summary>
 <p>
 
-Since 05/07/2021, every OPL build dispatched to the release section of this repository will be uploaded to a [MEGA account](https://mega.nz/folder/Ndwi1bAK#oLWNhH_g-h0p4BoT4c556A). You can access the archive by clicking the MEGA badge on the top of this readme.
+Every OPL build dispatched to the release section of this repository is available in the [Releases](https://github.com/jprzimba/OPL-Retro/releases) page of this repository.
 
 </p>
 </details>

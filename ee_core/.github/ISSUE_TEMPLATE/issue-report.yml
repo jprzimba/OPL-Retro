@@ -7,7 +7,7 @@ body:
     attributes:
       value: |
         ### __Disclaimer:__
-        Issue reports for the OPL app that was not downloaded from the official GitHub repo releases section or official Mega mirror are not accepted.
+        Issue reports for the OPL app that was not downloaded from the official GitHub repo releases section are not accepted.
         Issue reports for 3rd party HDD adapters (like Gamestar) are not accepted.
         Issue reports for consoles with installed and enabled modchip are not accepted.
         Before posting the issue confirm that you meet the below requirements.
@@ -18,8 +18,8 @@ body:
       label: Checks
       description: "Check before posting"
       options:
-        - label: I have checked existing [__OPL issues__](https://github.com/ps2homebrew/Open-PS2-Loader/issues) for duplicates and found none
-        - label: I am using the [latest version released](https://github.com/ps2homebrew/Open-PS2-Loader/releases).
+        - label: I have checked existing [__OPL issues__](https://github.com/jprzimba/OPL-Retro/issues) for duplicates and found none
+        - label: I am using the [latest version released](https://github.com/jprzimba/OPL-Retro/releases).
 
   - type: textarea
     id: explanation
@@ -103,4 +103,4 @@ body:
   - type: markdown
     attributes:
       value: |
-        You could also test it on other versions, such as: the [Stable Version](https://github.com/ps2homebrew/Open-PS2-Loader/releases/tag/v1.1.0) or other beta versions available in the [MEGA repository](https://mega.nz/folder/Ndwi1bAK#oLWNhH_g-h0p4BoT4c556A)
+        You could also test it on other versions, such as: the [Stable Version](https://github.com/jprzimba/OPL-Retro/releases) or other beta versions available in the [Releases section](https://github.com/jprzimba/OPL-Retro/releases)
