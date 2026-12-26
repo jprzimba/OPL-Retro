@@ -9,7 +9,7 @@ static void bdm_callback(int cause)
 {
     static SifCmdHeader_t EventCmdData;
 
-    EventCmdData.opt = cause;
+    EventCmdData.opt = cause; 
     sceSifSendCmd(0, &EventCmdData, sizeof(EventCmdData), NULL, NULL, 0);
 }
 
