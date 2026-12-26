@@ -165,9 +165,6 @@ jobs:
     needs: [build, build-variants, build-lang]
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/master'
-    env:
-      USERNAME: ${{ secrets.USERNAME }}
-      PASSWORD: ${{ secrets.PASSWORD }}
     steps:
     - name: git checkout
       uses: actions/checkout@v4
@@ -227,14 +224,4 @@ jobs:
           OPNPS2LD-LANGS.7z
           OPNPS2LD.ELF
 
-    - name: Upload pre-release to Mega
-      if: github.ref == 'refs/heads/master' && env.USERNAME != null
-      uses: Difegue/action-megacmd@master
-      with:
-        args: put -c OPNPS2LD.7z /OPL/Pre-Release/${{ env.OPL_VERSION }}/run_${{ github.run_number }}/
 
-    - name: Upload release to Mega
-      if: startsWith(github.ref, 'refs/tags/v') && env.USERNAME != null
-      uses: Difegue/action-megacmd@master
-      with:
-        args: put -c OPNPS2LD.7z /OPL/Release/${{ env.OPL_VERSION }}/
