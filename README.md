@@ -1,4 +1,4 @@
-# Open PS2 Loader
+# OPL Retro
 
 ![logo](https://github.com/jprzimba/OPL-Retro/blob/main/gfx/logo.png)
 
@@ -11,7 +11,7 @@ Review the LICENSE file for further details.
 
 ## Introduction
 
-Open PS2 Loader (OPL) is a 100% open-source PS2 game and application loader for
+OPL Retro (OPL) is a 100% open-source PS2 game and application loader for
 the PS2 and PS3 video game consoles.
 
 It supports five categories of devices:
@@ -36,7 +36,7 @@ All of the devices mentioned above support multiple file formats, including:
 >[!NOTE]
 OPL is developed continuously - anyone can contribute improvements to the project due to its open-source nature.  
 
-You can visit the Open PS2 Loader forum at:\
+You can visit the OPL forum at:\
 <https://www.psx-place.com/forums/open-ps2-loader-opl.77/>
 
 You can report game compatibility problems at:\
@@ -49,7 +49,7 @@ For an updated compatibility list, you can visit the OPL-CL site at:\
   <summary> <b> Release types </b> </summary>
 <p>
 
-Open PS2 Loader bundle includes several types of the same OPL version. These
+OPL Retro bundle includes several types of the same OPL version. These
 types come with more or fewer features included.
 
 | Type (can be a combination) | Description                                                                             |
@@ -207,7 +207,7 @@ boot=MYAPP.ELF
 Using OPL again as an example:
 
 ```
-title=Open PS2 Loader
+title=OPL Retro
 boot=OPNPS2LD.ELF
 ```
 
@@ -389,7 +389,7 @@ To run OPL, you need an entry point for running PS2 titles. You can use everythi
   <summary> <b> Some notes for DEVS </b> </summary>
 <p>
 
-Open PS2 Loader needs the [**latest PS2SDK**](https://github.com/ps2dev/ps2sdk)
+OPL Retro needs the [**latest PS2SDK**](https://github.com/ps2dev/ps2sdk)
 
 </p>
 </details>
