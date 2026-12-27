@@ -45,6 +45,9 @@ typedef struct
     uint8_t dma_fill_pending;
     uint8_t vblank_active;
     uint8_t scanline;
+    uint8_t hint_counter;
+    uint8_t hblank_flag;
+    uint8_t field;
 } MDVDP;
 
 typedef struct

@@ -120,6 +120,9 @@ void vdp_reset(void)
     memset(g_md.cram, 0, sizeof(g_md.cram));
     memset(g_md.vsram, 0, sizeof(g_md.vsram));
     g_md.vdp.regs[15] = 2;
+    g_md.vdp.regs[10] = 0xFF;
+    g_md.vdp.hint_counter = 0xFF;
+    g_md.vdp.hblank_flag = 0;
 }
 
 int vdp_get_width(void)
@@ -170,6 +173,10 @@ uint16_t vdp_read_ctrl(void)
 
     if (g_md.vdp.vblank_active || !(g_md.vdp.regs[1] & 0x40))
         status |= 0x0008; // VB: vertical blanking (or display disabled)
+    if (g_md.vdp.hblank_flag)
+        status |= 0x0004; // HB: horizontal blanking
+    if (((g_md.vdp.regs[12] & 0x06) == 0x06) && g_md.vdp.field)
+        status |= 0x0010; // interlace field
     if (g_md.vdp.status & 0x80)
         status |= 0x0080; // VINT pending
 
@@ -421,20 +428,26 @@ static int vdp_draw_plane_row(uint8_t *row, int x0, int x1, int y, uint32_t base
     int cur_py = 0;
     uint32_t fixed_base = 0;
     const uint8_t *vram = g_md.vram;
+    int im2 = ((g_md.vdp.regs[12] & 0x06) == 0x06);
+    int py_shift = im2 ? 4 : 3;
+    int py_mask = im2 ? 15 : 7;
+    int tile_mask = im2 ? 0x3FF : 0x7FF;
+    int tile_shift = im2 ? 4 : 3;
+    int vy = im2 ? ((y << 1) | g_md.vdp.field) : y;
 
     if (have_fixed) {
         if (is_window) {
             cur_px = x & 7;
             cur_tile_x = (x >> 3) & mask_x;
-            cur_py = y & 7;
-            fixed_base = base + (uint32_t)(((y >> 3) & mask_y) * cells_w) * 2u;
+            cur_py = vy & py_mask;
+            fixed_base = base + (uint32_t)(((vy >> py_shift) & mask_y) * cells_w) * 2u;
         } else {
             uint32_t offs = (uint32_t)(x - hscroll);
-            int py_total = y + fixed_vscroll;
+            int py_total = vy + fixed_vscroll;
             cur_px = (int)(offs & 7u);
             cur_tile_x = (int)((offs >> 3) & (uint32_t)mask_x);
-            cur_py = py_total & 7;
-            fixed_base = base + (uint32_t)(((py_total >> 3) & mask_y) * cells_w) * 2u;
+            cur_py = py_total & py_mask;
+            fixed_base = base + (uint32_t)(((py_total >> py_shift) & mask_y) * cells_w) * 2u;
         }
     }
 
@@ -450,12 +463,12 @@ static int vdp_draw_plane_row(uint8_t *row, int x0, int x1, int y, uint32_t base
                     if (fentry & 0x8000u)
                         saw_high = 1;
                 } else {
-                    uint16_t ftile = fentry & 0x7FF;
+                    uint16_t ftile = fentry & tile_mask;
                     int fpalette = (fentry >> 13) & 3;
                     int fhflip = (fentry >> 11) & 1;
                     int fvflip = (fentry >> 12) & 1;
-                    int fpy = fvflip ? (7 - cur_py) : cur_py;
-                    uint32_t frow_idx = ((uint32_t)(ftile & 0x7FF) << 3) + (uint32_t)fpy;
+                    int fpy = fvflip ? (py_mask - cur_py) : cur_py;
+                    uint32_t frow_idx = ((uint32_t)ftile << tile_shift) + (uint32_t)fpy;
 
                     {
                         uint32_t widx = frow_idx >> 4;
@@ -537,9 +550,9 @@ static int vdp_draw_plane_row(uint8_t *row, int x0, int x1, int y, uint32_t base
                 chunk = 8 - px;
             tile_x = (int)((offs >> 3) & (uint32_t)mask_x);
             {
-                int py_total = y + vscroll;
-                tile_y = (py_total >> 3) & mask_y;
-                py = py_total & 7;
+                int py_total = vy + vscroll;
+                tile_y = (py_total >> py_shift) & mask_y;
+                py = py_total & py_mask;
             }
             addr = (base + (uint32_t)(tile_y * cells_w + tile_x) * 2u) & 0xFFFFu;
         }
@@ -552,15 +565,15 @@ static int vdp_draw_plane_row(uint8_t *row, int x0, int x1, int y, uint32_t base
             if (entry & 0x8000u)
                 saw_high = 1;
         } else {
-            tile = entry & 0x7FF;
+            tile = entry & tile_mask;
             palette = (entry >> 13) & 3;
             hflip = (entry >> 11) & 1;
             vflip = (entry >> 12) & 1;
 
             if (vflip)
-                py = 7 - py;
+                py = py_mask - py;
             {
-                uint32_t row_idx = ((uint32_t)(tile & 0x7FF) << 3) + (uint32_t)py;
+                uint32_t row_idx = ((uint32_t)tile << tile_shift) + (uint32_t)py;
 
                 tile_row = row_idx << 2;
                 if (!(vdp_tile_nonzero[row_idx >> 4] & (1u << (row_idx & 15u)))) {
@@ -682,6 +695,7 @@ typedef struct
     uint8_t hflip, vflip;
     uint8_t pri;
     uint8_t base_color;
+    uint8_t im2_parity;
 } MDSpriteInfo;
 
 static MDSpriteInfo md_sprites[80];
@@ -717,9 +731,22 @@ static int vdp_collect_sprites_line(uint8_t *sp_buf, int y, int width, int sprit
             uint8_t base_color = sp->base_color;
             int clip_x0 = (sx < 0) ? 0 : sx;
             int clip_x1 = (sx + spr_w > width) ? width : (sx + spr_w);
+            int im2_mode = ((g_md.vdp.regs[12] & 0x06) == 0x06);
 
-            if (sp->vflip)
-                src_y = spr_h - 1 - src_y;
+            if (im2_mode) {
+                int vy_off = (src_y << 1) + sp->im2_parity;
+                int vh = spr_h << 1;
+
+                if (sp->vflip)
+                    vy_off = vh - 1 - vy_off;
+                cell_y = vy_off >> 4;
+                py = vy_off & 15;
+            } else {
+                if (sp->vflip)
+                    src_y = spr_h - 1 - src_y;
+                cell_y = src_y >> 3;
+                py = src_y & 7;
+            }
 
             if (clip_x0 < sp_all_min)
                 sp_all_min = clip_x0;
@@ -738,15 +765,17 @@ static int vdp_collect_sprites_line(uint8_t *sp_buf, int y, int width, int sprit
                     sp_low_max = clip_x1 - 1;
             }
 
-            cell_y = src_y >> 3;
-            py = src_y & 7;
             active_sprite_count++;
 
             for (c = 0; c < w_cells; c++) {
                 int dest_base = sx + c * 8;
                 int src_cell = sp->hflip ? (w_cells - 1 - c) : c;
                 uint16_t tile = (uint16_t)(sp->tile_base + src_cell * h_cells + cell_y);
-                uint32_t tile_row = ((uint32_t)(tile & 0x7FF) << 5) + (uint32_t)py * 4u;
+                uint32_t tile_row;
+                if (im2_mode)
+                    tile_row = ((uint32_t)(tile & 0x3FF) << 6) + (uint32_t)py * 4u;
+                else
+                    tile_row = ((uint32_t)(tile & 0x7FF) << 5) + (uint32_t)py * 4u;
                 int p0 = 0;
                 int p1 = 8;
                 int p;
@@ -914,11 +943,20 @@ static void vdp_draw_plane_panel(uint8_t *row0, int stride, int y0, int count, i
     const uint8_t *vram = g_md.vram;
     int y_end = y0 + count;
     int y = y0;
+    int im2 = ((g_md.vdp.regs[12] & 0x06) == 0x06);
+    int field = g_md.vdp.field;
+    int py_shift = im2 ? 4 : 3;
+    int py_mask = im2 ? 15 : 7;
+    int py_step = im2 ? 2 : 1;
+    int tile_mask = im2 ? 0x3FF : 0x7FF;
+    int tile_shift = im2 ? 4 : 3;
+    int tile_byte_shift = im2 ? 6 : 5;
 
     while (y < y_end) {
-        int py_total = y + fixed_vscroll;
-        int tile_y = (py_total >> 3) & mask_y;
-        int py0 = py_total & 7;
+        int vy = im2 ? ((y << 1) | field) : y;
+        int py_total = vy + fixed_vscroll;
+        int tile_y = (py_total >> py_shift) & mask_y;
+        int py0 = py_total & py_mask;
         int hs = hscrolls[y - y0];
         int seg_end = y + 1;
         int nseg;
@@ -929,9 +967,10 @@ static void vdp_draw_plane_panel(uint8_t *row0, int stride, int y0, int count, i
         int tile_x;
 
         while (seg_end < y_end) {
-            int pt = seg_end + fixed_vscroll;
+            int vy2 = im2 ? ((seg_end << 1) | field) : seg_end;
+            int pt = vy2 + fixed_vscroll;
 
-            if (((pt >> 3) & mask_y) != tile_y)
+            if (((pt >> py_shift) & mask_y) != tile_y)
                 break;
             if (hscrolls[seg_end - y0] != hs)
                 break;
@@ -958,7 +997,7 @@ static void vdp_draw_plane_panel(uint8_t *row0, int stride, int y0, int count, i
                 for (int k = 0; k < nseg; k++)
                     high_flags[(y - y0) + k] = 1;
             } else {
-                uint16_t tile = entry & 0x7FF;
+                uint16_t tile = entry & tile_mask;
                 int palette = (entry >> 13) & 3;
                 int hflip = (entry >> 11) & 1;
                 int vflip = (entry >> 12) & 1;
@@ -966,17 +1005,19 @@ static void vdp_draw_plane_panel(uint8_t *row0, int stride, int y0, int count, i
                 const uint16_t *pair_rev = md_pair_idx_rev[palette];
 
                 if ((px == 0) && (chunk == 8)) {
-                    uint32_t widx = (uint32_t)tile >> 1;
-                    uint32_t bidx = (tile & 1) ? 8u : 0u;
+                    uint32_t rowbase = (uint32_t)tile << tile_shift;
+                    uint32_t widx = rowbase >> 4;
+                    uint32_t bidx = rowbase & 15u;
                     uint32_t nz = (uint32_t)vdp_tile_nonzero[widx] >> bidx;
                     uint32_t op = (uint32_t)vdp_tile_opaque[widx] >> bidx;
 
-                    if (nz & 0xFFu) {
-                        const uint8_t *tdata = vram + ((uint32_t)tile << 5);
+                    if (nz) {
+                        const uint8_t *tdata = vram + ((uint32_t)tile << tile_byte_shift);
                         uint8_t *row = row0 + (size_t)(y - y0) * (size_t)stride;
 
                         for (int k = 0; k < nseg; k++) {
-                            int py = vflip ? (7 - (py0 + k)) : (py0 + k);
+                            int p = py0 + k * py_step;
+                            int py = vflip ? (py_mask - p) : p;
                             uint32_t bm = 1u << py;
                             const uint8_t *tr = tdata + ((uint32_t)py << 2);
 
@@ -1023,16 +1064,18 @@ static void vdp_draw_plane_panel(uint8_t *row0, int stride, int y0, int count, i
                         }
                     }
                 } else {
-                    uint32_t widx = (uint32_t)tile >> 1;
-                    uint32_t bidx = (tile & 1) ? 8u : 0u;
+                    uint32_t rowbase = (uint32_t)tile << tile_shift;
+                    uint32_t widx = rowbase >> 4;
+                    uint32_t bidx = rowbase & 15u;
                     uint32_t nz = (uint32_t)vdp_tile_nonzero[widx] >> bidx;
 
-                    if (nz & 0xFFu) {
-                        const uint8_t *tdata = vram + ((uint32_t)tile << 5);
+                    if (nz) {
+                        const uint8_t *tdata = vram + ((uint32_t)tile << tile_byte_shift);
                         uint8_t *row = row0 + (size_t)(y - y0) * (size_t)stride;
 
                         for (int k = 0; k < nseg; k++) {
-                            int py = vflip ? (7 - (py0 + k)) : (py0 + k);
+                            int p = py0 + k * py_step;
+                            int py = vflip ? (py_mask - p) : p;
 
                             if (nz & (1u << py))
                                 vdp_draw_partial_pixels(row, x, chunk, px, tdata + ((uint32_t)py << 2), hflip, pair,
@@ -1048,6 +1091,55 @@ static void vdp_draw_plane_panel(uint8_t *row0, int stride, int y0, int count, i
         }
         y = seg_end;
     }
+}
+
+static uint8_t vdp_parse_sprites(MDVDP *vdp, int max_sprites)
+{
+    int im2 = ((vdp->regs[12] & 0x06) == 0x06);
+    uint32_t sat_base = (uint32_t)(vdp->regs[5] & 0x7F) << 9;
+    uint8_t sprite_count = 0;
+    int index = 0;
+    int entries_used = 0;
+
+    while ((entries_used < max_sprites) && (index < max_sprites)) {
+        uint32_t base = sat_base + (uint32_t)index * 8;
+        uint16_t raw_y = vram_read16(base);
+        int sy;
+        uint8_t im2_parity = 0;
+        if (im2) {
+            int base_y = (int)(raw_y & 0x3FF) - 258 - (int)vdp->field;
+            sy = (base_y >= 0) ? ((base_y + 1) >> 1) : (base_y / 2);
+            im2_parity = (uint8_t)((raw_y - vdp->field) & 1);
+        } else {
+            sy = (int)(raw_y & 0x1FF) - 128;
+        }
+        uint16_t link_size = vram_read16(base + 2);
+        int size_field = link_size >> 8;
+        int link = link_size & 0x7F;
+        uint16_t attr = vram_read16(base + 4);
+        int sx = (int)(vram_read16(base + 6) & 0x1FF) - 128;
+        int w_cells = ((size_field >> 2) & 3) + 1;
+        int h_cells = (size_field & 3) + 1;
+        MDSpriteInfo *sp = &md_sprites[sprite_count++];
+
+        sp->sy = (int16_t)sy;
+        sp->sx = (int16_t)sx;
+        sp->spr_w = (int16_t)(w_cells * 8);
+        sp->spr_h = (int16_t)(h_cells * 8);
+        sp->tile_base = (uint16_t)(attr & (im2 ? 0x3FF : 0x7FF));
+        sp->w_cells = (uint8_t)w_cells;
+        sp->h_cells = (uint8_t)h_cells;
+        sp->hflip = (uint8_t)((attr >> 11) & 1);
+        sp->vflip = (uint8_t)((attr >> 12) & 1);
+        sp->pri = (uint8_t)((attr & 0x8000) ? 0x80 : 0);
+        sp->base_color = (uint8_t)((((attr >> 13) & 3) << 4) | sp->pri);
+        sp->im2_parity = im2_parity;
+        entries_used++;
+        if (link == 0)
+            break;
+        index = link;
+    }
+    return sprite_count;
 }
 
 void vdp_render_frame(uint8_t *framebuffer, int stride)
@@ -1104,40 +1196,7 @@ void vdp_render_frame(uint8_t *framebuffer, int stride)
             break;
     }
 
-    uint8_t sprite_count = 0;
-    {
-        int index = 0;
-        int entries_used = 0;
-
-        while ((entries_used < max_sprites) && (index < max_sprites)) {
-            uint32_t base = sat_base + (uint32_t)index * 8;
-            int sy = (int)(vram_read16(base) & 0x1FF) - 128;
-            uint16_t link_size = vram_read16(base + 2);
-            int size_field = link_size >> 8;
-            int link = link_size & 0x7F;
-            uint16_t attr = vram_read16(base + 4);
-            int sx = (int)(vram_read16(base + 6) & 0x1FF) - 128;
-            int w_cells = ((size_field >> 2) & 3) + 1;
-            int h_cells = (size_field & 3) + 1;
-            MDSpriteInfo *sp = &md_sprites[sprite_count++];
-
-            sp->sy = (int16_t)sy;
-            sp->sx = (int16_t)sx;
-            sp->spr_w = (int16_t)(w_cells * 8);
-            sp->spr_h = (int16_t)(h_cells * 8);
-            sp->tile_base = (uint16_t)(attr & 0x7FF);
-            sp->w_cells = (uint8_t)w_cells;
-            sp->h_cells = (uint8_t)h_cells;
-            sp->hflip = (uint8_t)((attr >> 11) & 1);
-            sp->vflip = (uint8_t)((attr >> 12) & 1);
-            sp->pri = (uint8_t)((attr & 0x8000) ? 0x80 : 0);
-            sp->base_color = (uint8_t)((((attr >> 13) & 3) << 4) | sp->pri);
-            entries_used++;
-            if (link == 0)
-                break;
-            index = link;
-        }
-    }
+    uint8_t sprite_count = vdp_parse_sprites(vdp, max_sprites);
 
     if (!(vdp->regs[1] & 0x40)) {
         for (int y = 0; y < height; y++)
@@ -1732,25 +1791,200 @@ void md_machine_reset(void)
     md_sound_reset();
 }
 
+
+static void vdp_render_scanline_now(uint8_t *framebuffer, int stride, int y)
+{
+    MDVDP *vdp = &g_md.vdp;
+    int width = vdp_get_width();
+    int h40 = (width == 320);
+    int plane_cells_w = 32;
+    int plane_cells_h = 32;
+    uint32_t hscroll_base = (uint32_t)(vdp->regs[13] & 0x7F) << 10;
+    uint32_t plane_a_base = (uint32_t)(vdp->regs[2] & 0x38) << 10;
+    uint32_t plane_b_base = (uint32_t)(vdp->regs[4] & 0x07) << 13;
+    uint32_t window_base = (uint32_t)(vdp->regs[3] & (h40 ? 0x3C : 0x3E)) << 10;
+    int win_w = h40 ? 64 : 32;
+    int win_x = (vdp->regs[17] & 0x1F) << 4;
+    int win_y = (vdp->regs[18] & 0x1F) << 3;
+    int win_hdir = (vdp->regs[17] & 0x80) != 0;
+    int win_vdir = (vdp->regs[18] & 0x80) != 0;
+    int max_sprites = h40 ? 80 : 64;
+    int max_line_sprites = h40 ? 20 : 16;
+    int hscroll_mode = vdp->regs[11] & 3;
+    int vsram_scroll = (vdp->regs[11] & 4) != 0;
+    int fixed_vscroll_a = vsram_scroll ? 0 : (g_md.vsram[0] & 0x3FF);
+    int fixed_vscroll_b = vsram_scroll ? 0 : (g_md.vsram[1] & 0x3FF);
+    uint8_t bg = vdp->regs[7] & 0x3F;
+    uint8_t sp_buf[MD_SCREEN_MAX_W];
+    uint8_t *row = &framebuffer[y * stride];
+    int scroll_line = (hscroll_mode == 3) ? y : ((hscroll_mode == 2) ? (y & ~7) : 0);
+    int hscroll_a = vram_read16(hscroll_base + (uint32_t)scroll_line * 4) & 0x3FF;
+    int hscroll_b = vram_read16(hscroll_base + (uint32_t)scroll_line * 4 + 2) & 0x3FF;
+    int sp_low = 0, sp_high = 0;
+    int sp_low_min = width, sp_low_max = -1;
+    int sp_high_min = width, sp_high_max = -1;
+    int win_v = ((y < win_y) != (win_vdir != 0));
+    int wx0 = 0, wx1 = 0;
+    uint8_t sprite_count;
+
+    if (!md_pair_idx_ready)
+        md_init_pair_index();
+
+    switch (vdp->regs[16] & 3) {
+        case 1:
+            plane_cells_w = 64;
+            break;
+        case 3:
+            plane_cells_w = 128;
+            break;
+        default:
+            plane_cells_w = 32;
+            break;
+    }
+    switch ((vdp->regs[16] >> 4) & 3) {
+        case 1:
+            plane_cells_h = 64;
+            break;
+        case 3:
+            plane_cells_h = 128;
+            break;
+        default:
+            plane_cells_h = 32;
+            break;
+    }
+
+    if (!(vdp->regs[1] & 0x40)) {
+        vdp_fill_row(row, width, bg);
+        return;
+    }
+
+    vdp_fill_row(row, width, bg);
+    memset(sp_buf, 0, (size_t)width);
+    sprite_count = vdp_parse_sprites(vdp, max_sprites);
+    {
+        int dummy_min, dummy_max;
+        int flags = vdp_collect_sprites_line(sp_buf, y, width, sprite_count, max_line_sprites,
+                                             &sp_low_min, &sp_low_max, &sp_high_min, &sp_high_max,
+                                             &dummy_min, &dummy_max);
+        sp_low = flags & 1;
+        sp_high = (flags >> 1) & 1;
+    }
+    if (!win_v) {
+        if (!win_hdir) {
+            wx0 = 0;
+            wx1 = win_x;
+        } else {
+            wx0 = win_x;
+            wx1 = width;
+        }
+        if (wx0 < 0)
+            wx0 = 0;
+        if (wx1 > width)
+            wx1 = width;
+    }
+    {
+        int high_b = 0, high_a = 0;
+        for (int pass = 0; pass < 2; pass++) {
+            int need_sprites = (pass == 0) ? sp_low : sp_high;
+            if ((pass == 1) && !high_b && !high_a && !need_sprites)
+                break;
+            if ((pass == 0) || high_b) {
+                int hb = vdp_draw_plane_row(row, 0, width, y, plane_b_base, plane_cells_w, plane_cells_h,
+                                            hscroll_b, fixed_vscroll_b, vsram_scroll, 1, 0, pass);
+                if (pass == 0)
+                    high_b = hb;
+            }
+            if ((pass == 0) || high_a) {
+                int ha = 0;
+                if (win_v) {
+                    ha = vdp_draw_plane_row(row, 0, width, y, window_base, win_w, plane_cells_h, 0, 0, 0, 0, 1, pass);
+                } else if (wx1 > wx0) {
+                    if (wx0 > 0)
+                        ha |= vdp_draw_plane_row(row, 0, wx0, y, plane_a_base, plane_cells_w, plane_cells_h,
+                                                 hscroll_a, fixed_vscroll_a, vsram_scroll, 0, 0, pass);
+                    ha |= vdp_draw_plane_row(row, wx0, wx1, y, window_base, win_w, plane_cells_h, 0, 0, 0, 0, 1, pass);
+                    if (wx1 < width)
+                        ha |= vdp_draw_plane_row(row, wx1, width, y, plane_a_base, plane_cells_w, plane_cells_h,
+                                                 hscroll_a, fixed_vscroll_a, vsram_scroll, 0, 0, pass);
+                } else {
+                    ha = vdp_draw_plane_row(row, 0, width, y, plane_a_base, plane_cells_w, plane_cells_h,
+                                            hscroll_a, fixed_vscroll_a, vsram_scroll, 0, 0, pass);
+                }
+                if (pass == 0)
+                    high_a = ha;
+            }
+            if (need_sprites) {
+                int sx0 = (pass == 0) ? sp_low_min : sp_high_min;
+                int sx1 = (pass == 0) ? sp_low_max : sp_high_max;
+                for (int x = sx0; x <= sx1; x++) {
+                    uint8_t v = sp_buf[x];
+                    if (v && ((int)(v >> 7) == pass))
+                        row[x] = v & 0x3F;
+                }
+            }
+        }
+    }
+}
+
 void md_run_frame(uint8_t *framebuffer, int stride)
 {
     MDVDP *vdp = &g_md.vdp;
+    int rendered_inline = 0;
 
     md_sound_begin_frame();
+    if ((vdp->regs[12] & 0x06) == 0x06)
+        vdp->field ^= 1;
+    else
+        vdp->field = 0;
     vdp->vblank_active = 0;
     vdp->status &= ~0x80;
     g_md.io_cycle_base = g_md.frame_cycle;
-    m68k_run(104000);
+    if (vdp->regs[0] & 0x10) {
+        int height = vdp_get_height();
+        int base_cycles = 104000 / height;
+        int extra = 104000 - base_cycles * height;
+        int carry = 0;
 
+        vdp->hint_counter = vdp->regs[10];
+        rendered_inline = 1;
+        for (int y = 0; y < height; y++) {
+            int line_cycles = base_cycles + ((y < extra) ? 1 : 0);
+            int target;
+
+            if (vdp->hint_counter == 0) {
+                vdp->hint_counter = vdp->regs[10];
+                if (vdp->regs[0] & 0x10)
+                    m68k_set_irq(4);
+            } else {
+                vdp->hint_counter--;
+            }
+            target = line_cycles - carry;
+            if (target < 1)
+                target = 1;
+            vdp->hblank_flag = 1;
+            m68k_run(target);
+            carry = g_md.cpu.cycles - target;
+            if (carry < 0)
+                carry = 0;
+            vdp_render_scanline_now(framebuffer, stride, y);
+        }
+    } else {
+        vdp->hblank_flag = 0;
+        m68k_run(104000);
+    }
+
+    vdp->hblank_flag = 0;
     vdp->vblank_active = 1;
     vdp->status |= 0x80;
     if (vdp->regs[1] & 0x20)
         m68k_set_irq(6);
+    md_sound_z80_vblank();
     g_md.io_cycle_base = g_md.frame_cycle + 104000;
     m68k_run(24000);
     g_md.frame_cycle += 128000;
 
-    vdp_render_frame(framebuffer, stride);
+    if (!rendered_inline)
+        vdp_render_frame(framebuffer, stride);
 
     vdp->vblank_active = 0;
     vdp->status &= ~0x80;

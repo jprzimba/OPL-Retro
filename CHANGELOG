@@ -8,6 +8,15 @@
 
 === Changelog ===
 
+==== Version 1.0.1 ====
+RETRO:
+* Improved Mega Drive audio and performance for Sonic 1, 2 and 3.
+* Added HBlank and Z80 interrupt support to the Mega Drive emulator core.
+
+GENERAL:
+* Updated README workflow badges.
+* Bumped project version to 1.0.1.
+
 ==== Version 1.0.0 ====
 Based on Open PS2 Loader 1.2.0 Beta.
 
