@@ -1,0 +1,40 @@
+name: Build OPL (Full Features)
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: ghcr.io/ps2homebrew/ps2homebrew:main
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Prepare repository
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git fetch --prune --unshallow
+
+      - name: Get OPL version
+        run: echo "OPL_VERSION=$(make oplversion)" >> $GITHUB_ENV
+
+      - name: Compile OPL with all features
+        run: make --trace clean EXTRA_FEATURES=1 PADEMU=1 release
+
+      - name: Pack language files
+        run: sh ./lng_pack.sh
+
+      - name: Upload OPL ELF and languages
+        uses: actions/upload-artifact@v4
+        with:
+          name: OPNPS2LD-full-${{ env.OPL_VERSION }}
+          path: |
+            OPNPS2LD-${{ env.OPL_VERSION }}.ELF
+            OPNPS2LD.ELF
+            OPNPS2LD-LANGS-${{ env.OPL_VERSION }}.zip
+            lng/lang_*.lng
+          if-no-files-found: error
+          retention-days: 90
