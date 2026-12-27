@@ -1,7 +1,6 @@
 #include "md.h"
 
-enum
-{
+enum {
     EA_DN = 0,
     EA_AN,
     EA_MEM,
@@ -790,8 +789,7 @@ static void do_addx(M68K *cpu, uint16_t op, int subtract, int size)
     if (mode == 0) {
         uint32_t dst = cpu->d[reg1] & size_mask(size);
         uint32_t src = cpu->d[reg2] & size_mask(size);
-        uint32_t res = subtract ? sub_flags(cpu, dst, src, flag_get(cpu, FLAG_X), size, 1)
-                                : add_flags(cpu, dst, src, flag_get(cpu, FLAG_X), size, 1);
+        uint32_t res = subtract ? sub_flags(cpu, dst, src, flag_get(cpu, FLAG_X), size, 1) : add_flags(cpu, dst, src, flag_get(cpu, FLAG_X), size, 1);
         set_dreg(cpu, reg1, size, res);
     } else {
         int step = size_step(size);
@@ -811,8 +809,7 @@ static void do_addx(M68K *cpu, uint16_t op, int subtract, int size)
             src = md_read32(sa);
             dst = md_read32(da);
         }
-        res = subtract ? sub_flags(cpu, dst, src, flag_get(cpu, FLAG_X), size, 1)
-                       : add_flags(cpu, dst, src, flag_get(cpu, FLAG_X), size, 1);
+        res = subtract ? sub_flags(cpu, dst, src, flag_get(cpu, FLAG_X), size, 1) : add_flags(cpu, dst, src, flag_get(cpu, FLAG_X), size, 1);
         if (size == 0)
             md_write8(da, (uint8_t)res);
         else if (size == 1)
@@ -1135,7 +1132,7 @@ static void exec_op(M68K *cpu, uint16_t op, uint32_t op_pc)
                 uint32_t v = (uint32_t)(int32_t)(int16_t)cpu->d[reg];
                 set_dreg(cpu, reg, 2, v);
                 set_logic_flags(cpu, v, 2);
-            } else if (((op & 0xFB80) == 0x4880) || ((op & 0xFB80) == 0x4C80)) {
+            } else if ((op & 0xFB80) == 0x4880) {
                 do_movem(cpu, op);
             } else if (op == 0x4AFC) {
                 m68k_exception(cpu, 4);
@@ -1165,7 +1162,6 @@ static void exec_op(M68K *cpu, uint16_t op, uint32_t op_pc)
         case 0x5: {
             int size = (op >> 6) & 3;
             if (size == 3) {
-                int cc = (op >> 8) & 0xF;
                 int mode = (op >> 3) & 7;
                 if (mode == 1) {
                     do_dbcc(cpu, op);
@@ -1191,8 +1187,7 @@ static void exec_op(M68K *cpu, uint16_t op, uint32_t op_pc)
                     uint32_t val, res;
                     ea = ea_parse(cpu, mode, reg, size);
                     val = ea_read(cpu, &ea, size);
-                    res = sub ? sub_flags(cpu, val, (uint32_t)data, 0, size, 0)
-                              : add_flags(cpu, val, (uint32_t)data, 0, size, 0);
+                    res = sub ? sub_flags(cpu, val, (uint32_t)data, 0, size, 0) : add_flags(cpu, val, (uint32_t)data, 0, size, 0);
                     ea_write(cpu, &ea, size, res);
                 }
             }
@@ -1325,8 +1320,7 @@ static void exec_op(M68K *cpu, uint16_t op, uint32_t op_pc)
                 EA ea = ea_parse(cpu, (op >> 3) & 7, op & 7, size);
                 uint32_t src = ea_read(cpu, &ea, size);
                 uint32_t dst = cpu->d[reg] & size_mask(size);
-                uint32_t res = is_sub ? sub_flags(cpu, dst, src, 0, size, 0)
-                                      : add_flags(cpu, dst, src, 0, size, 0);
+                uint32_t res = is_sub ? sub_flags(cpu, dst, src, 0, size, 0) : add_flags(cpu, dst, src, 0, size, 0);
                 set_dreg(cpu, reg, size, res);
             } else {
                 int size = opmode - 4;
@@ -1337,8 +1331,7 @@ static void exec_op(M68K *cpu, uint16_t op, uint32_t op_pc)
                     EA ea = ea_parse(cpu, mode, op & 7, size);
                     uint32_t src = cpu->d[reg] & size_mask(size);
                     uint32_t dst = ea_read(cpu, &ea, size);
-                    uint32_t res = is_sub ? sub_flags(cpu, dst, src, 0, size, 0)
-                                          : add_flags(cpu, dst, src, 0, size, 0);
+                    uint32_t res = is_sub ? sub_flags(cpu, dst, src, 0, size, 0) : add_flags(cpu, dst, src, 0, size, 0);
                     ea_write(cpu, &ea, size, res);
                 }
             }

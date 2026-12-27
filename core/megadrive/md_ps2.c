@@ -4,6 +4,7 @@
 #include "include/util.h"
 #include "include/debug.h"
 #include "include/lang.h"
+#include "include/ioman.h"
 
 #include "md.h"
 #include "megadrive.h"
