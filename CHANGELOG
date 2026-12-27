@@ -8,7 +8,9 @@
 
 === Changelog ===
 
-==== Version 1.0.2 ====
+==== Version 1.0.0 ====
+Based on Open PS2 Loader 1.2.0 Beta.
+
 RETRO:
 * Fixed 68000 immediate-to-SR/CCR semantics and supervisor/user stack pointer switching.
 * Added Super Street Fighter II mapper support and non-power-of-two ROM mapping, fixing Super Street Fighter II boot and multitasking.
@@ -16,29 +18,13 @@ RETRO:
 * Restored 60 FPS headroom on PS2 by keeping the Z80/audio hot path within the EE instruction cache.
 * Optimized PS2 Mega Drive audio/rendering with compact Z80/YM2612 hot paths, restored Z80 opcode fast paths for Shinobi III 60 FPS headroom and 256-wide framebuffer uploads.
 * Set Mega Drive playback to full master volume and added a saturated playback-stage gain so game audio better matches OPL menu and TV loudness.
-* Made the Mega Drive diagnostics overlay start hidden and toggle with Select.
-
-GENERAL:
-* Bumped project version to 1.0.2.
-
-==== Version 1.0.1 ====
-RETRO:
 * Improved Mega Drive audio and performance for Sonic 1, 2 and 3.
 * Added HBlank, Z80 interrupt and interlace mode 2 support to the Mega Drive emulator core.
 * Fixed Z80 DD/FD prefix register handling (IXH/IXL/IYH/IYL), restoring Sonic 2, Sonic 3 and Sonic & Knuckles music and sound effects.
 * Fixed standalone Sonic & Knuckles boot by exposing the empty lock-on slot as open bus.
 * Added Mega Drive ROM loading from `.zip`, `.rar` and `.7z` archives.
 * Fixed controller port bit 7 and 6-button pad phase 3 data.
-
-GENERAL:
-* Updated README workflow badges.
-* Added `jprzimba` to CREDITS and documented the per-PR version bump rule in AGENTS.md.
-* Bumped project version to 1.0.1.
-
-==== Version 1.0.0 ====
-Based on Open PS2 Loader 1.2.0 Beta.
-
-RETRO:
+* Made the Mega Drive diagnostics overlay start hidden and toggle with Select.
 * Added the RETRO tab with its own icon and updated tab strip graphics for five tabs.
 * Added a built-in Mega Drive/Genesis emulator under `core/megadrive` (no external emulator ELF required).
 * Added ROM scanning in `RETRO/megadrive` for `.bin`, `.md`, and `.smd` files.
@@ -48,6 +34,8 @@ RETRO:
 
 GENERAL:
 * Added `AGENTS.md` with repository and PR language guidelines.
+* Updated README workflow badges.
+* Added `jprzimba` to CREDITS and documented the per-PR version bump rule in AGENTS.md.
 * Updated language strings and project version to 1.0.0.
 
 ==== Version 0.9.3 ====
