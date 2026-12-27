@@ -126,7 +126,13 @@ void vdp_write_data(uint16_t value)
 
 uint16_t vdp_read_ctrl(void)
 {
-    uint16_t status = 0xD200 | (g_md.vdp.status & 0x80);
+    uint16_t status = 0x3600; // FIFO empty + constant status bits
+
+    if (g_md.vdp.vblank_active || !(g_md.vdp.regs[1] & 0x40))
+        status |= 0x0008; // VB: vertical blanking (or display disabled)
+    if (g_md.vdp.status & 0x80)
+        status |= 0x0080; // VINT pending
+
     return status;
 }
 
@@ -405,9 +411,9 @@ void vdp_render_frame(uint16_t *framebuffer, int stride)
             int vsram_scroll = (vdp->regs[11] & 4) != 0;
             for (int x = 0; x < width; x++) {
                 int vscroll_a, vscroll_b;
-                int win_h = win_hdir ? (x < win_x) : (x >= win_x);
-                int win_v = win_vdir ? (y < win_y) : (y >= win_y);
-                int use_window = win_h && win_v;
+                int win_h = ((x < win_x) != (win_hdir != 0));
+                int win_v = ((y < win_y) != (win_vdir != 0));
+                int use_window = win_h || win_v;
                 PlanePixel a, b;
                 uint8_t color = backdrop;
 
@@ -565,7 +571,7 @@ uint8_t md_read8(uint32_t address)
         return 0;
     }
     if ((addr >= 0xC00000) && (addr < 0xC00020)) {
-        uint32_t a = addr & 0x1E;
+        uint32_t a = addr & 0x1C;
         if (a == 0x00)
             return (uint8_t)vdp_read_data();
         if (a == 0x04)
@@ -585,7 +591,7 @@ uint16_t md_read16(uint32_t address)
     uint8_t hi, lo;
 
     if ((addr >= 0xC00000) && (addr < 0xC00020)) {
-        uint32_t a = addr & 0x1E;
+        uint32_t a = addr & 0x1C;
         if (a == 0x00)
             return vdp_read_data();
         if (a == 0x04)
@@ -630,7 +636,7 @@ void md_write8(uint32_t address, uint8_t value)
         return;
     }
     if ((addr >= 0xC00000) && (addr < 0xC00020)) {
-        uint32_t a = addr & 0x1E;
+        uint32_t a = addr & 0x1C;
         if (a == 0x00)
             vdp_write_data(value);
         else if (a == 0x04)
@@ -649,7 +655,7 @@ void md_write16(uint32_t address, uint16_t value)
     uint32_t addr = address & 0xFFFFFF;
 
     if ((addr >= 0xC00000) && (addr < 0xC00020)) {
-        uint32_t a = addr & 0x1E;
+        uint32_t a = addr & 0x1C;
         if (a == 0x00)
             vdp_write_data(value);
         else if (a == 0x04)
@@ -711,9 +717,11 @@ void md_run_frame(uint16_t *framebuffer, int stride)
 {
     MDVDP *vdp = &g_md.vdp;
 
+    vdp->vblank_active = 0;
     vdp->status &= ~0x80;
     m68k_run(104000);
 
+    vdp->vblank_active = 1;
     vdp->status |= 0x80;
     if (vdp->regs[1] & 0x20)
         m68k_set_irq(6);
@@ -721,6 +729,7 @@ void md_run_frame(uint16_t *framebuffer, int stride)
 
     vdp_render_frame(framebuffer, stride);
 
+    vdp->vblank_active = 0;
     vdp->status &= ~0x80;
     g_md.cpu.pending_irq = 0;
 }

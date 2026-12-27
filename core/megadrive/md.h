@@ -38,6 +38,7 @@ typedef struct
     uint8_t status;
     uint8_t read_buffer;
     uint8_t dma_fill_pending;
+    uint8_t vblank_active;
     uint8_t scanline;
 } MDVDP;
 

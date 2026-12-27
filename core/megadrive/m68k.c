@@ -563,14 +563,14 @@ static void do_movem(M68K *cpu, uint16_t op)
         uint32_t addr;
         if (mode == 4) {
             addr = cpu->a[reg];
-            for (int bit = 15; bit >= 0; bit--) {
+            for (int bit = 0; bit < 16; bit++) {
                 if (!(mask & (1u << bit)))
                     continue;
                 uint32_t val;
-                if (bit >= 8)
-                    val = cpu->d[15 - bit];
-                else
+                if (bit < 8)
                     val = cpu->a[7 - bit];
+                else
+                    val = cpu->d[15 - bit];
                 addr -= step;
                 if (size == 0)
                     md_write8(addr, (uint8_t)val);
@@ -1062,7 +1062,7 @@ static void exec_op(M68K *cpu, uint16_t op, uint32_t op_pc)
                     flag_set(cpu, FLAG_N, 0);
                     m68k_exception(cpu, 6);
                 }
-            } else if ((op & 0xF100) == 0x4000) {
+            } else if ((op & 0xF900) == 0x4000) {
                 int opk = (op >> 9) & 3;
                 int size = (op >> 6) & 3;
 
