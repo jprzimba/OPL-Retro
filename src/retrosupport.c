@@ -567,7 +567,7 @@ static void retroLaunchItem(item_list_t *itemList, int id, config_set_t *configS
     }
 
     deinit(UNMOUNT_EXCEPTION, mode);
-    LoadELFFromFileWithPartitionNoReset(emulatorPath, partition, argc, argv);
+    LoadELFFromFileWithPartition(emulatorPath, partition, argc, argv);
 }
 
 static config_set_t *retroGetConfig(item_list_t *itemList, int id)
