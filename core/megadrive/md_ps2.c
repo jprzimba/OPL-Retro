@@ -15,10 +15,14 @@
 #include "md_sound.h"
 #include "megadrive.h"
 
-#define MD_FB_TEX_WIDTH      320
-#define MD_FB_TEX_HEIGHT     240
-#define MD_AUDIO_SAMPLE_RATE 48000
-#define MD_AUDIO_MAX_SAMPLES 2400
+#define MD_FB_TEX_WIDTH            320
+#define MD_FB_TEX_HEIGHT           240
+#define MD_AUDIO_SAMPLE_RATE       48000
+/* 48 kHz / 59.925 Hz NTSC frame rate; keeps sound locked to the emulated
+ * 68k frame clock instead of using wall-clock time (which feeds slowdown back
+ * into more audio work and makes performance collapse). */
+#define MD_AUDIO_SAMPLES_PER_FRAME 801
+#define MD_AUDIO_MAX_SAMPLES       2400
 
 static uint8_t md_framebuffer[MD_FB_TEX_WIDTH * MD_FB_TEX_HEIGHT] __attribute__((aligned(64)));
 static uint16_t md_clut[256] __attribute__((aligned(64)));
@@ -113,8 +117,6 @@ int megadrive_run(const char *rom_path)
     int clut_dirty = 1;
     uint16_t last_cram[64];
     clock_t fps_start = clock();
-    clock_t audio_last;
-    uint64_t audio_frac = 0;
 
     md_last_error[0] = '\0';
     LOG("MEGADRIVE: Loading ROM '%s'\n", rom_path);
@@ -202,8 +204,6 @@ int megadrive_run(const char *rom_path)
         if (audio_ret != 0)
             LOG("MEGADRIVE: audsrv_set_format failed: %d (%s)\n", audio_ret, audsrv_get_error_string());
     }
-    audio_last = clock();
-
     while (1) {
         int width, height;
 
@@ -218,25 +218,12 @@ int megadrive_run(const char *rom_path)
         md_update_input();
         md_run_frame(md_framebuffer, MD_FB_TEX_WIDTH);
         {
-            clock_t now = clock();
-            uint64_t elapsed = (now > audio_last) ? (uint64_t)(now - audio_last) : 0;
-            if (now > audio_last)
-                audio_last = now;
-            if (elapsed > 0) {
-                uint64_t num = elapsed * MD_AUDIO_SAMPLE_RATE + audio_frac;
-                uint32_t samples = (uint32_t)(num / (uint64_t)CLOCKS_PER_SEC);
-                audio_frac = num % (uint64_t)CLOCKS_PER_SEC;
-                if (samples > MD_AUDIO_MAX_SAMPLES) {
-                    samples = MD_AUDIO_MAX_SAMPLES;
-                    audio_frac = 0;
-                }
-                if (samples > 0) {
-                    int bytes = (int)(samples * 4u);
-                    md_sound_generate(md_audio_buffer, (int)samples);
-                    audsrv_wait_audio(bytes);
-                    audsrv_play_audio((const char *)md_audio_buffer, bytes);
-                }
-            }
+            int samples = MD_AUDIO_SAMPLES_PER_FRAME;
+            int bytes = samples * 4;
+
+            md_sound_generate(md_audio_buffer, samples);
+            audsrv_wait_audio(bytes);
+            audsrv_play_audio((const char *)md_audio_buffer, bytes);
         }
         vdp_get_palette(md_clut);
         for (int i = 0; i < 64; i++) {

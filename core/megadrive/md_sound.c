@@ -6,13 +6,22 @@
 /* Constants                                                                  */
 /* -------------------------------------------------------------------------- */
 
-/* NTSC Mega Drive clocks. */
+/* NTSC Mega Drive clocks.
+ * FM/PSG/DAC are synthesized at half the YM2612 native rate (26.6 kHz) to
+ * keep the PS2 EE within its 60 FPS frame budget; Z80 cycle timing stays exact. */
 #define Z80_CLOCK       3579545u
 #define YM_SAMPLE_RATE  53267u
+#define CHIP_RATE       26633u
 #define OUT_SAMPLE_RATE 48000u
 
+#define Z80_CHIP_BASE (Z80_CLOCK / CHIP_RATE)
+#define Z80_CHIP_FRAC (Z80_CLOCK % CHIP_RATE)
+#define PSG_CHIP_RATE (CHIP_RATE * 16u)
+#define PSG_CHIP_BASE (Z80_CLOCK / PSG_CHIP_RATE)
+#define PSG_CHIP_FRAC (Z80_CLOCK % PSG_CHIP_RATE)
+
 /* Chip sample -> 48 kHz output resampler step in Q16. */
-#define RESAMPLE_STEP_Q16 ((((uint64_t)YM_SAMPLE_RATE) << 16) / OUT_SAMPLE_RATE)
+#define RESAMPLE_STEP_Q16 ((((uint64_t)CHIP_RATE) << 16) / OUT_SAMPLE_RATE)
 
 /* YM2612 envelope attenuation (0.125 dB per unit). */
 #define YM_ENV_QUIET 832
@@ -30,6 +39,7 @@
 /* -------------------------------------------------------------------------- */
 
 static uint32_t z80_acc;
+static int z80_cycle_carry;
 
 typedef struct
 {
@@ -68,15 +78,25 @@ static MD_NOINLINE uint8_t z80_rd_slow(uint16_t addr)
         return (off < g_md.rom_size) ? g_md.rom[off] : 0xFF;
     }
     if (addr < 0x6000)
-        return md_ym2612_read_port((uint8_t)(addr & 3));
+        return 0; /* YM2612 status: never busy, timer flags unused */
     return 0xFF;
 }
 
-static MD_ALWAYS_INLINE uint8_t z80_rd(uint16_t addr)
+static MD_NOINLINE uint8_t z80_rd(uint16_t addr)
 {
     if (addr < 0x4000)
         return g_md.zram[addr & 0x1FFF];
     return z80_rd_slow(addr);
+}
+
+static MD_NOINLINE uint8_t z80_fetch8(void)
+{
+    uint16_t pc = z80.pc;
+
+    z80.pc = (uint16_t)(pc + 1);
+    if (pc < 0x4000)
+        return g_md.zram[pc & 0x1FFF];
+    return z80_rd_slow(pc);
 }
 
 static MD_NOINLINE void z80_wr_slow(uint16_t addr, uint8_t val)
@@ -99,7 +119,7 @@ static MD_NOINLINE void z80_wr_slow(uint16_t addr, uint8_t val)
     }
 }
 
-static MD_ALWAYS_INLINE void z80_wr(uint16_t addr, uint8_t val)
+static MD_NOINLINE void z80_wr(uint16_t addr, uint8_t val)
 {
     if (addr < 0x4000) {
         g_md.zram[addr & 0x1FFF] = val;
@@ -200,12 +220,7 @@ static MD_ALWAYS_INLINE uint8_t *z80_reg8_ptr(int r)
     }
 }
 
-static MD_ALWAYS_INLINE uint8_t z80_fetch8(void)
-{
-    return z80_rd(z80.pc++);
-}
-
-static MD_ALWAYS_INLINE uint16_t z80_fetch16(void)
+static MD_NOINLINE uint16_t z80_fetch16(void)
 {
     uint8_t lo = z80_fetch8();
     uint8_t hi = z80_fetch8();
@@ -443,56 +458,44 @@ static MD_ALWAYS_INLINE uint16_t z80_ea_indexed(int prefix)
     return (uint16_t)(z80_get_hl16(prefix) + (int)d);
 }
 
-static MD_ALWAYS_INLINE int z80_exec(int prefix, uint8_t op)
+static MD_ALWAYS_INLINE uint8_t z80_add_fast(uint8_t val)
+{
+    unsigned a = z80.a;
+    unsigned t = a + (unsigned)val;
+    uint8_t r = (uint8_t)t;
+    uint8_t f = z80_szx[r];
+
+    if (((a & 0x0F) + ((unsigned)val & 0x0F)) > 0x0F)
+        f |= ZF_H;
+    if (t > 0xFF)
+        f |= ZF_C;
+    if ((~(a ^ val) & (a ^ r)) & 0x80)
+        f |= ZF_P;
+    z80.f = f;
+    return r;
+}
+
+static MD_ALWAYS_INLINE uint8_t z80_and_fast(uint8_t val)
+{
+    uint8_t r = (uint8_t)(z80.a & val);
+    z80.f = (uint8_t)(z80_szx[r] | ZF_H | (z80_parity[r] ? ZF_P : 0));
+    return r;
+}
+
+static MD_ALWAYS_INLINE uint8_t z80_or_fast(uint8_t val)
+{
+    uint8_t r = (uint8_t)(z80.a | val);
+    z80.f = (uint8_t)(z80_szx[r] | (z80_parity[r] ? ZF_P : 0));
+    return r;
+}
+
+static MD_NOINLINE int z80_exec_generic(int prefix, uint8_t op)
 {
     int x = op >> 6;
     int y = (op >> 3) & 7;
     int z = op & 7;
     int p = y >> 1;
     int q = y & 1;
-
-    if (op == 0xCB) {
-        uint16_t ea = 0;
-        uint8_t cb, v;
-        int cy, cz, cx, is_mem;
-
-        if (prefix) {
-            ea = z80_ea_indexed(prefix);
-            cb = z80_fetch8();
-            is_mem = 1;
-        } else {
-            cb = z80_fetch8();
-            is_mem = ((cb & 7) == 6);
-            if (is_mem)
-                ea = z80_hl();
-        }
-        cy = (cb >> 3) & 7;
-        cz = cb & 7;
-        cx = cb >> 6;
-        v = is_mem ? z80_rd(ea) : *z80_reg8_ptr(cz);
-
-        if (cx == 1) {
-            uint8_t f = (uint8_t)((z80.f & ZF_C) | ZF_H | (v & (ZF_Y | ZF_X)));
-            if (cy == 7 && (v & 0x80))
-                f |= ZF_S;
-            if (!(v & (1u << cy)))
-                f |= (uint8_t)(ZF_Z | ZF_P);
-            z80.f = f;
-            return is_mem ? (prefix ? 20 : 12) : 8;
-        }
-        if (cx == 0)
-            v = z80_rot_cb(cy, v);
-        else if (cx == 2)
-            v = (uint8_t)(v & ~(1u << cy));
-        else
-            v = (uint8_t)(v | (1u << cy));
-        if (is_mem) {
-            z80_wr(ea, v);
-            return prefix ? 23 : 15;
-        }
-        *z80_reg8_ptr(cz) = v;
-        return 8;
-    }
 
     if (x == 0) {
         switch (z) {
@@ -928,7 +931,394 @@ static MD_NOINLINE int z80_exec_ed(void)
     return 8;
 }
 
-static MD_ALWAYS_INLINE int z80_step(void)
+static MD_ALWAYS_INLINE int z80_exec(int prefix, uint8_t op, int budget)
+{
+    int x = op >> 6;
+    int y = (op >> 3) & 7;
+    int z = op & 7;
+    int p = y >> 1;
+    int q = y & 1;
+
+    if (prefix == 0) {
+        switch (op) {
+            case 0x02:
+                z80_wr(z80_bc(), z80.a);
+                return 7;
+            case 0x03:
+                z80_set_bc((uint16_t)(z80_bc() + 1));
+                return 6;
+            case 0x07: {
+                uint8_t c = (uint8_t)(z80.a >> 7);
+                z80.a = (uint8_t)((z80.a << 1) | c);
+                z80.f = (uint8_t)((z80.f & (ZF_S | ZF_Z | ZF_P)) | (z80.a & (ZF_Y | ZF_X)) | c);
+                return 4;
+            }
+            case 0x0A:
+                z80.a = z80_rd(z80_bc());
+                return 7;
+            case 0x0B:
+                z80_set_bc((uint16_t)(z80_bc() - 1));
+                return 6;
+            case 0x0F: {
+                uint8_t c = (uint8_t)(z80.a & 1);
+                z80.a = (uint8_t)((z80.a >> 1) | (c << 7));
+                z80.f = (uint8_t)((z80.f & (ZF_S | ZF_Z | ZF_P)) | (z80.a & (ZF_Y | ZF_X)) | c);
+                return 4;
+            }
+            case 0x10: {
+                int8_t d = (int8_t)z80_fetch8();
+
+                if (d == -2) {
+                    int taken = (z80.b == 0) ? 255 : ((int)z80.b - 1);
+                    int orig_pc = (int)z80.pc - 2;
+
+                    if ((taken > 0) && (budget >= 13)) {
+                        int k = budget / 13;
+                        int cyc;
+
+                        if (k > taken)
+                            k = taken;
+                        z80.b = (uint8_t)((int)z80.b - k);
+                        cyc = k * 13;
+                        if ((k == taken) && ((budget - cyc) >= 8)) {
+                            z80.b = 0;
+                            z80.pc = (uint16_t)(orig_pc + 2);
+                            cyc += 8;
+                        } else {
+                            z80.pc = (uint16_t)orig_pc;
+                        }
+                        return cyc;
+                    }
+                    if (--z80.b) {
+                        z80.pc = (uint16_t)orig_pc;
+                        return 13;
+                    }
+                    return 8;
+                }
+                if (--z80.b) {
+                    z80.pc = (uint16_t)(z80.pc + (int)d);
+                    return 13;
+                }
+                return 8;
+            }
+            case 0x12:
+                z80_wr(z80_de(), z80.a);
+                return 7;
+            case 0x13:
+                z80_set_de((uint16_t)(z80_de() + 1));
+                return 6;
+            case 0x17: {
+                uint8_t c = (uint8_t)(z80.a >> 7);
+                z80.a = (uint8_t)((z80.a << 1) | ((z80.f & ZF_C) ? 1 : 0));
+                z80.f = (uint8_t)((z80.f & (ZF_S | ZF_Z | ZF_P)) | (z80.a & (ZF_Y | ZF_X)) | c);
+                return 4;
+            }
+            case 0x1A:
+                z80.a = z80_rd(z80_de());
+                return 7;
+            case 0x1B:
+                z80_set_de((uint16_t)(z80_de() - 1));
+                return 6;
+            case 0x1F: {
+                uint8_t c = (uint8_t)(z80.a & 1);
+                z80.a = (uint8_t)((z80.a >> 1) | ((z80.f & ZF_C) ? 0x80 : 0));
+                z80.f = (uint8_t)((z80.f & (ZF_S | ZF_Z | ZF_P)) | (z80.a & (ZF_Y | ZF_X)) | c);
+                return 4;
+            }
+            case 0x20: {
+                int8_t d = (int8_t)z80_fetch8();
+                if (!(z80.f & ZF_Z)) {
+                    z80.pc = (uint16_t)(z80.pc + (int)d);
+                    return 12;
+                }
+                return 7;
+            }
+            case 0x21:
+                z80_set_hl(z80_fetch16());
+                return 10;
+            case 0x22: {
+                uint16_t nn = z80_fetch16();
+                z80_wr(nn, (uint8_t)z80.l);
+                z80_wr((uint16_t)(nn + 1), (uint8_t)z80.h);
+                return 16;
+            }
+            case 0x23:
+                z80_set_hl((uint16_t)(z80_hl() + 1));
+                return 6;
+            case 0x2A: {
+                uint16_t nn = z80_fetch16();
+                z80.h = z80_rd((uint16_t)(nn + 1));
+                z80.l = z80_rd(nn);
+                return 16;
+            }
+            case 0x2B:
+                z80_set_hl((uint16_t)(z80_hl() - 1));
+                return 6;
+            case 0x2F:
+                z80.a = (uint8_t)~z80.a;
+                z80.f = (uint8_t)((z80.f & (ZF_S | ZF_Z | ZF_P | ZF_C)) | (z80.a & (ZF_Y | ZF_X)) | ZF_H | ZF_N);
+                return 4;
+            case 0x32: {
+                uint16_t nn = z80_fetch16();
+                z80_wr(nn, z80.a);
+                return 13;
+            }
+            case 0x37:
+                z80.f = (uint8_t)((z80.f & (ZF_S | ZF_Z | ZF_P | ZF_Y | ZF_X)) | ZF_C);
+                return 4;
+            case 0x3A: {
+                uint16_t nn = z80_fetch16();
+                z80.a = z80_rd(nn);
+                return 13;
+            }
+            case 0x3E:
+                z80.a = z80_fetch8();
+                return 7;
+            case 0x36: {
+                uint8_t n = z80_fetch8();
+                z80_wr(z80_hl(), n);
+                return 10;
+            }
+            case 0x3F:
+                z80.f = (uint8_t)((z80.f & (ZF_S | ZF_Z | ZF_P | ZF_Y | ZF_X)) ^ ZF_C);
+                return 4;
+            case 0x46:
+                z80.b = z80_rd(z80_hl());
+                return 7;
+            case 0x4E:
+                z80.c = z80_rd(z80_hl());
+                return 7;
+            case 0x56:
+                z80.d = z80_rd(z80_hl());
+                return 7;
+            case 0x5E:
+                z80.e = z80_rd(z80_hl());
+                return 7;
+            case 0x7E:
+                z80.a = z80_rd(z80_hl());
+                return 7;
+            case 0x70:
+                z80_wr(z80_hl(), z80.b);
+                return 7;
+            case 0x71:
+                z80_wr(z80_hl(), z80.c);
+                return 7;
+            case 0x72:
+                z80_wr(z80_hl(), z80.d);
+                return 7;
+            case 0x73:
+                z80_wr(z80_hl(), z80.e);
+                return 7;
+            case 0x77:
+                z80_wr(z80_hl(), z80.a);
+                return 7;
+            case 0x79:
+                z80.a = z80.c;
+                return 4;
+            case 0x7A:
+                z80.a = z80.d;
+                return 4;
+            case 0x7B:
+                z80.a = z80.e;
+                return 4;
+            case 0x7C:
+                z80.a = z80.h;
+                return 4;
+            case 0x7D:
+                z80.a = z80.l;
+                return 4;
+            case 0x78:
+                z80.a = z80.b;
+                return 4;
+            case 0x47:
+                z80.b = z80.a;
+                return 4;
+            case 0x4F:
+                z80.c = z80.a;
+                return 4;
+            case 0x57:
+                z80.d = z80.a;
+                return 4;
+            case 0x5F:
+                z80.e = z80.a;
+                return 4;
+            case 0x67:
+                z80.h = z80.a;
+                return 4;
+            case 0x6F:
+                z80.l = z80.a;
+                return 4;
+            case 0x80:
+                z80.a = z80_alu(0, z80.b);
+                return 4;
+            case 0x81:
+                z80.a = z80_alu(0, z80.c);
+                return 4;
+            case 0x82:
+                z80.a = z80_alu(0, z80.d);
+                return 4;
+            case 0x83:
+                z80.a = z80_alu(0, z80.e);
+                return 4;
+            case 0x86:
+                z80.a = z80_alu(0, z80_rd(z80_hl()));
+                return 7;
+            case 0xA0:
+                z80.a = z80_alu(4, z80.b);
+                return 4;
+            case 0xA1:
+                z80.a = z80_alu(4, z80.c);
+                return 4;
+            case 0xA6:
+                z80.a = z80_alu(4, z80_rd(z80_hl()));
+                return 7;
+            case 0xA7:
+                z80.a = z80_and_fast(z80.a);
+                return 4;
+            case 0xAF:
+                z80.a = 0;
+                z80.f = (uint8_t)(ZF_Z | ZF_P);
+                return 4;
+            case 0xB0:
+                z80.a = z80_alu(6, z80.b);
+                return 4;
+            case 0xB1:
+                z80.a = z80_alu(6, z80.c);
+                return 4;
+            case 0xB6:
+                z80.a = z80_alu(6, z80_rd(z80_hl()));
+                return 7;
+            case 0xB7:
+                z80.f = (uint8_t)(z80_szx[z80.a] | (z80_parity[z80.a] ? ZF_P : 0));
+                return 4;
+            case 0xC2: {
+                uint16_t nn = z80_fetch16();
+                if (!(z80.f & ZF_Z))
+                    z80.pc = nn;
+                return 10;
+            }
+            case 0xC3:
+                z80.pc = z80_fetch16();
+                return 10;
+            case 0xC6:
+                z80.a = z80_alu(0, z80_fetch8());
+                return 7;
+            case 0xCA: {
+                uint16_t nn = z80_fetch16();
+                if (z80.f & ZF_Z)
+                    z80.pc = nn;
+                return 10;
+            }
+            case 0xD2: {
+                uint16_t nn = z80_fetch16();
+                if (!(z80.f & ZF_C))
+                    z80.pc = nn;
+                return 10;
+            }
+            case 0xD9: {
+                uint8_t t;
+                t = z80.b;
+                z80.b = z80.b2;
+                z80.b2 = t;
+                t = z80.c;
+                z80.c = z80.c2;
+                z80.c2 = t;
+                t = z80.d;
+                z80.d = z80.d2;
+                z80.d2 = t;
+                t = z80.e;
+                z80.e = z80.e2;
+                z80.e2 = t;
+                t = z80.h;
+                z80.h = z80.h2;
+                z80.h2 = t;
+                t = z80.l;
+                z80.l = z80.l2;
+                z80.l2 = t;
+                return 4;
+            }
+            case 0xDA: {
+                uint16_t nn = z80_fetch16();
+                if (z80.f & ZF_C)
+                    z80.pc = nn;
+                return 10;
+            }
+            case 0xE6:
+                z80.a = z80_alu(4, z80_fetch8());
+                return 7;
+            case 0xEB: {
+                uint8_t t = z80.d;
+                z80.d = z80.h;
+                z80.h = t;
+                t = z80.e;
+                z80.e = z80.l;
+                z80.l = t;
+                return 4;
+            }
+            case 0xFE:
+                (void)z80_alu(7, z80_fetch8());
+                return 7;
+            default:
+                break;
+        }
+    }
+
+    if (op == 0xCB) {
+        uint16_t ea = 0;
+        uint8_t cb, v;
+        int cy, cz, cx, is_mem;
+
+        if (prefix) {
+            ea = z80_ea_indexed(prefix);
+            cb = z80_fetch8();
+            is_mem = 1;
+        } else {
+            cb = z80_fetch8();
+            is_mem = ((cb & 7) == 6);
+            if (is_mem)
+                ea = z80_hl();
+        }
+        cy = (cb >> 3) & 7;
+        cz = cb & 7;
+        cx = cb >> 6;
+        v = is_mem ? z80_rd(ea) : *z80_reg8_ptr(cz);
+
+        if (cx == 1) {
+            uint8_t f = (uint8_t)((z80.f & ZF_C) | ZF_H | (v & (ZF_Y | ZF_X)));
+            if (cy == 7 && (v & 0x80))
+                f |= ZF_S;
+            if (!(v & (1u << cy)))
+                f |= (uint8_t)(ZF_Z | ZF_P);
+            z80.f = f;
+            return is_mem ? (prefix ? 20 : 12) : 8;
+        }
+        if (cx == 0)
+            v = z80_rot_cb(cy, v);
+        else if (cx == 2)
+            v = (uint8_t)(v & ~(1u << cy));
+        else
+            v = (uint8_t)(v | (1u << cy));
+        if (is_mem) {
+            z80_wr(ea, v);
+            return prefix ? 23 : 15;
+        }
+        *z80_reg8_ptr(cz) = v;
+        return 8;
+    }
+
+    if (prefix) {
+        if (((op & 0xC7) == 0x46) && (y != 6)) {
+            uint16_t ea = z80_ea_indexed(prefix);
+            uint8_t v = z80_rd(ea);
+
+            *z80_reg8_ptr(y) = v;
+            return 19;
+        }
+    }
+    return z80_exec_generic(prefix, op);
+}
+
+static MD_ALWAYS_INLINE int z80_step(int budget)
 {
     uint8_t op = z80_fetch8();
     int prefix = 0;
@@ -939,7 +1329,7 @@ static MD_ALWAYS_INLINE int z80_step(void)
     }
     if (op == 0xED)
         return z80_exec_ed();
-    return z80_exec(prefix, op);
+    return z80_exec(prefix, op, budget);
 }
 
 static void z80_reset_cpu(void)
@@ -947,10 +1337,11 @@ static void z80_reset_cpu(void)
     memset(&z80, 0, sizeof(z80));
     z80.sp = 0xFFFF;
     z80.f = ZF_Z;
+    z80_cycle_carry = 0;
 }
 
 /* Fast-forward common Z80 wait/delay loops while preserving their timing. */
-static int z80_fast_delay(int *leftp)
+static MD_NOINLINE int z80_fast_delay(int *leftp)
 {
     int left = *leftp;
     uint16_t pc = z80.pc;
@@ -963,7 +1354,7 @@ static int z80_fast_delay(int *leftp)
 
     taken = (z80.b == 0) ? 255 : ((int)z80.b - 1);
     if ((taken > 0) && (left >= 13)) {
-        k = left / 13;
+        k = (left * 20165) >> 18; /* exact left / 13 for left < 262144 */
         if (k > taken)
             k = taken;
         z80.b = (uint8_t)(z80.b - k);
@@ -985,7 +1376,7 @@ static int z80_fast_delay(int *leftp)
     return 0;
 }
 
-static int z80_fast_poll(int *leftp)
+static MD_NOINLINE int z80_fast_poll(int *leftp)
 {
     int left = *leftp;
     uint16_t pc = z80.pc;
@@ -1068,26 +1459,50 @@ static int z80_fast_poll(int *leftp)
     }
 
     cyc_iter = ldcyc + 4 + cyc_taken;
-    k = left / cyc_iter;
+    k = 0;
+    while (left >= cyc_iter) {
+        left -= cyc_iter;
+        k++;
+    }
     if (k <= 0) {
         z80.a = (uint8_t)olda;
         z80.f = (uint8_t)oldf;
         return 0;
     }
-    *leftp = left - k * cyc_iter;
+    *leftp = left;
     return 1;
 }
 
 static MD_NOINLINE void z80_run_cycles(int cycles)
 {
-    int left = cycles;
+    int left = cycles + z80_cycle_carry;
 
+    z80_cycle_carry = 0;
     if ((left <= 0) || z80.halted)
         return;
-    (void)z80_fast_delay(&left);
-    (void)z80_fast_poll(&left);
+
+    {
+        uint8_t op0 = z80_rd(z80.pc);
+        if (op0 == 0x10) {
+            if ((z80_rd((uint16_t)(z80.pc + 1)) == 0xFE) && z80_fast_delay(&left)) {
+                z80_cycle_carry = left;
+                return;
+            }
+        } else if ((op0 == 0x7E) || (op0 == 0x1A) || (op0 == 0x3A)) {
+            uint16_t tp = (uint16_t)(z80.pc + ((op0 == 0x3A) ? 3 : 1));
+            uint8_t t = z80_rd(tp);
+
+            if (((t == 0xB7) || (t == 0xA7)) && z80_fast_poll(&left)) {
+                z80_cycle_carry = left;
+                return;
+            }
+        }
+    }
+
     while ((left > 0) && !z80.halted)
-        left -= z80_step();
+        left -= z80_step(left);
+    if (!z80.halted && (left > -64))
+        z80_cycle_carry = left;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1117,6 +1532,10 @@ typedef struct
     uint16_t gain;    /* cached gain_tab[vol_out], 0 when silent */
     uint8_t state;    /* 0 off, 1 release, 2 sustain, 3 decay, 4 attack */
     uint8_t key;
+    uint8_t am_enable; /* register 0x60 bit 7 */
+    uint8_t am_shift;  /* channel AMS shift 0..8 */
+    uint8_t eg_id;     /* 0..23 flat slot index */
+    uint8_t eg_bucket; /* current rate shift 0..11, 12 when inactive */
     uint32_t phase;
     uint32_t incr;
     uint32_t eg_pack[4]; /* [0]=rr, [1]=d2r, [2]=d1r, [3]=ar */
@@ -1129,8 +1548,9 @@ typedef struct
     uint8_t kcode;
     uint8_t fb, algo;
     uint8_t pan; /* bit0 = right, bit1 = left */
+    uint8_t pms; /* LFO PM depth 0..7 */
+    uint8_t ams; /* LFO AM shift 0..8 */
     int32_t fb_hist[2];
-    int32_t op1_prev;
     int32_t mem;
 } YMChannel;
 
@@ -1140,7 +1560,6 @@ typedef struct
     uint8_t addr[2];
     uint8_t dac_enable;
     uint8_t dac_data;
-    int32_t dac_prev;
     uint8_t status;
 } YM2612;
 
@@ -1149,7 +1568,13 @@ static int16_t ym_sin_tab[1024];
 static uint16_t ym_gain_tab[YM_ENV_QUIET];
 static uint32_t ym_eg_cnt;
 static int ym_eg_prescale;
-
+static uint32_t ym_eg_masks[12];
+static uint16_t ym_eg_bucket_mask;
+static uint8_t ym_lfo_enabled, ym_lfo_rate, ym_lfo_overflow;
+static uint16_t ym_lfo_timer;
+static uint8_t ym_lfo_cnt, ym_lfo_am, ym_lfo_pm;
+static uint8_t ym_pm_mask;
+static uint32_t ym_am_mask;
 /* Envelope generator tables (from MAME / PicoDrive YM2612 core). */
 #define PACK(a0, a1, a2, a3, a4, a5, a6, a7) \
     ((uint32_t)((a7) << 21 | (a6) << 18 | (a5) << 15 | (a4) << 12 | (a3) << 9 | (a2) << 6 | (a1) << 3 | (a0)))
@@ -1204,11 +1629,62 @@ static const int8_t ym_dt_tab[4][32] = {
 static const uint8_t ym_opn_fktable[16] = {
     0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 3, 3, 3, 3, 3, 3};
 
+/* LFO tables (from Genesis Plus GX / MAME YM2612 core). */
+static const uint8_t ym_lfo_samples_per_step[8] = {108, 77, 71, 67, 62, 44, 8, 5};
+static const uint8_t ym_lfo_ams_depth_shift[4] = {8, 3, 1, 0};
+static const uint8_t ym_lfo_pm_output[7 * 8][8] = {
+    {0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 1, 1, 1, 1}, {0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 1, 1, 1, 1}, {0, 0, 1, 1, 2, 2, 2, 3}, {0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 1}, {0, 0, 0, 0, 1, 1, 1, 1}, {0, 0, 1, 1, 2, 2, 2, 3}, {0, 0, 2, 3, 4, 4, 5, 6}, {0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 1, 1}, {0, 0, 0, 0, 1, 1, 1, 1}, {0, 0, 0, 1, 1, 1, 1, 2}, {0, 0, 1, 1, 2, 2, 2, 3}, {0, 0, 2, 3, 4, 4, 5, 6}, {0, 0, 4, 6, 8, 8, 0xA, 0xC}, {0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 1, 1, 1, 1}, {0, 0, 0, 1, 1, 1, 2, 2}, {0, 0, 1, 1, 2, 2, 3, 3}, {0, 0, 1, 2, 2, 2, 3, 4}, {0, 0, 2, 3, 4, 4, 5, 6}, {0, 0, 4, 6, 8, 8, 0xA, 0xC}, {0, 0, 8, 0xC, 0x10, 0x10, 0x14, 0x18}, {0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 2, 2, 2, 2}, {0, 0, 0, 2, 2, 2, 4, 4}, {0, 0, 2, 2, 4, 4, 6, 6}, {0, 0, 2, 4, 4, 4, 6, 8}, {0, 0, 4, 6, 8, 8, 0xA, 0xC}, {0, 0, 8, 0xC, 0x10, 0x10, 0x14, 0x18}, {0, 0, 0x10, 0x18, 0x20, 0x20, 0x28, 0x30}, {0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 4, 4, 4, 4}, {0, 0, 0, 4, 4, 4, 8, 8}, {0, 0, 4, 4, 8, 8, 0xC, 0xC}, {0, 0, 4, 8, 8, 8, 0xC, 0x10}, {0, 0, 8, 0xC, 0x10, 0x10, 0x14, 0x18}, {0, 0, 0x10, 0x18, 0x20, 0x20, 0x28, 0x30}, {0, 0, 0x20, 0x30, 0x40, 0x40, 0x50, 0x60}};
+
 static uint32_t ym_rate_pack(int idx)
 {
     int sh = ym_eg_rate_shift[idx];
     int sel = ym_eg_rate_select[idx];
     return ym_eg_inc_pack[sel] | ((uint32_t)sh << 24);
+}
+
+static MD_ALWAYS_INLINE int ym_ctz24(uint32_t x)
+{
+    int n = 0;
+
+    if (!(x & 0xFFFFu)) {
+        n += 16;
+        x >>= 16;
+    }
+    if (!(x & 0xFFu)) {
+        n += 8;
+        x >>= 8;
+    }
+    if (!(x & 0xFu)) {
+        n += 4;
+        x >>= 4;
+    }
+    if (!(x & 0x3u)) {
+        n += 2;
+        x >>= 2;
+    }
+    if (!(x & 0x1u))
+        n++;
+    return n;
+}
+
+static MD_ALWAYS_INLINE void ym_slot_sync_bucket(YMSlot *s)
+{
+    uint8_t b = s->state ? (uint8_t)(s->eg_pack[(s->state - 1) & 3] >> 24) : 12;
+
+    if (b != s->eg_bucket) {
+        uint32_t bit = 1u << s->eg_id;
+        if (s->eg_bucket < 12) {
+            ym_eg_masks[s->eg_bucket] &= ~bit;
+            if (!ym_eg_masks[s->eg_bucket])
+                ym_eg_bucket_mask &= (uint16_t) ~(1u << s->eg_bucket);
+        }
+        if (b < 12) {
+            if (!ym_eg_masks[b])
+                ym_eg_bucket_mask |= (uint16_t)(1u << b);
+            ym_eg_masks[b] |= bit;
+        }
+        s->eg_bucket = b;
+    }
 }
 
 static void ym_update_slot_rates(YMSlot *s)
@@ -1223,9 +1699,10 @@ static void ym_update_slot_rates(YMSlot *s)
     s->eg_pack[2] = ym_rate_pack((int)s->d1r_rate + (int)s->ksr);
     s->eg_pack[1] = ym_rate_pack((int)s->d2r_rate + (int)s->ksr);
     s->eg_pack[0] = ym_rate_pack((int)s->rr_rate + (int)s->ksr);
+    ym_slot_sync_bucket(s);
 }
 
-static uint32_t ym_phase_inc(const YMSlot *s, int fn, int blk, int kcode)
+static uint32_t ym_phase_inc(const YMSlot *s, int fn, int blk, int kcode, int lfo_offset)
 {
     int dt = (int)ym_dt_tab[s->dt & 3][kcode];
     int32_t inc;
@@ -1234,14 +1711,43 @@ static uint32_t ym_phase_inc(const YMSlot *s, int fn, int blk, int kcode)
     if (s->dt & 4)
         dt = -dt;
 
-    inc = (int32_t)(((fn << 1) << blk) >> 2);
+    inc = ((fn << 1) + lfo_offset) & 0xFFF;
+    inc = (inc << blk) >> 2;
     inc += dt;
     inc &= (1 << 17) - 1;
 
     mul = (s->mul == 0) ? 1u : ((uint32_t)s->mul * 2u);
     inc = (int32_t)(((uint32_t)inc * mul) >> 1);
-    inc &= (1 << 20) - 1;
-    return ((uint32_t)inc) << 12;
+    /* Native-rate 20-bit phase counter -> 32-bit phase at CHIP_RATE. */
+    return ((uint32_t)inc) << 13;
+}
+
+static int ym_lfo_pm_offset(const YMChannel *ch, int fn)
+{
+    int n = (fn >> 4) & 0x7F;
+    int pm = ym_lfo_pm;
+    int step = (pm & 7) ^ ((pm & 8) ? 7 : 0);
+    int depth = ch->pms;
+    int value = 0;
+    int b;
+
+    for (b = 0; b < 7; b++) {
+        if (n & (1 << b))
+            value += (int)ym_lfo_pm_output[b * 8 + depth][step];
+    }
+    return (pm & 16) ? -value : value;
+}
+
+static void ym_update_channel_incr(YMChannel *ch)
+{
+    int fn = ((int)(ch->fnum_hi & 7) << 8) | (int)ch->fnum_lo;
+    int blk = (ch->fnum_hi >> 3) & 7;
+    int kcode = (blk << 2) | (int)ym_opn_fktable[fn >> 7];
+    int lfo_offset = (ym_lfo_enabled && ch->pms) ? ym_lfo_pm_offset(ch, fn) : 0;
+    int s;
+
+    for (s = 0; s < 4; s++)
+        ch->slot[s].incr = ym_phase_inc(&ch->slot[s], fn, blk, kcode, lfo_offset);
 }
 
 static void ym_update_channel(YMChannel *ch)
@@ -1249,6 +1755,7 @@ static void ym_update_channel(YMChannel *ch)
     int fn = ((int)(ch->fnum_hi & 7) << 8) | (int)ch->fnum_lo;
     int blk = (ch->fnum_hi >> 3) & 7;
     int kcode = (blk << 2) | (int)ym_opn_fktable[fn >> 7];
+    int lfo_offset = (ym_lfo_enabled && ch->pms) ? ym_lfo_pm_offset(ch, fn) : 0;
     int s;
 
     ch->kcode = (uint8_t)kcode;
@@ -1256,7 +1763,7 @@ static void ym_update_channel(YMChannel *ch)
         YMSlot *sl = &ch->slot[s];
         int ksr = kcode >> sl->ksr_bits;
 
-        sl->incr = ym_phase_inc(sl, fn, blk, kcode);
+        sl->incr = ym_phase_inc(sl, fn, blk, kcode, lfo_offset);
         sl->ksr = (uint8_t)ksr;
         ym_update_slot_rates(sl);
     }
@@ -1264,7 +1771,56 @@ static void ym_update_channel(YMChannel *ch)
 
 static MD_ALWAYS_INLINE void ym_update_gain(YMSlot *s)
 {
-    s->gain = (s->vol_out < YM_ENV_QUIET) ? ym_gain_tab[s->vol_out] : 0;
+    unsigned vol = s->vol_out;
+
+    if (s->am_enable)
+        vol += (unsigned)ym_lfo_am >> s->am_shift;
+    s->gain = (vol < YM_ENV_QUIET) ? ym_gain_tab[vol] : 0;
+}
+
+static void ym_refresh_pm_channels(void)
+{
+    uint8_t mask = ym_pm_mask;
+    int c = 0;
+
+    while (mask) {
+        if (mask & 1)
+            ym_update_channel_incr(&ym.ch[c]);
+        mask >>= 1;
+        c++;
+    }
+}
+
+static void ym_refresh_am_gains(void)
+{
+    uint32_t mask = ym_am_mask;
+
+    while (mask) {
+        int i = ym_ctz24(mask);
+        mask &= mask - 1;
+        ym_update_gain(&ym.ch[i >> 2].slot[i & 3]);
+    }
+}
+
+static MD_NOINLINE void ym_lfo_advance(void)
+{
+    int n;
+
+    for (n = 0; n < 2; n++) {
+        ym_lfo_timer++;
+        if (ym_lfo_timer >= ym_lfo_overflow) {
+            ym_lfo_timer = 0;
+            ym_lfo_cnt = (uint8_t)((ym_lfo_cnt + 1) & 127);
+            if (ym_lfo_cnt < 64)
+                ym_lfo_am = (uint8_t)((ym_lfo_cnt ^ 63) << 1);
+            else
+                ym_lfo_am = (uint8_t)((ym_lfo_cnt & 63) << 1);
+            ym_lfo_pm = (uint8_t)(ym_lfo_cnt >> 2);
+            ym_refresh_am_gains();
+            if ((ym_lfo_cnt & 3) == 0)
+                ym_refresh_pm_channels();
+        }
+    }
 }
 
 static void ym_slot_keyon(YMSlot *s)
@@ -1283,6 +1839,7 @@ static void ym_slot_keyon(YMSlot *s)
     }
     s->vol_out = (uint16_t)(s->volume + s->tl);
     ym_update_gain(s);
+    ym_slot_sync_bucket(s);
 }
 
 static void ym_slot_keyoff(YMSlot *s)
@@ -1295,22 +1852,17 @@ static void ym_slot_keyoff(YMSlot *s)
         s->state = 1;
     s->vol_out = (uint16_t)(s->volume + s->tl);
     ym_update_gain(s);
+    ym_slot_sync_bucket(s);
 }
 
-static void ym_eg_tick_slot(YMSlot *s, uint32_t eg_cnt)
+static void ym_eg_tick_slot(YMSlot *s, uint32_t eg_cnt, int sh)
 {
-    uint32_t pack, shift;
+    uint32_t pack;
     int inc_index, inc_val, volume;
-
-    if (s->state == 0)
-        return;
+    uint8_t old_state = s->state;
 
     pack = s->eg_pack[(s->state - 1) & 3];
-    shift = pack >> 24;
-    if (eg_cnt & ((1u << shift) - 1))
-        return;
-
-    inc_index = (int)((pack >> (((eg_cnt >> shift) & 7) * 3)) & 7);
+    inc_index = (int)((pack >> (((eg_cnt >> sh) & 7) * 3)) & 7);
     inc_val = (1 << inc_index) >> 1;
     volume = s->volume;
 
@@ -1324,10 +1876,8 @@ static void ym_eg_tick_slot(YMSlot *s, uint32_t eg_cnt)
             break;
         case 3: /* decay */
             volume += inc_val;
-            if (volume >= (int)s->sl) {
-                volume = (int)s->sl;
+            if (volume >= (int)s->sl)
                 s->state = 2;
-            }
             break;
         case 2: /* sustain */
             volume += inc_val;
@@ -1348,15 +1898,31 @@ static void ym_eg_tick_slot(YMSlot *s, uint32_t eg_cnt)
     s->volume = (uint16_t)volume;
     s->vol_out = (uint16_t)(volume + s->tl);
     ym_update_gain(s);
+    if (s->state != old_state)
+        ym_slot_sync_bucket(s);
 }
 
 static void ym_eg_tick_all(uint32_t eg_cnt)
 {
-    int c, s;
+    uint32_t buckets = ym_eg_bucket_mask;
 
-    for (c = 0; c < 6; c++)
-        for (s = 0; s < 4; s++)
-            ym_eg_tick_slot(&ym.ch[c].slot[s], eg_cnt);
+    while (buckets) {
+        int sh = ym_ctz24(buckets);
+        uint32_t mask;
+
+        buckets &= buckets - 1;
+        if (eg_cnt & ((1u << sh) - 1))
+            continue;
+        mask = ym_eg_masks[sh];
+        while (mask) {
+            int i = ym_ctz24(mask);
+            YMSlot *s;
+
+            mask &= mask - 1;
+            s = &ym.ch[i >> 2].slot[i & 3];
+            ym_eg_tick_slot(s, eg_cnt, sh);
+        }
+    }
 }
 
 static void ym_reset(void)
@@ -1364,13 +1930,26 @@ static void ym_reset(void)
     int c, s;
 
     memset(&ym, 0, sizeof(ym));
+    memset(ym_eg_masks, 0, sizeof(ym_eg_masks));
+    ym_eg_bucket_mask = 0;
     ym_eg_cnt = 0;
     ym_eg_prescale = 0;
     ym.dac_data = 0x80;
+    ym_pm_mask = 0;
+    ym_am_mask = 0;
+    ym_lfo_enabled = 0;
+    ym_lfo_rate = 0;
+    ym_lfo_overflow = 0;
+    ym_lfo_timer = 0;
+    ym_lfo_cnt = 0;
+    ym_lfo_am = 126;
+    ym_lfo_pm = 0;
 
     for (c = 0; c < 6; c++) {
         YMChannel *ch = &ym.ch[c];
         ch->pan = 3;
+        ch->pms = 0;
+        ch->ams = 8;
         for (s = 0; s < 4; s++) {
             YMSlot *sl = &ch->slot[s];
             sl->state = 0;
@@ -1378,6 +1957,10 @@ static void ym_reset(void)
             sl->vol_out = 1023;
             sl->rr_rate = 34;
             sl->ksr_bits = 3;
+            sl->am_enable = 0;
+            sl->am_shift = 8;
+            sl->eg_id = (uint8_t)(c * 4 + s);
+            sl->eg_bucket = 12;
         }
         ym_update_channel(ch);
     }
@@ -1385,15 +1968,15 @@ static void ym_reset(void)
 
 static MD_ALWAYS_INLINE int32_t ym_op(YMSlot *s, int32_t mod)
 {
-    uint32_t phase = s->phase + s->incr;
+    uint32_t phase = s->phase;
     uint32_t idx;
 
-    s->phase = phase;
+    s->phase = phase + s->incr;
     if (!s->gain)
         return 0;
 
-    idx = (phase + ((uint32_t)mod << 21)) >> 22;
-    return ((int32_t)ym_sin_tab[idx & 1023] * (int32_t)s->gain) >> 16;
+    idx = ((phase >> 22) + ((uint32_t)mod >> 1)) & 1023;
+    return ((int32_t)ym_sin_tab[idx] * (int32_t)s->gain) >> 16;
 }
 
 static MD_ALWAYS_INLINE int32_t ym_channel_sample(YMChannel *ch)
@@ -1402,82 +1985,51 @@ static MD_ALWAYS_INLINE int32_t ym_channel_sample(YMChannel *ch)
     YMSlot *s2 = &ch->slot[SLOT2];
     YMSlot *s3 = &ch->slot[SLOT3];
     YMSlot *s4 = &ch->slot[SLOT4];
-    int32_t prev_op1 = ch->op1_prev;
+    int algo = ch->algo & 7;
+    int32_t prev_mem = ch->mem;
+    int32_t m2 = ((algo <= 2) || (algo == 5)) ? prev_mem : 0;
+    int32_t c2 = (algo == 3) ? prev_mem : 0;
     int32_t fb_mod = 0;
-    int32_t o1, smp = 0;
+    int32_t o1, o2, o3, o4;
+    int32_t out = 0;
+    int32_t mem_out = 0;
 
     if (ch->fb) {
         int32_t sum = ch->fb_hist[0] + ch->fb_hist[1];
-        fb_mod = (sum * (1 << ch->fb)) >> 9;
+        /* Feedback modulation uses the full-phase op1 path (2x sensitivity). */
+        fb_mod = (sum >> (10 - ch->fb)) << 1;
     }
 
     o1 = ym_op(s1, fb_mod);
     ch->fb_hist[1] = ch->fb_hist[0];
     ch->fb_hist[0] = o1;
-    ch->op1_prev = o1;
 
-    switch (ch->algo & 7) {
-        case 0: {
-            int32_t m2 = ch->mem;
-            ch->mem = ym_op(s2, prev_op1);
-            {
-                int32_t c2 = ym_op(s3, m2);
-                smp = ym_op(s4, c2);
-            }
-            break;
-        }
-        case 1: {
-            int32_t m2 = ch->mem;
-            ch->mem = prev_op1 + ym_op(s2, 0);
-            {
-                int32_t c2 = ym_op(s3, m2);
-                smp = ym_op(s4, c2);
-            }
-            break;
-        }
-        case 2: {
-            int32_t m2 = ch->mem;
-            int32_t c2 = prev_op1;
-            ch->mem = ym_op(s2, 0);
-            c2 += ym_op(s3, m2);
-            smp = ym_op(s4, c2);
-            break;
-        }
-        case 3: {
-            int32_t c2 = ch->mem;
-            ch->mem = ym_op(s2, prev_op1);
-            c2 += ym_op(s3, 0);
-            smp = ym_op(s4, c2);
-            break;
-        }
-        case 4: {
-            int32_t c2 = ym_op(s3, 0);
-            smp = ym_op(s2, prev_op1);
-            smp += ym_op(s4, c2);
-            break;
-        }
-        case 5: {
-            int32_t m2 = ch->mem;
-            ch->mem = prev_op1;
-            smp = ym_op(s3, m2);
-            smp += ym_op(s2, prev_op1);
-            smp += ym_op(s4, prev_op1);
-            break;
-        }
-        case 6:
-            smp = ym_op(s3, 0);
-            smp += ym_op(s2, prev_op1);
-            smp += ym_op(s4, 0);
-            break;
-        default:
-            smp = prev_op1;
-            smp += ym_op(s3, 0);
-            smp += ym_op(s2, 0);
-            smp += ym_op(s4, 0);
-            break;
-    }
+    if (algo == 7)
+        out = o1;
+    if ((algo == 2) || (algo == 5))
+        c2 = o1;
 
-    return smp;
+    o3 = ym_op(s3, m2);
+    if (algo <= 4)
+        c2 += o3;
+    else
+        out += o3;
+
+    o2 = ym_op(s2, ((algo == 1) || (algo == 2) || (algo == 7)) ? 0 : o1);
+    if (algo <= 3)
+        mem_out = ((algo == 1) ? o1 : 0) + o2;
+    else
+        out += o2;
+
+    o4 = ym_op(s4, c2);
+    out += o4;
+
+    if (algo <= 3)
+        ch->mem = mem_out;
+    else if (algo == 5)
+        ch->mem = o1;
+
+    return out;
 }
 
 static void ym_get_sample(int *out_l, int *out_r)
@@ -1492,7 +2044,7 @@ static void ym_get_sample(int *out_l, int *out_r)
         if (c == 5 && ym.dac_enable)
             continue;
 
-        if ((ch->slot[0].state | ch->slot[1].state | ch->slot[2].state | ch->slot[3].state) == 0)
+        if ((ch->slot[0].gain | ch->slot[1].gain | ch->slot[2].gain | ch->slot[3].gain) == 0)
             continue;
 
         smp = ym_channel_sample(ch);
@@ -1512,12 +2064,11 @@ static void ym_get_sample(int *out_l, int *out_r)
         }
     }
 
-    /* The YM2612 DAC output is always mixed (routed by channel 6 pan); bit 7
-     * of register 0x2B only disables the channel 6 FM output. */
-    {
-        int32_t cur = ((int32_t)ym.dac_data - 128) << 6;
-        int32_t dac = (cur + ym.dac_prev) >> 1;
-        ym.dac_prev = cur;
+    /* Register 0x2B bit 7 selects the channel 6 DAC output instead of FM;
+     * when clear the DAC is disconnected. */
+    if (ym.dac_enable) {
+        int32_t dac = ((int32_t)ym.dac_data - 128) << 6;
+
         if (ym.ch[5].pan & 2)
             l += (int)dac;
         if (ym.ch[5].pan & 1)
@@ -1528,7 +2079,7 @@ static void ym_get_sample(int *out_l, int *out_r)
     *out_r = r;
 }
 
-static void ym_write_reg(int c, int reg, uint8_t val)
+static MD_NOINLINE void ym_write_reg(int c, int reg, uint8_t val)
 {
     YMChannel *ch;
 
@@ -1559,7 +2110,13 @@ static void ym_write_reg(int c, int reg, uint8_t val)
                 break;
             case 0x60:
                 s->d1r_rate = (uint8_t)((val & 0x1F) ? (32 + ((val & 0x1F) * 2)) : 0);
+                s->am_enable = (uint8_t)((val >> 7) & 1);
+                if (s->am_enable)
+                    ym_am_mask |= 1u << s->eg_id;
+                else
+                    ym_am_mask &= ~(1u << s->eg_id);
                 ym_update_slot_rates(s);
+                ym_update_gain(s);
                 break;
             case 0x70:
                 s->d2r_rate = (uint8_t)((val & 0x1F) ? (32 + ((val & 0x1F) * 2)) : 0);
@@ -1578,40 +2135,6 @@ static void ym_write_reg(int c, int reg, uint8_t val)
         return;
     }
 
-    if (reg == 0x28) {
-        int kc = val & 3;
-        if (kc == 3)
-            return;
-        if (val & 4)
-            kc += 3;
-        if (kc >= 6)
-            return;
-        if (val & 0x10)
-            ym_slot_keyon(&ym.ch[kc].slot[SLOT1]);
-        else
-            ym_slot_keyoff(&ym.ch[kc].slot[SLOT1]);
-        if (val & 0x20)
-            ym_slot_keyon(&ym.ch[kc].slot[SLOT2]);
-        else
-            ym_slot_keyoff(&ym.ch[kc].slot[SLOT2]);
-        if (val & 0x40)
-            ym_slot_keyon(&ym.ch[kc].slot[SLOT3]);
-        else
-            ym_slot_keyoff(&ym.ch[kc].slot[SLOT3]);
-        if (val & 0x80)
-            ym_slot_keyon(&ym.ch[kc].slot[SLOT4]);
-        else
-            ym_slot_keyoff(&ym.ch[kc].slot[SLOT4]);
-        return;
-    }
-    if (reg == 0x2A) {
-        ym.dac_data = val;
-        return;
-    }
-    if (reg == 0x2B) {
-        ym.dac_enable = (val & 0x80) ? 1 : 0;
-        return;
-    }
     if (reg >= 0xA0 && reg <= 0xA2) {
         ch->fnum_lo = val;
         ym_update_channel(ch);
@@ -1628,7 +2151,85 @@ static void ym_write_reg(int c, int reg, uint8_t val)
         return;
     }
     if (reg >= 0xB4 && reg <= 0xB6) {
+        int s;
+
         ch->pan = (uint8_t)((val >> 6) & 3);
+        ch->pms = (uint8_t)(val & 7);
+        ch->ams = ym_lfo_ams_depth_shift[(val >> 4) & 3];
+        for (s = 0; s < 4; s++) {
+            ch->slot[s].am_shift = ch->ams;
+            ym_update_gain(&ch->slot[s]);
+        }
+        if (ch->pms)
+            ym_pm_mask |= (uint8_t)(1u << c);
+        else
+            ym_pm_mask &= (uint8_t) ~(1u << c);
+        ym_update_channel_incr(ch);
+        return;
+    }
+}
+
+static MD_NOINLINE void ym_write_keyon(uint8_t val)
+{
+    int kc = val & 3;
+
+    if (kc == 3)
+        return;
+    if (val & 4)
+        kc += 3;
+    if (kc >= 6)
+        return;
+    if (val & 0x10)
+        ym_slot_keyon(&ym.ch[kc].slot[SLOT1]);
+    else
+        ym_slot_keyoff(&ym.ch[kc].slot[SLOT1]);
+    if (val & 0x20)
+        ym_slot_keyon(&ym.ch[kc].slot[SLOT2]);
+    else
+        ym_slot_keyoff(&ym.ch[kc].slot[SLOT2]);
+    if (val & 0x40)
+        ym_slot_keyon(&ym.ch[kc].slot[SLOT3]);
+    else
+        ym_slot_keyoff(&ym.ch[kc].slot[SLOT3]);
+    if (val & 0x80)
+        ym_slot_keyon(&ym.ch[kc].slot[SLOT4]);
+    else
+        ym_slot_keyoff(&ym.ch[kc].slot[SLOT4]);
+}
+
+static MD_NOINLINE void ym_write_global(int reg, uint8_t val)
+{
+    if (reg == 0x22) {
+        if (val & 8) {
+            ym_lfo_rate = (uint8_t)(val & 7);
+            ym_lfo_overflow = ym_lfo_samples_per_step[ym_lfo_rate];
+            if (!ym_lfo_enabled) {
+                ym_lfo_enabled = 1;
+                ym_refresh_pm_channels();
+            }
+        } else {
+            ym_lfo_enabled = 0;
+            ym_lfo_rate = (uint8_t)(val & 7);
+            ym_lfo_overflow = 0;
+            ym_lfo_timer = 0;
+            ym_lfo_cnt = 0;
+            ym_lfo_pm = 0;
+            ym_lfo_am = 126;
+            ym_refresh_pm_channels();
+            ym_refresh_am_gains();
+        }
+        return;
+    }
+    if (reg == 0x28) {
+        ym_write_keyon(val);
+        return;
+    }
+    if (reg == 0x2A) {
+        ym.dac_data = val;
+        return;
+    }
+    if (reg == 0x2B) {
+        ym.dac_enable = (uint8_t)((val & 0x80) ? 1 : 0);
         return;
     }
 }
@@ -1644,6 +2245,14 @@ void md_ym2612_write_port(uint8_t port, uint8_t value)
     }
 
     a = ym.addr[p];
+    if (a == 0x2A) {
+        ym.dac_data = value;
+        return;
+    }
+    if (a < 0x30) {
+        ym_write_global(a, value);
+        return;
+    }
     lo = a & 3;
     if (lo == 3)
         return;
@@ -1763,29 +2372,35 @@ void md_psg_write(uint8_t val)
     }
 }
 
-static MD_ALWAYS_INLINE void psg_tick(void)
+static MD_ALWAYS_INLINE void psg_run(int ticks)
 {
     int i;
 
     for (i = 0; i < 3; i++) {
-        if (--psg.tone_cnt[i] <= 0) {
-            psg.tone_cnt[i] = psg.tone_period[i];
+        int cnt = psg.tone_cnt[i] - ticks;
+        while (cnt <= 0) {
+            cnt += psg.tone_period[i];
             psg.tone_out[i] ^= 1;
             psg.lvl[i] = (int16_t)-psg.lvl[i];
         }
+        psg.tone_cnt[i] = cnt;
     }
 
-    if (--psg.noise_cnt <= 0) {
-        int out = psg.lfsr & 1;
-        psg.noise_cnt = psg.noise_period;
-        if ((uint8_t)out != psg.noise_out) {
-            int v = psg_vol[psg.vol[3] & 15];
-            psg.noise_out = (uint8_t)out;
-            psg.lvl[3] = (int16_t)(out ? v : -v);
+    {
+        int nc = psg.noise_cnt - ticks;
+        while (nc <= 0) {
+            int out = psg.lfsr & 1;
+            nc += psg.noise_period;
+            if ((uint8_t)out != psg.noise_out) {
+                int v = psg_vol[psg.vol[3] & 15];
+                psg.noise_out = (uint8_t)out;
+                psg.lvl[3] = (int16_t)(out ? v : -v);
+            }
+            psg.lfsr = (uint16_t)(psg.lfsr >> 1);
+            if (out)
+                psg.lfsr ^= (psg.noise_ctl & 4) ? 0x9000 : 0x8000;
         }
-        psg.lfsr = (uint16_t)(psg.lfsr >> 1);
-        if (out)
-            psg.lfsr ^= (psg.noise_ctl & 4) ? 0x9000 : 0x8000;
+        psg.noise_cnt = nc;
     }
 }
 
@@ -1820,9 +2435,10 @@ static void sound_init_tables(void)
     }
     z80_tables_ready = 1;
 
-    /* Generate a 1024-entry sine table using fixed-point rotation. */
-    re = 1LL << 30;
-    im = 0;
+    /* Generate a 1024-entry sine table using fixed-point rotation, with the
+     * YM2612 half-step phase offset (sin((2i+1)*pi/1024)). */
+    re = 1073736771LL;
+    im = 3294193LL;
     for (i = 0; i < 1024; i++) {
         int64_t nre, nim;
         ym_sin_tab[i] = (int16_t)((im * 32767LL) >> 30);
@@ -1858,15 +2474,18 @@ static void chip_sample(int16_t *out_l, int16_t *out_r)
     int yl, yr, pl;
     uint32_t cyc;
 
-    z80_acc += Z80_CLOCK;
-    cyc = z80_acc / YM_SAMPLE_RATE;
-    z80_acc -= cyc * YM_SAMPLE_RATE;
+    z80_acc += Z80_CHIP_FRAC;
+    cyc = Z80_CHIP_BASE;
+    if (z80_acc >= CHIP_RATE) {
+        z80_acc -= CHIP_RATE;
+        cyc++;
+    }
     if (z80_run_this_call || z80_early_mode)
         z80_run_cycles((int)cyc);
 
-    ym_eg_prescale++;
+    ym_eg_prescale += 2;
     if (ym_eg_prescale >= 3) {
-        ym_eg_prescale = 0;
+        ym_eg_prescale -= 3;
         ym_eg_cnt++;
         if (ym_eg_cnt >= 4096)
             ym_eg_cnt = 1;
@@ -1874,13 +2493,18 @@ static void chip_sample(int16_t *out_l, int16_t *out_r)
     }
 
     ym_get_sample(&yl, &yr);
+    if (ym_lfo_enabled)
+        ym_lfo_advance();
 
-    psg_acc += Z80_CLOCK;
-    if (psg_acc >= YM_SAMPLE_RATE * 16u) {
-        do {
-            psg_acc -= YM_SAMPLE_RATE * 16u;
-            psg_tick();
-        } while (psg_acc >= YM_SAMPLE_RATE * 16u);
+    {
+        uint32_t ticks = PSG_CHIP_BASE;
+
+        psg_acc += PSG_CHIP_FRAC;
+        if (psg_acc >= PSG_CHIP_RATE) {
+            psg_acc -= PSG_CHIP_RATE;
+            ticks++;
+        }
+        psg_run((int)ticks);
     }
     pl = psg_sample();
 
