@@ -1667,6 +1667,63 @@ void m68k_set_irq(int level)
         cpu->pending_irq = level;
 }
 
+/* Fast-forward tight 68k idle loops of the form:
+ *   ROL.W (addrA).L
+ *   TST.W (addrB).L
+ *   BMI.S ...
+ *   BRA.S   (back to ROL.W)
+ * While bit 15 of addrB stays clear this loop only rotates addrA once per
+ * iteration, so we can apply N rotations at once (N modulo 16 matters) and
+ * advance the cycle counter exactly, preserving all architectural state. */
+static int m68k_fast_idle_loop(M68K *cpu, int max_cycles, uint32_t pc)
+{
+    uint16_t op1, op2, op3;
+    uint32_t addrA, addrB;
+    uint16_t valA, valB;
+    int rem, n, rot;
+
+    addrA = md_read32(pc + 2) & 0xFFFFFFu;
+    if (addrA < 0xE00000u)
+        return 0;
+    op1 = md_read16(pc + 6);
+    if (op1 != 0x4A79u)
+        return 0;
+    addrB = md_read32(pc + 8) & 0xFFFFFFu;
+    if (addrB < 0xE00000u)
+        return 0;
+    op2 = md_read16(pc + 12);
+    if ((op2 & 0xFF00u) != 0x6B00u) /* BMI.S when bit 15 is set */
+        return 0;
+    op3 = md_read16(pc + 14);
+    if ((op3 & 0xFF00u) != 0x6000u) /* BRA.S back to this instruction */
+        return 0;
+    if (((pc + 16 + (int32_t)(int8_t)(op3 & 0xFFu)) & 0xFFFFFFu) != (pc & 0xFFFFFFu))
+        return 0;
+
+    valB = md_read16(addrB);
+    if (valB & 0x8000u)
+        return 0;
+
+    rem = max_cycles - cpu->cycles;
+    /* One complete iteration (4 fetch/execute slots) costs 60 cycles in our
+     * cycle accounting; the BRA at offset 52 must start before the limit. */
+    n = (rem + 7) / 60;
+    if (n <= 0)
+        return 0;
+
+    valA = md_read16(addrA);
+    rot = n & 15;
+    if (rot)
+        valA = (uint16_t)((valA << rot) | (valA >> (16 - rot)));
+    md_write16(addrA, valA);
+    cpu->cycles += n * 60;
+    set_nz(cpu, valB, 1);
+    flag_set(cpu, FLAG_V, 0);
+    flag_set(cpu, FLAG_C, 0);
+    cpu->pc = pc;
+    return 1;
+}
+
 void m68k_run(int max_cycles)
 {
     M68K *cpu = &g_md.cpu;
@@ -1692,10 +1749,17 @@ void m68k_run(int max_cycles)
             break;
         }
 
-        cpu->cycles += 4;
-        uint32_t op_pc = cpu->pc;
-        uint16_t op = fetch16(cpu);
-        exec_op(cpu, op, op_pc);
+        {
+            uint32_t op_pc = cpu->pc;
+            uint16_t op = md_read16(op_pc);
+
+            if ((op == 0xE7F9u) && m68k_fast_idle_loop(cpu, max_cycles, op_pc))
+                continue;
+
+            cpu->cycles += 8; /* loop dispatch + fetch16 */
+            cpu->pc += 2;
+            exec_op(cpu, op, op_pc);
+        }
         if (cpu->fault)
             break;
     }
