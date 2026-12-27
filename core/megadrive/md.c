@@ -561,8 +561,15 @@ uint8_t md_read8(uint32_t address)
             return g_md.rom[rom_index(addr)];
         return 0;
     }
-    if ((addr >= 0xA00000) && (addr < 0xA10000))
-        return g_md.zram[addr & 0x1FFF];
+    if ((addr >= 0xA00000) && (addr < 0xA10000)) {
+        if ((addr & 0x4000) == 0)
+            return g_md.zram[addr & 0x1FFF];
+        if ((addr & 0x6000) == 0x4000)
+            return 0x00; // YM2612: status not busy
+        if ((addr & 0x7FF9) == 0x7F11)
+            return 0x00; // PSG
+        return 0x00;
+    }
     if ((addr >= 0xA10000) && (addr < 0xA10020))
         return io_read8(addr);
     if ((addr >= 0xA11100) && (addr < 0xA11300)) {
@@ -573,12 +580,17 @@ uint8_t md_read8(uint32_t address)
     }
     if ((addr >= 0xC00000) && (addr < 0xC00020)) {
         uint32_t a = addr & 0x1C;
-        if (a == 0x00)
-            return (uint8_t)vdp_read_data();
-        if (a == 0x04)
-            return (uint8_t)(vdp_read_ctrl() >> 8);
+        int odd = (int)(addr & 1);
+        if (a == 0x00) {
+            uint16_t data = vdp_read_data();
+            return odd ? (uint8_t)(data & 0xFF) : (uint8_t)(data >> 8);
+        }
+        if (a == 0x04) {
+            uint16_t status = vdp_read_ctrl();
+            return odd ? (uint8_t)(status & 0xFF) : (uint8_t)(status >> 8);
+        }
         if (a >= 0x08)
-            return (uint8_t)(g_md.vdp.scanline & 0xFF);
+            return odd ? 0x00 : (uint8_t)(g_md.vdp.scanline & 0xFF);
         return 0;
     }
     if (addr >= 0xE00000)
@@ -624,7 +636,8 @@ void md_write8(uint32_t address, uint8_t value)
     uint32_t addr = address & 0xFFFFFF;
 
     if ((addr >= 0xA00000) && (addr < 0xA10000)) {
-        g_md.zram[addr & 0x1FFF] = value;
+        if ((addr & 0x4000) == 0)
+            g_md.zram[addr & 0x1FFF] = value;
         return;
     }
     if ((addr >= 0xA10000) && (addr < 0xA10020)) {
@@ -673,8 +686,7 @@ void md_write16(uint32_t address, uint16_t value)
         return;
     }
     if ((addr >= 0xA00000) && (addr < 0xA10000)) {
-        g_md.zram[addr & 0x1FFF] = (uint8_t)(value >> 8);
-        g_md.zram[(addr + 1) & 0x1FFF] = (uint8_t)value;
+        md_write8(addr, (uint8_t)(value >> 8));
         return;
     }
     if ((addr >= 0xA10000) && (addr < 0xA10020)) {
