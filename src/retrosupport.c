@@ -7,8 +7,14 @@
 #include "include/util.h"
 #include "include/ioman.h"
 
+#include <elf-loader.h>
 #include <strings.h>
 #include <sys/stat.h>
+
+#include "include/config.h"
+
+#define RETRO_MAX_EMU_ARGS 8
+#define RETRO_EMU_ARG_LEN  (RETRO_GAME_PATH_MAX + 64)
 
 typedef struct
 {
@@ -123,6 +129,20 @@ static int retroNeedsUpdate(item_list_t *itemList)
     return (retroCalcDirSignature() != retroDirSig);
 }
 
+static void retroEnsureFolders(const char *root, const char *console)
+{
+    char path[RETRO_GAME_PATH_MAX];
+
+    snprintf(path, sizeof(path), "%sRETRO", root);
+    mkdir(path, 0777);
+    snprintf(path, sizeof(path), "%sRETRO/%s", root, console);
+    mkdir(path, 0777);
+    snprintf(path, sizeof(path), "%score", root);
+    mkdir(path, 0777);
+    snprintf(path, sizeof(path), "%score/%s", root, console);
+    mkdir(path, 0777);
+}
+
 static int retroUpdateItemList(item_list_t *itemList)
 {
     char roots[RETRO_MAX_ROOTS][48];
@@ -138,6 +158,7 @@ static int retroUpdateItemList(item_list_t *itemList)
             char dirPath[RETRO_GAME_PATH_MAX];
             DIR *dir;
 
+            retroEnsureFolders(roots[r], console->folder);
             snprintf(dirPath, sizeof(dirPath), "%sRETRO/%s", roots[r], console->folder);
             dir = opendir(dirPath);
             if (dir == NULL)
@@ -267,15 +288,286 @@ static void retroRenameItem(item_list_t *itemList, int id, char *newName)
     retroForceUpdate = 1;
 }
 
+static int retroFindEmulatorInRoot(const char *root, const char *console, char *emulatorPath, size_t emulatorPathSize, char *argsTemplate, size_t argsTemplateSize)
+{
+    char coreDir[RETRO_GAME_PATH_MAX];
+    char cfgPath[RETRO_GAME_PATH_MAX];
+    int fd;
+
+    snprintf(coreDir, sizeof(coreDir), "%score/%s", root, console);
+    snprintf(cfgPath, sizeof(cfgPath), "%s/emulator.cfg", coreDir);
+
+    // Optional configuration file: core/<console>/emulator.cfg
+    // Supported keys: elf=<file or full path> and args=<argument template>
+    fd = open(cfgPath, O_RDONLY);
+    if (fd >= 0) {
+        close(fd);
+        config_set_t *cfg = configAlloc(0, NULL, cfgPath);
+        if (cfg != NULL) {
+            const char *elfPath = NULL;
+            const char *args = NULL;
+
+            configRead(cfg);
+            if ((configGetStr(cfg, "elf", &elfPath) != 0) && (elfPath != NULL) && (elfPath[0] != '\0')) {
+                if (strchr(elfPath, ':') != NULL)
+                    snprintf(emulatorPath, emulatorPathSize, "%s", elfPath);
+                else if (elfPath[0] == '/')
+                    snprintf(emulatorPath, emulatorPathSize, "%s/%s", coreDir, elfPath + 1);
+                else if (elfPath[0] == '\\')
+                    snprintf(emulatorPath, emulatorPathSize, "%s/%s", coreDir, elfPath + 1);
+                else
+                    snprintf(emulatorPath, emulatorPathSize, "%s/%s", coreDir, elfPath);
+
+                fd = open(emulatorPath, O_RDONLY);
+                if (fd >= 0) {
+                    close(fd);
+                    if ((configGetStr(cfg, "args", &args) == 0) || (args == NULL) || (args[0] == '\0'))
+                        snprintf(argsTemplate, argsTemplateSize, "\"%%ROM%%\"");
+                    else
+                        snprintf(argsTemplate, argsTemplateSize, "%s", args);
+                    configFree(cfg);
+                    return 1;
+                }
+                emulatorPath[0] = '\0';
+            }
+
+            if ((configGetStr(cfg, "args", &args) != 0) && (args != NULL) && (args[0] != '\0'))
+                snprintf(argsTemplate, argsTemplateSize, "%s", args);
+
+            configFree(cfg);
+        }
+    }
+
+    DIR *dir = opendir(coreDir);
+    if (dir == NULL)
+        return 0;
+
+    char bestName[128] = "";
+    int bestRank = 1000;
+    char consoleElf[64];
+
+    snprintf(consoleElf, sizeof(consoleElf), "%s", console);
+    if (strlen(consoleElf) + 4 < sizeof(consoleElf))
+        strcat(consoleElf, ".elf");
+
+    struct dirent *entry;
+    while ((entry = readdir(dir)) != NULL) {
+        size_t nameLen;
+        int rank;
+
+        if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, ".."))
+            continue;
+        if (entry->d_type == DT_DIR)
+            continue;
+
+        nameLen = strlen(entry->d_name);
+        if ((nameLen <= 4) || (strcasecmp(entry->d_name + nameLen - 4, ".elf") != 0))
+            continue;
+
+        if (strcasecmp(entry->d_name, "emulator.elf") == 0)
+            rank = 0;
+        else if (strcasecmp(entry->d_name, consoleElf) == 0)
+            rank = 1;
+        else if (strcasecmp(entry->d_name, "boot.elf") == 0)
+            rank = 2;
+        else if (strcasecmp(entry->d_name, "pgen.elf") == 0)
+            rank = 3;
+        else if (strcasecmp(entry->d_name, "picodrive.elf") == 0)
+            rank = 4;
+        else if (strcasecmp(entry->d_name, "genesis.elf") == 0)
+            rank = 5;
+        else if (strcasecmp(entry->d_name, "retroarch.elf") == 0)
+            rank = 6;
+        else
+            rank = 100;
+
+        if (rank < bestRank) {
+            bestRank = rank;
+            snprintf(bestName, sizeof(bestName), "%s", entry->d_name);
+            if (rank == 0)
+                break;
+        }
+    }
+
+    closedir(dir);
+
+    if (bestName[0] == '\0')
+        return 0;
+
+    snprintf(emulatorPath, emulatorPathSize, "%s/%s", coreDir, bestName);
+    return 1;
+}
+
+static int retroFindEmulator(const retro_game_info_t *game, char *emulatorPath, size_t emulatorPathSize, char *argsTemplate, size_t argsTemplateSize)
+{
+    char roots[RETRO_MAX_ROOTS][48];
+    int rootCount;
+    char devicePrefix[6];
+
+    snprintf(argsTemplate, argsTemplateSize, "\"%%ROM%%\"");
+
+    // First try the same directory root where the ROM was found.
+    if (retroFindEmulatorInRoot(game->rootPrefix, game->console, emulatorPath, emulatorPathSize, argsTemplate, argsTemplateSize))
+        return 1;
+
+    // Then try the alternate root (with/without USB prefix) on the same mass device.
+    if (strlen(game->rootPrefix) >= 6) {
+        memcpy(devicePrefix, game->rootPrefix, 5);
+        devicePrefix[5] = '\0';
+        rootCount = retroBuildRoots(roots, RETRO_MAX_ROOTS);
+        for (int i = 0; i < rootCount; i++) {
+            if (strncmp(roots[i], devicePrefix, 5) != 0)
+                continue;
+            if (!strcmp(roots[i], game->rootPrefix))
+                continue;
+            if (retroFindEmulatorInRoot(roots[i], game->console, emulatorPath, emulatorPathSize, argsTemplate, argsTemplateSize))
+                return 1;
+        }
+    }
+
+    return 0;
+}
+
+static void retroExpandRomPlaceholder(const char *source, const char *romPath, char *dest, size_t destSize)
+{
+    const char *placeholder = "%ROM%";
+    size_t placeholderLen = strlen(placeholder);
+    size_t out = 0;
+
+    while ((*source != '\0') && ((out + 1) < destSize)) {
+        if (strncmp(source, placeholder, placeholderLen) == 0) {
+            for (const char *p = romPath; (*p != '\0') && ((out + 1) < destSize); p++)
+                dest[out++] = *p;
+            source += placeholderLen;
+        } else {
+            dest[out++] = *source++;
+        }
+    }
+
+    dest[out] = '\0';
+}
+
+static int retroBuildEmulatorArgs(const char *argsTemplate, const char *romPath, char *storage, char **argv, int maxArgs)
+{
+    char expanded[512];
+    int argc = 0;
+    const char *p;
+
+    retroExpandRomPlaceholder(argsTemplate, romPath, expanded, sizeof(expanded));
+    p = expanded;
+
+    while ((*p != '\0') && (argc < maxArgs)) {
+        char quote = '\0';
+        size_t len = 0;
+        char *out = storage + (argc * RETRO_EMU_ARG_LEN);
+
+        while ((*p == ' ') || (*p == '\t') || (*p == '\r') || (*p == '\n'))
+            p++;
+        if (*p == '\0')
+            break;
+
+        if ((*p == '"') || (*p == '\'')) {
+            quote = *p;
+            p++;
+        }
+
+        while (*p != '\0') {
+            if (quote != '\0') {
+                if (*p == quote) {
+                    p++;
+                    break;
+                }
+            } else if ((*p == ' ') || (*p == '\t') || (*p == '\r') || (*p == '\n')) {
+                break;
+            }
+
+            if (len < (RETRO_EMU_ARG_LEN - 1))
+                out[len++] = *p;
+            p++;
+        }
+        out[len] = '\0';
+
+        if (len > 0) {
+            argv[argc] = out;
+            argc++;
+        }
+    }
+
+    return argc;
+}
+
+static int retroRootToDeviceMode(const char *rootPrefix)
+{
+    if ((strlen(rootPrefix) >= 6) && (strncmp(rootPrefix, "mass", 4) == 0) && (rootPrefix[4] >= '0') && (rootPrefix[4] <= '4'))
+        return rootPrefix[4] - '0';
+
+    return RETRO_MODE;
+}
+
 static void retroLaunchItem(item_list_t *itemList, int id, config_set_t *configSet)
 {
+    char romPath[RETRO_GAME_PATH_MAX];
+    char emulatorPath[RETRO_GAME_PATH_MAX];
+    char argsTemplate[256];
+    char partition[128];
+    char *argv[RETRO_MAX_EMU_ARGS];
+    static char argStorage[RETRO_MAX_EMU_ARGS][RETRO_EMU_ARG_LEN];
+    int argc, fd, mode;
+    char *lastPlayedStartup = NULL;
+    char lastPlayedBuf[RETRO_GAME_STARTUP_MAX + 1];
+
     (void)itemList;
     (void)configSet;
 
-    if ((id >= 0) && (id < retroItemCount))
-        LOG("RETROSUPPORT Launch requested for '%s' (%s)\n", retroGames[id].startup, retroGames[id].path);
+    if ((id < 0) || (id >= retroItemCount))
+        return;
 
-    guiMsgBox(_l(_STR_RETRO_LAUNCH_UNAVAILABLE), 0, NULL);
+    retro_game_info_t *game = &retroGames[id];
+    snprintf(romPath, sizeof(romPath), "%s", game->path);
+    snprintf(lastPlayedBuf, sizeof(lastPlayedBuf), "%s", game->startup);
+    lastPlayedStartup = lastPlayedBuf;
+    mode = retroRootToDeviceMode(game->rootPrefix);
+
+    if (!retroFindEmulator(game, emulatorPath, sizeof(emulatorPath), argsTemplate, sizeof(argsTemplate))) {
+        char error[256];
+        snprintf(error, sizeof(error), _l(_STR_RETRO_EMULATOR_NOT_FOUND), game->console);
+        guiMsgBox(error, 0, NULL);
+        return;
+    }
+
+    fd = open(romPath, O_RDONLY);
+    if (fd < 0) {
+        guiMsgBox(_l(_STR_ERR_FILE_INVALID), 0, NULL);
+        return;
+    }
+    close(fd);
+
+    fd = open(emulatorPath, O_RDONLY);
+    if (fd < 0) {
+        char error[256];
+        snprintf(error, sizeof(error), _l(_STR_RETRO_EMULATOR_NOT_FOUND), game->console);
+        guiMsgBox(error, 0, NULL);
+        return;
+    }
+    close(fd);
+
+    argc = retroBuildEmulatorArgs(argsTemplate, romPath, &argStorage[0][0], argv, RETRO_MAX_EMU_ARGS);
+
+    strcpy(partition, "");
+    if (mode == HDD_MODE)
+        snprintf(partition, sizeof(partition), "%s:", gOPLPart);
+
+    LOG("RETROSUPPORT Launching emulator '%s' with ROM '%s' (%d args)\n", emulatorPath, romPath, argc);
+    for (int i = 0; i < argc; i++)
+        LOG("RETROSUPPORT argv[%d] = '%s'\n", i + 1, argv[i]);
+
+    if (gRememberLastPlayed) {
+        configSetStr(configGetByType(CONFIG_LAST), "last_played", lastPlayedStartup);
+        saveConfig(CONFIG_LAST, 0);
+    }
+
+    deinit(UNMOUNT_EXCEPTION, mode);
+    LoadELFFromFileWithPartitionNoReset(emulatorPath, partition, argc, argv);
 }
 
 static config_set_t *retroGetConfig(item_list_t *itemList, int id)
