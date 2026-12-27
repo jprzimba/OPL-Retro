@@ -31,6 +31,8 @@ static int retroItemCount = 0;
 static int retroGameCount = 0;
 static int retroSelectedConsole = -1;
 static unsigned int retroDirSig = 0;
+static char retroActiveRoots[RETRO_MAX_ROOTS][48];
+static int retroActiveRootCount = 0;
 static retro_game_info_t *retroGames = NULL;
 
 // forward declaration
@@ -85,8 +87,17 @@ static unsigned int retroCalcDirSignature(void)
     int rootCount = retroBuildRoots(roots, RETRO_MAX_ROOTS);
     unsigned int sig = 2166136261u;
 
+    if (retroActiveRootCount > 0) {
+        rootCount = retroActiveRootCount;
+        for (int i = 0; i < rootCount; i++)
+            snprintf(roots[i], sizeof(roots[i]), "%s", retroActiveRoots[i]);
+    }
+
     for (int i = 0; i < rootCount; i++) {
-        for (int c = 0; c < (int)RETRO_CONSOLE_COUNT; c++) {
+        int c0 = (retroSelectedConsole >= 0) ? retroSelectedConsole : 0;
+        int c1 = (retroSelectedConsole >= 0) ? (retroSelectedConsole + 1) : (int)RETRO_CONSOLE_COUNT;
+
+        for (int c = c0; c < c1; c++) {
             char path[RETRO_GAME_PATH_MAX];
             struct stat st;
             unsigned int value = 0;
@@ -156,22 +167,28 @@ static int retroUpdateItemList(item_list_t *itemList)
 
     if (retroSelectedConsole < 0) {
         retroItemCount = (int)RETRO_CONSOLE_COUNT;
-        retroDirSig = retroCalcDirSignature();
+        retroDirSig = 0;
         LOG("RETROSUPPORT %d consoles loaded\n", retroItemCount);
         return retroItemCount;
     }
 
+    retroActiveRootCount = 0;
     for (int r = 0; (r < rootCount) && !allocationFailed; r++) {
         for (int c = retroSelectedConsole; (c == retroSelectedConsole) && !allocationFailed; c++) {
             const retro_console_t *console = &retroConsoles[c];
             char dirPath[RETRO_GAME_PATH_MAX];
             DIR *dir;
 
-            retroEnsureFolders(roots[r], console->folder);
             snprintf(dirPath, sizeof(dirPath), "%sRETRO/%s", roots[r], console->folder);
             dir = opendir(dirPath);
-            if (dir == NULL)
-                continue;
+            if (dir == NULL) {
+                retroEnsureFolders(roots[r], console->folder);
+                dir = opendir(dirPath);
+                if (dir == NULL)
+                    continue;
+            }
+            if (retroActiveRootCount < RETRO_MAX_ROOTS)
+                snprintf(retroActiveRoots[retroActiveRootCount++], 48, "%s", roots[r]);
 
             struct dirent *entry;
             while ((entry = readdir(dir)) != NULL) {
@@ -204,7 +221,6 @@ static int retroUpdateItemList(item_list_t *itemList)
                 }
 
                 retro_game_info_t *game = &newGames[count];
-                struct stat st;
 
                 memset(game, 0, sizeof(retro_game_info_t));
                 snprintf(game->rootPrefix, sizeof(game->rootPrefix), "%s", roots[r]);
@@ -214,9 +230,6 @@ static int retroUpdateItemList(item_list_t *itemList)
                 snprintf(game->startup, sizeof(game->startup), "%s/%s", game->console, game->name);
                 snprintf(game->path, sizeof(game->path), "%s/%s", dirPath, entry->d_name);
                 snprintf(game->extension, sizeof(game->extension), "%s", &extension[1]);
-
-                if (stat(game->path, &st) == 0)
-                    game->size = (u32)st.st_size;
 
                 count++;
             }
@@ -376,6 +389,12 @@ static config_set_t *retroGetConfig(item_list_t *itemList, int id)
     configSetStr(config, CONFIG_ITEM_STARTUP, game->startup);
     configSetStr(config, CONFIG_ITEM_MEDIA, "APP");
     configSetStr(config, CONFIG_ITEM_FORMAT, "RETRO");
+    if (game->size == 0) {
+        struct stat st;
+
+        if (stat(game->path, &st) == 0)
+            game->size = (u32)st.st_size;
+    }
     snprintf(size, sizeof(size), "%.2f", game->size / 1048576.0f);
     configSetStr(config, CONFIG_ITEM_SIZE, size);
 
@@ -459,6 +478,8 @@ static void retroShutdown(item_list_t *itemList)
     (void)itemList;
 
     LOG("RETROSUPPORT Shutdown\n");
+    retroSelectedConsole = -1;
+    retroActiveRootCount = 0;
     retroFreeList();
 }
 
