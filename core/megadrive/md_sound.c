@@ -140,10 +140,8 @@ static MD_NOINLINE void z80_wr(uint16_t addr, uint8_t val)
     z80_wr_slow(addr, val);
 }
 
-static MD_NOINLINE uint8_t z80_rd_fast(uint16_t addr)
+static MD_NOINLINE uint8_t z80_rd_hi(uint16_t addr)
 {
-    if (addr < 0x4000)
-        return g_md.zram[addr & 0x1FFF];
     if ((g_md.mapper_ssf2 || (!g_md.rom_mask && (g_md.rom != NULL))) && (addr >= 0x8000)) {
         uint32_t off = ((uint32_t)(g_md.z80_bank & 0x1FF) << 15) | (uint32_t)(addr & 0x7FFF);
         const uint8_t *p = g_md.rom_seg_ptr[(off >> 16) & 0x3F];
@@ -155,7 +153,23 @@ static MD_NOINLINE uint8_t z80_rd_fast(uint16_t addr)
     return z80_rd_slow(addr);
 }
 
-static MD_NOINLINE void z80_wr_fast(uint16_t addr, uint8_t val)
+static MD_NOINLINE void z80_wr_hi(uint16_t addr, uint8_t val)
+{
+    if (addr < 0x6000) {
+        md_ym2612_write_port((uint8_t)(addr & 3), val);
+        return;
+    }
+    z80_wr_slow(addr, val);
+}
+
+static MD_ALWAYS_INLINE uint8_t z80_rd_fast(uint16_t addr)
+{
+    if (addr < 0x4000)
+        return g_md.zram[addr & 0x1FFF];
+    return z80_rd_hi(addr);
+}
+
+static MD_ALWAYS_INLINE void z80_wr_fast(uint16_t addr, uint8_t val)
 {
     if (addr < 0x4000) {
         g_md.zram[addr & 0x1FFF] = val;
@@ -165,11 +179,7 @@ static MD_NOINLINE void z80_wr_fast(uint16_t addr, uint8_t val)
         g_md.z80_bank = (uint16_t)(((g_md.z80_bank >> 1) | ((val & 1u) << 8)) & 0x1FF);
         return;
     }
-    if (addr < 0x6000) {
-        md_ym2612_write_port((uint8_t)(addr & 3), val);
-        return;
-    }
-    z80_wr_slow(addr, val);
+    z80_wr_hi(addr, val);
 }
 
 static MD_ALWAYS_INLINE uint8_t z80_code_byte(uint16_t addr)
@@ -1192,6 +1202,180 @@ static MD_ALWAYS_INLINE int z80_exec(int prefix, uint8_t op, int budget)
                     return 13;
                 }
                 return 8;
+            }
+            case 0x1B:
+                z80_set_de((uint16_t)(z80_de() - 1));
+                return 6;
+            case 0xE6:
+                z80.a = z80_and_fast(z80_fetch8_fast());
+                return 7;
+            case 0xF1: {
+                uint16_t v = z80_pop16();
+
+                z80.a = (uint8_t)(v >> 8);
+                z80.f = (uint8_t)v;
+                return 10;
+            }
+            case 0xF3:
+                z80.iff1 = 0;
+                z80.iff2 = 0;
+                return 4;
+            case 0xF5:
+                z80_push16((uint16_t)(((uint16_t)z80.a << 8) | z80.f));
+                return 11;
+            case 0xFB:
+                z80.iff1 = 1;
+                z80.iff2 = 1;
+                z80.after_ei = 1;
+                return 4;
+            case 0x0B:
+                z80_set_bc((uint16_t)(z80_bc() - 1));
+                return 6;
+            case 0x13:
+                z80_set_de((uint16_t)(z80_de() + 1));
+                return 6;
+            case 0x1A:
+                z80.a = z80_rd_fast(z80_de());
+                return 7;
+            case 0x21:
+                z80_set_hl(z80_fetch16_fast());
+                return 10;
+            case 0x30: {
+                int8_t d = (int8_t)z80_fetch8_fast();
+
+                if (!(z80.f & ZF_C)) {
+                    z80.pc = (uint16_t)(z80.pc + (int)d);
+                    return 12;
+                }
+                return 7;
+            }
+            case 0x36:
+                z80_wr_fast(z80_hl(), z80_fetch8_fast());
+                return 10;
+            case 0x38: {
+                int8_t d = (int8_t)z80_fetch8_fast();
+
+                if (z80.f & ZF_C) {
+                    z80.pc = (uint16_t)(z80.pc + (int)d);
+                    return 12;
+                }
+                return 7;
+            }
+            case 0x46:
+                z80.b = z80_rd_fast(z80_hl());
+                return 7;
+            case 0x4E:
+                z80.c = z80_rd_fast(z80_hl());
+                return 7;
+            case 0x56:
+                z80.d = z80_rd_fast(z80_hl());
+                return 7;
+            case 0x5E:
+                z80.e = z80_rd_fast(z80_hl());
+                return 7;
+            case 0x70:
+                z80_wr_fast(z80_hl(), z80.b);
+                return 7;
+            case 0x71:
+                z80_wr_fast(z80_hl(), z80.c);
+                return 7;
+            case 0x72:
+                z80_wr_fast(z80_hl(), z80.d);
+                return 7;
+            case 0x73:
+                z80_wr_fast(z80_hl(), z80.e);
+                return 7;
+            case 0x77:
+                z80_wr_fast(z80_hl(), z80.a);
+                return 7;
+            case 0x78:
+                z80.a = z80.b;
+                return 4;
+            case 0x79:
+                z80.a = z80.c;
+                return 4;
+            case 0x7A:
+                z80.a = z80.d;
+                return 4;
+            case 0x7B:
+                z80.a = z80.e;
+                return 4;
+            case 0x7D:
+                z80.a = z80.l;
+                return 4;
+            case 0x47:
+                z80.b = z80.a;
+                return 4;
+            case 0x4F:
+                z80.c = z80.a;
+                return 4;
+            case 0x57:
+                z80.d = z80.a;
+                return 4;
+            case 0x5F:
+                z80.e = z80.a;
+                return 4;
+            case 0x67:
+                z80.h = z80.a;
+                return 4;
+            case 0x6F:
+                z80.l = z80.a;
+                return 4;
+            case 0x80:
+                z80.a = z80_add_fast(z80.b);
+                return 4;
+            case 0x81:
+                z80.a = z80_add_fast(z80.c);
+                return 4;
+            case 0x82:
+                z80.a = z80_add_fast(z80.d);
+                return 4;
+            case 0x83:
+                z80.a = z80_add_fast(z80.e);
+                return 4;
+            case 0xA0:
+                z80.a = z80_and_fast(z80.b);
+                return 4;
+            case 0xA1:
+                z80.a = z80_and_fast(z80.c);
+                return 4;
+            case 0xA6:
+                z80.a = z80_and_fast(z80_rd_fast(z80_hl()));
+                return 7;
+            case 0xA7:
+                z80.a = z80_and_fast(z80.a);
+                return 4;
+            case 0xB0:
+                z80.a = z80_or_fast(z80.b);
+                return 4;
+            case 0xB1:
+                z80.a = z80_or_fast(z80.c);
+                return 4;
+            case 0xB2:
+                z80.a = z80_or_fast(z80.d);
+                return 4;
+            case 0xB3:
+                z80.a = z80_or_fast(z80.e);
+                return 4;
+            case 0xB4:
+                z80.a = z80_or_fast(z80.h);
+                return 4;
+            case 0xC2: {
+                uint16_t nn = z80_fetch16_fast();
+
+                if (!(z80.f & ZF_Z))
+                    z80.pc = nn;
+                return 10;
+            }
+            case 0xC6:
+                z80.a = z80_add_fast(z80_fetch8_fast());
+                return 7;
+            case 0xFA: {
+                uint16_t nn = z80_fetch16_fast();
+
+                if (z80.f & ZF_S)
+                    z80.pc = nn;
+                return 10;
             }
             case 0x12:
                 z80_wr_fast(z80_de(), z80.a);
