@@ -50,6 +50,7 @@ typedef struct
     uint8_t a2, f2, b2, c2, d2, e2, h2, l2;
     uint16_t ix, iy, sp, pc;
     uint8_t i, r, iff1, iff2, im;
+    uint8_t irq_pending, after_ei;
     int halted;
 } Z80;
 
@@ -267,6 +268,48 @@ static MD_ALWAYS_INLINE uint8_t *z80_reg8_ptr(int r)
         default:
             return NULL;
     }
+}
+
+/* DD/FD prefix substitutes IXH/IXL or IYH/IYL for register operands H/L
+ * (except in indexed memory forms, where H/L stay the regular registers). */
+static MD_ALWAYS_INLINE uint8_t z80_get_reg8(int prefix, int r)
+{
+    if (prefix == 0xDD) {
+        if (r == 4)
+            return (uint8_t)(z80.ix >> 8);
+        if (r == 5)
+            return (uint8_t)z80.ix;
+    } else if (prefix == 0xFD) {
+        if (r == 4)
+            return (uint8_t)(z80.iy >> 8);
+        if (r == 5)
+            return (uint8_t)z80.iy;
+    }
+    return *z80_reg8_ptr(r);
+}
+
+static MD_ALWAYS_INLINE void z80_set_reg8(int prefix, int r, uint8_t v)
+{
+    if (prefix == 0xDD) {
+        if (r == 4) {
+            z80.ix = (uint16_t)((z80.ix & 0x00FFu) | ((uint16_t)v << 8));
+            return;
+        }
+        if (r == 5) {
+            z80.ix = (uint16_t)((z80.ix & 0xFF00u) | v);
+            return;
+        }
+    } else if (prefix == 0xFD) {
+        if (r == 4) {
+            z80.iy = (uint16_t)((z80.iy & 0x00FFu) | ((uint16_t)v << 8));
+            return;
+        }
+        if (r == 5) {
+            z80.iy = (uint16_t)((z80.iy & 0xFF00u) | v);
+            return;
+        }
+    }
+    *z80_reg8_ptr(r) = v;
 }
 
 static MD_NOINLINE uint16_t z80_fetch16(void)
@@ -639,11 +682,9 @@ static MD_NOINLINE int z80_exec_generic(int prefix, uint8_t op)
                     z80_wr(ea, v);
                     return prefix ? 23 : 11;
                 } else {
-                    uint8_t *rp = z80_reg8_ptr(y);
-                    if (z == 4)
-                        *rp = z80_inc8_val(*rp);
-                    else
-                        *rp = z80_dec8_val(*rp);
+                    uint8_t v = z80_get_reg8(prefix, y);
+                    v = (z == 4) ? z80_inc8_val(v) : z80_dec8_val(v);
+                    z80_set_reg8(prefix, y, v);
                     return 4;
                 }
             case 6:
@@ -653,7 +694,7 @@ static MD_NOINLINE int z80_exec_generic(int prefix, uint8_t op)
                     z80_wr(ea, n);
                     return prefix ? 19 : 10;
                 }
-                *z80_reg8_ptr(y) = z80_fetch8();
+                z80_set_reg8(prefix, y, z80_fetch8());
                 return 7;
             default:
                 switch (y) {
@@ -715,7 +756,7 @@ static MD_NOINLINE int z80_exec_generic(int prefix, uint8_t op)
             *z80_reg8_ptr(y) = z80_rd(ea);
             return prefix ? 19 : 7;
         }
-        *z80_reg8_ptr(y) = *z80_reg8_ptr(z);
+        z80_set_reg8(prefix, y, z80_get_reg8(prefix, z));
         return 4;
     }
 
@@ -725,7 +766,7 @@ static MD_NOINLINE int z80_exec_generic(int prefix, uint8_t op)
             z80.a = z80_alu(y, z80_rd(ea));
             return prefix ? 19 : 7;
         }
-        z80.a = z80_alu(y, *z80_reg8_ptr(z));
+        z80.a = z80_alu(y, z80_get_reg8(prefix, z));
         return 4;
     }
 
@@ -829,6 +870,7 @@ static MD_NOINLINE int z80_exec_generic(int prefix, uint8_t op)
                 return 4;
             }
             z80.iff1 = z80.iff2 = 1;
+            z80.after_ei = 1;
             return 4;
         case 4: {
             uint16_t nn = z80_fetch16();
@@ -1507,12 +1549,50 @@ static MD_NOINLINE int z80_fast_poll(int *leftp)
     return 1;
 }
 
+static MD_ALWAYS_INLINE int z80_take_interrupt(void)
+{
+    z80.irq_pending = 0;
+    z80.halted = 0;
+    z80.iff1 = 0;
+    z80.iff2 = 0;
+    if (z80.im == 2) {
+        uint16_t vec = (uint16_t)(((uint16_t)z80.i << 8) | 0xFFu);
+        uint16_t target = (uint16_t)(z80_rd(vec) | ((uint16_t)z80_rd((uint16_t)(vec + 1)) << 8));
+
+        z80_push16(z80.pc);
+        z80.pc = target;
+        return 19;
+    }
+    z80_push16(z80.pc);
+    z80.pc = 0x0038;
+    return 13;
+}
+
 static MD_NOINLINE void z80_run_cycles(int cycles)
 {
     int left = cycles + z80_cycle_carry;
 
     z80_cycle_carry = 0;
-    if ((left <= 0) || z80.halted)
+    if (left <= 0)
+        return;
+
+    if ((z80.irq_pending && z80.iff1 && !z80.after_ei) || z80.after_ei) {
+        while ((left > 0) && !z80.halted) {
+            if (z80.after_ei) {
+                z80.after_ei = 0;
+            } else if (z80.irq_pending && z80.iff1) {
+                left -= z80_take_interrupt();
+                if (left <= 0)
+                    break;
+            }
+            left -= z80_step(left);
+        }
+        if (!z80.halted && (left > -64))
+            z80_cycle_carry = left;
+        return;
+    }
+
+    if (z80.halted)
         return;
 
     {
@@ -2606,6 +2686,11 @@ static MD_ALWAYS_INLINE void next_chip_sample(int16_t *l, int16_t *r)
 void md_sound_begin_frame(void)
 {
     early_samples_this_frame = 0;
+}
+
+void md_sound_z80_vblank(void)
+{
+    z80.irq_pending = 1;
 }
 
 /* The 68k releases the Z80 bus while polling Z80 RAM handshake flags. Give the

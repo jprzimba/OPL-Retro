@@ -11,5 +11,6 @@ void md_psg_write(uint8_t value);
 void md_sound_generate(int16_t *out, int frames);
 void md_sound_begin_frame(void);
 void md_sound_z80_early(void);
+void md_sound_z80_vblank(void);
 
 #endif
