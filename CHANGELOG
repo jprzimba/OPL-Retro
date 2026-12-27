@@ -14,6 +14,7 @@ RETRO:
 * Added Super Street Fighter II mapper support and non-power-of-two ROM mapping, fixing Super Street Fighter II boot and multitasking.
 * Fixed Super Street Fighter II audio levels and PS2 performance with segment-based ROM access and Z80 hot-path optimization.
 * Restored 60 FPS headroom on PS2 by keeping the Z80/audio hot path within the EE instruction cache.
+* Reduced PS2 Mega Drive frame cost with 64-bit tile/sprite blending, per-line sprite lists, merged Z80 hot sequences with compact cache-friendly helpers, YM2612 channel/envelope fast paths and 256-wide framebuffer uploads.
 * Made the Mega Drive diagnostics overlay start hidden and toggle with Select.
 
 GENERAL:

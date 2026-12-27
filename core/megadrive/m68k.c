@@ -158,7 +158,7 @@ typedef struct
     uint32_t imm;
 } EA;
 
-static inline uint32_t size_mask(int size)
+M68K_FAST_INLINE uint32_t size_mask(int size)
 {
     switch (size) {
         case 0:
@@ -170,7 +170,7 @@ static inline uint32_t size_mask(int size)
     }
 }
 
-static inline uint32_t size_sign(int size)
+M68K_FAST_INLINE uint32_t size_sign(int size)
 {
     switch (size) {
         case 0:
@@ -192,7 +192,7 @@ static inline int flag_get(M68K *cpu, int flag)
     return (cpu->sr & flag) != 0;
 }
 
-static inline void flag_set(M68K *cpu, int flag, int value)
+M68K_FAST_INLINE void flag_set(M68K *cpu, int flag, int value)
 {
     uint32_t f = (uint32_t)flag;
     cpu->sr = (cpu->sr & ~f) | (((uint32_t) - (int32_t)(value != 0)) & f);
@@ -375,7 +375,7 @@ static uint32_t ea_read(M68K *cpu, const EA *ea, int size)
     return value & mask;
 }
 
-static void set_dreg(M68K *cpu, int reg, int size, uint32_t value)
+M68K_FAST_INLINE void set_dreg(M68K *cpu, int reg, int size, uint32_t value)
 {
     switch (size) {
         case 0:
@@ -420,7 +420,7 @@ static uint32_t ea_control_address(const EA *ea)
     return ea->imm;
 }
 
-static void set_nz(M68K *cpu, uint32_t value, int size)
+M68K_FAST_INLINE void set_nz(M68K *cpu, uint32_t value, int size)
 {
     uint32_t sign = size_sign(size);
     uint32_t flags = (((uint32_t) - (int32_t)((value & sign) != 0)) & FLAG_N) |
@@ -428,7 +428,7 @@ static void set_nz(M68K *cpu, uint32_t value, int size)
     cpu->sr = (cpu->sr & ~(FLAG_N | FLAG_Z)) | flags;
 }
 
-static void set_logic_flags(M68K *cpu, uint32_t value, int size)
+M68K_FAST_INLINE void set_logic_flags(M68K *cpu, uint32_t value, int size)
 {
     set_nz(cpu, value, size);
     flag_set(cpu, FLAG_V, 0);
@@ -1825,6 +1825,42 @@ static int m68k_fast_move(M68K *cpu, uint16_t op)
     if ((dmode == 1) && (size == 0))
         return 0;
 
+    if ((smode == 3) && (dmode == 0)) {
+        step = 1 << size;
+        if ((size == 0) && (sreg == 7))
+            step = 2;
+        addr = cpu->a[sreg];
+        cpu->a[sreg] += (uint32_t)step;
+        cpu->cycles += 4;
+        if (size == 0)
+            val = md_read8(addr);
+        else if (size == 1)
+            val = md_read16(addr);
+        else
+            val = md_read32(addr);
+        val &= mask;
+        set_dreg(cpu, dreg, size, val);
+        set_logic_flags(cpu, val, size);
+        return 1;
+    }
+    if ((smode == 0) && (dmode == 3)) {
+        val = cpu->d[sreg] & mask;
+        step = 1 << size;
+        if ((size == 0) && (dreg == 7))
+            step = 2;
+        addr = cpu->a[dreg];
+        cpu->a[dreg] += (uint32_t)step;
+        cpu->cycles += 4;
+        if (size == 0)
+            md_write8(addr, (uint8_t)val);
+        else if (size == 1)
+            md_write16(addr, (uint16_t)val);
+        else
+            md_write32(addr, val);
+        set_logic_flags(cpu, val, size);
+        return 1;
+    }
+
     switch (smode) {
         case 0:
             val = cpu->d[sreg];
@@ -2271,6 +2307,78 @@ static int m68k_fast_imm(M68K *cpu, uint16_t op)
         return 1;
     }
 
+    if (mode == 7) {
+        uint32_t addr = (reg == 0) ? (uint32_t)(int32_t)(int16_t)fast_fetch16(cpu) : fast_fetch32(cpu);
+
+        cpu->cycles += 4;
+        if (dsize == 0)
+            dst = md_read8(addr);
+        else if (dsize == 1)
+            dst = md_read16(addr);
+        else
+            dst = md_read32(addr);
+        dst &= mask;
+        switch (group) {
+            case 0:
+                res = dst | imm;
+                cpu->cycles += 4;
+                if (dsize == 0)
+                    md_write8(addr, (uint8_t)res);
+                else if (dsize == 1)
+                    md_write16(addr, (uint16_t)res);
+                else
+                    md_write32(addr, res);
+                set_logic_flags(cpu, res, dsize);
+                break;
+            case 1:
+                res = dst & imm;
+                cpu->cycles += 4;
+                if (dsize == 0)
+                    md_write8(addr, (uint8_t)res);
+                else if (dsize == 1)
+                    md_write16(addr, (uint16_t)res);
+                else
+                    md_write32(addr, res);
+                set_logic_flags(cpu, res, dsize);
+                break;
+            case 2:
+                res = sub_flags(cpu, dst, imm, 0, dsize, 0);
+                cpu->cycles += 4;
+                if (dsize == 0)
+                    md_write8(addr, (uint8_t)res);
+                else if (dsize == 1)
+                    md_write16(addr, (uint16_t)res);
+                else
+                    md_write32(addr, res);
+                break;
+            case 3:
+                res = add_flags(cpu, dst, imm, 0, dsize, 0);
+                cpu->cycles += 4;
+                if (dsize == 0)
+                    md_write8(addr, (uint8_t)res);
+                else if (dsize == 1)
+                    md_write16(addr, (uint16_t)res);
+                else
+                    md_write32(addr, res);
+                break;
+            case 5:
+                res = dst ^ imm;
+                cpu->cycles += 4;
+                if (dsize == 0)
+                    md_write8(addr, (uint8_t)res);
+                else if (dsize == 1)
+                    md_write16(addr, (uint16_t)res);
+                else
+                    md_write32(addr, res);
+                set_logic_flags(cpu, res, dsize);
+                break;
+            default:
+                cmp_flags(cpu, dst, imm, dsize);
+                break;
+        }
+        return 1;
+    }
+
     if (!m68k_fast_ea_parse(cpu, mode, reg, dsize, &ea))
         return 0;
     dst = m68k_fast_ea_get(cpu, &ea, dsize);
@@ -2597,7 +2705,7 @@ static int m68k_fast_alu(M68K *cpu, uint16_t op)
     return 1;
 }
 
-static int m68k_fast_bit(M68K *cpu, uint16_t op, int dynamic)
+M68K_FAST_INLINE int m68k_fast_bit(M68K *cpu, uint16_t op, int dynamic)
 {
     int mode = (op >> 3) & 7;
     int reg = op & 7;
@@ -2634,6 +2742,29 @@ static int m68k_fast_bit(M68K *cpu, uint16_t op, int dynamic)
 
     bit &= 7u;
     bit_mask = 1u << bit;
+    if (mode == 7) {
+        uint32_t addr;
+
+        if (reg == 0)
+            addr = (uint32_t)(int32_t)(int16_t)fast_fetch16(cpu);
+        else
+            addr = fast_fetch32(cpu);
+        cpu->cycles += 4;
+        val = md_read8(addr);
+        old_bit = (val & bit_mask) != 0;
+        flag_set(cpu, FLAG_Z, !old_bit);
+        if (op_type == 1)
+            val ^= bit_mask;
+        else if (op_type == 2)
+            val &= ~bit_mask;
+        else if (op_type == 3)
+            val |= bit_mask;
+        if (op_type != 0) {
+            cpu->cycles += 4;
+            md_write8(addr, (uint8_t)val);
+        }
+        return 1;
+    }
     if (!m68k_fast_ea_parse(cpu, mode, reg, 0, &ea))
         return 0;
     val = m68k_fast_ea_get(cpu, &ea, 0);
@@ -2650,7 +2781,7 @@ static int m68k_fast_bit(M68K *cpu, uint16_t op, int dynamic)
     return 1;
 }
 
-static int m68k_fast_addq(M68K *cpu, uint16_t op)
+M68K_FAST_INLINE int m68k_fast_addq(M68K *cpu, uint16_t op)
 {
     int size = (op >> 6) & 3;
     int data = (op >> 9) & 7;
@@ -2680,6 +2811,26 @@ static int m68k_fast_addq(M68K *cpu, uint16_t op)
     }
     if ((mode == 7) && (reg > 1))
         return 0;
+    if (mode == 7) {
+        uint32_t addr = (reg == 0) ? (uint32_t)(int32_t)(int16_t)fast_fetch16(cpu) : fast_fetch32(cpu);
+
+        cpu->cycles += 4;
+        if (size == 0)
+            dst = md_read8(addr);
+        else if (size == 1)
+            dst = md_read16(addr);
+        else
+            dst = md_read32(addr);
+        res = sub ? sub_flags(cpu, dst, (uint32_t)data, 0, size, 0) : add_flags(cpu, dst, (uint32_t)data, 0, size, 0);
+        cpu->cycles += 4;
+        if (size == 0)
+            md_write8(addr, (uint8_t)res);
+        else if (size == 1)
+            md_write16(addr, (uint16_t)res);
+        else
+            md_write32(addr, res);
+        return 1;
+    }
     if (!m68k_fast_ea_parse(cpu, mode, reg, size, &ea))
         return 0;
     dst = m68k_fast_ea_get(cpu, &ea, size);
@@ -3040,7 +3191,16 @@ void m68k_run(int max_cycles)
                         uint32_t sp = cpu->a[7];
 
                         cpu->a[7] = sp + 4;
-                        cpu->pc = md_read32(sp);
+                        sp &= 0xFFFFFFu;
+                        if (sp >= 0xE00000u) {
+                            uint32_t i = sp & 0xFFFFu;
+                            const uint8_t *r = g_md.ram;
+
+                            cpu->pc = ((uint32_t)r[i] << 24) | ((uint32_t)r[(i + 1) & 0xFFFFu] << 16) |
+                                      ((uint32_t)r[(i + 2) & 0xFFFFu] << 8) | (uint32_t)r[(i + 3) & 0xFFFFu];
+                        } else {
+                            cpu->pc = md_read32(sp);
+                        }
                     } else if ((op == 0x4E71u) || (op == 0x4E70u)) {
                         /* NOP / RESET */
                     } else if ((op & 0xFFF8u) == 0x4840u) {

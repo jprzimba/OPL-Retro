@@ -893,6 +893,7 @@ int megadrive_run(const char *rom_path)
     }
     while (1) {
         int width, height;
+        int fb_stride;
 
         readPads();
 
@@ -903,7 +904,10 @@ int megadrive_run(const char *rom_path)
             diag_visible = !diag_visible;
 
         md_update_input();
-        md_run_frame(md_framebuffer, MD_FB_TEX_WIDTH);
+        /* 256-pixel modes upload a 256-wide texture instead of 320, saving
+         * ~25% of the per-frame EE->GS transfer on the PS2. */
+        fb_stride = (vdp_get_width() <= 256) ? 256 : MD_FB_TEX_WIDTH;
+        md_run_frame(md_framebuffer, fb_stride);
         {
             int samples = MD_AUDIO_SAMPLES_PER_FRAME;
             int bytes = samples * 4;
@@ -943,10 +947,14 @@ int megadrive_run(const char *rom_path)
 
         width = vdp_get_width();
         height = vdp_get_height();
+        if (width > fb_stride)
+            width = fb_stride;
+        fbtex.Width = fb_stride;
+        fbtex.Height = height;
 
         if (diag_visible || g_md.cpu.fault) {
-            md_draw_diagnostics(md_framebuffer, MD_FB_TEX_WIDTH, diag_bg, diag_fg, rom_name, size, frame, width,
-                                height, fps_tenths);
+            md_draw_diagnostics(md_framebuffer, fb_stride, diag_bg, diag_fg, rom_name, size, frame, width, height,
+                                fps_tenths);
         }
 
         rmStartFrameNoClear();
