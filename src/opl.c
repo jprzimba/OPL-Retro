@@ -30,6 +30,7 @@
 #include "include/ethsupport.h"
 #include "include/hddsupport.h"
 #include "include/appsupport.h"
+#include "include/retrosupport.h"
 
 #include "include/cheatman.h"
 #include "include/sound.h"
@@ -402,6 +403,8 @@ void initSupport(item_list_t *itemList, int mode, int force_reinit)
         startMode = gHDDStartMode;
     else if (mode == APP_MODE)
         startMode = gAPPStartMode;
+    else if (mode == RETRO_MODE)
+        startMode = START_MODE_AUTO;
 
     if (startMode) {
         if (!mod->support) {
@@ -428,6 +431,7 @@ static void initAllSupport(int force_reinit)
     initSupport(ethGetObject(0), ETH_MODE, force_reinit || (gNetworkStartup >= ERROR_ETH_SMB_CONN));
     initSupport(hddGetObject(0), HDD_MODE, force_reinit);
     initSupport(appGetObject(0), APP_MODE, force_reinit);
+    initSupport(retroGetObject(0), RETRO_MODE, force_reinit);
 }
 
 static void deinitAllSupport(int exception, int modeSelected)
