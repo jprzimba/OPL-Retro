@@ -1,39 +1,28 @@
 # Core Mega Drive
 
-Coloque o ELF do emulador de Mega Drive nesta pasta, na raiz do dispositivo
-(por exemplo: `mass0:/core/megadrive/`).
+Emulador de Mega Drive/Genesis **integrado ao próprio OPL** (sem ELF externo).
 
-O OPL procura automaticamente um arquivo `.elf` na pasta `core/megadrive`.
-Nomes preferidos:
+O código-fonte fica em:
 
-1. `emulator.elf`
-2. `megadrive.elf`
-3. `boot.elf`
-4. `pgen.elf`
-5. `picodrive.elf`
-6. `genesis.elf`
-7. `retroarch.elf`
-8. Qualquer outro `*.elf` presente na pasta
+- `core/megadrive/m68k.c` — núcleo do CPU Motorola 68000
+- `core/megadrive/md.c` — barramento, memória, VDP, DMA, controles e renderização
+- `core/megadrive/md.h` — estado da máquina
+- `core/megadrive/md_ps2.c` — integração PS2 (carrega ROM, usa OPL pad/renderman)
+- `core/megadrive/megadrive.h` — API usada pela aba RETRO
 
-Por padrão, ao selecionar uma ROM na aba RETRO, o OPL executa o emulador e
-passa o caminho completo da ROM como primeiro argumento (`argv[1]`).
+## Uso
 
-Exemplo:
+1. Copie as ROMs de Mega Drive (`.md` ou `.smd`) para `RETRO/megadrive`.
+2. Copie as capas para `ART/megadrive/<nome-da-rom>.png`.
+3. Na aba **RETRO** do OPL, selecione a ROM e pressione X/Cruz.
 
-```text
-mass0:/RETRO/megadrive/Sonic.md
-mass0:/core/megadrive/emulator.elf -> argv[1] = mass0:/RETRO/megadrive/Sonic.md
-```
+## Controles
 
-## Configuração opcional
-
-Crie `core/megadrive/emulator.cfg` para escolher o ELF ou alterar os argumentos:
-
-```ini
-elf=emulator.elf
-args="%ROM%"
-```
-
-- `elf`: nome do ELF dentro de `core/megadrive` ou caminho completo com `mass0:`.
-- `args`: argumentos passados ao emulador. Use `%ROM%` para o caminho da ROM.
-- Se `args` não for definido, o padrão é `"%ROM%"`.
+| Mega Drive | Controle PS2 |
+| --- | --- |
+| Direcional | Direcional |
+| A | Quadrado / L2 |
+| B | X / L1 |
+| C | Círculo / R1 |
+| Start | Start |
+| Sair do jogo | Start + Select |

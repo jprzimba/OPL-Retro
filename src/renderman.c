@@ -346,6 +346,23 @@ void rmDrawPixmap(GSTEXTURE *txt, int x, int y, short aligned, int w, int h, sho
     rmDrawQuad(&quad);
 }
 
+void rmDrawPixmapRegion(GSTEXTURE *txt, int x, int y, int w, int h, int u0, int v0, int u1, int v1, u64 color)
+{
+    rm_quad_t quad;
+
+    quad.txt = txt;
+    quad.color = color;
+    quad.ul.x = X_SCALE(x) + fRenderXOff;
+    quad.ul.y = Y_SCALE(y) + fRenderYOff;
+    quad.ul.u = (float)u0;
+    quad.ul.v = (float)v0;
+    quad.br.x = X_SCALE(x + w) + fRenderXOff;
+    quad.br.y = Y_SCALE(y + h) + fRenderYOff;
+    quad.br.u = (float)u1;
+    quad.br.v = (float)v1;
+    rmDrawQuad(&quad);
+}
+
 void rmDrawOverlayPixmap(GSTEXTURE *overlay, int x, int y, short aligned, int w, int h, short scaled, u64 color,
                          GSTEXTURE *inlay, int ulx, int uly, int urx, int ury, int blx, int bly, int brx, int bry)
 {

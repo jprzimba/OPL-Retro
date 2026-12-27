@@ -705,7 +705,5 @@ gui_strings:
   string: Set a parental lock password, or this game will not be locked.
 - label: RETRO
   string: Retro
-- label: RETRO_EMULATOR_NOT_FOUND
-  string: 'Retro emulator not found in core/%s.'
-- label: RETRO_EMULATOR_ERROR
-  string: Failed to start the retro emulator.
+- label: RETRO_ROM_ERROR
+  string: Failed to load the Mega Drive ROM.

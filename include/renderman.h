@@ -93,6 +93,9 @@ void rmDrawQuad(rm_quad_t *q);
 /** Queues a specified pixmap (tinted with colour) to be rendered on specified position */
 void rmDrawPixmap(GSTEXTURE *txt, int x, int y, short aligned, int w, int h, short scaled, u64 color);
 
+/** Draws a sub-region (u0,v0)-(u1,v1) of a pixmap stretched to (x,y)-(x+w,y+h) in 640x480 coordinates */
+void rmDrawPixmapRegion(GSTEXTURE *txt, int x, int y, int w, int h, int u0, int v0, int u1, int v1, u64 color);
+
 void rmDrawOverlayPixmap(GSTEXTURE *overlay, int x, int y, short aligned, int w, int h, short scaled, u64 color,
                          GSTEXTURE *inlay, int ulx, int uly, int urx, int ury, int blx, int bly, int brx, int bry);
 
