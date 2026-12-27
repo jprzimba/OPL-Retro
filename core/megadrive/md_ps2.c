@@ -7,6 +7,7 @@
 #include "include/ioman.h"
 #include "include/themes.h"
 #include "include/fntsys.h"
+#include <time.h>
 
 #include "md.h"
 #include "megadrive.h"
@@ -48,7 +49,7 @@ static void md_update_input(void)
     g_md.pad1 = pad;
 }
 
-static void md_draw_diagnostics(const char *rom_name, int rom_size, uint32_t frame, int width, int height)
+static void md_draw_diagnostics(const char *rom_name, int rom_size, uint32_t frame, int width, int height, int fps_tenths)
 {
     char line[128];
     int y = 6;
@@ -80,7 +81,8 @@ static void md_draw_diagnostics(const char *rom_name, int rom_size, uint32_t fra
     snprintf(line, sizeof(line), "VDP: %s %dx%d  reg1:%02X  Frame:%u", (g_md.vdp.regs[1] & 0x40) ? "ON " : "OFF", width, height, g_md.vdp.regs[1], (unsigned int)frame);
     fntRenderString(gTheme->fonts[0], 12, y, ALIGN_NONE, 0, 0, line, white);
     y += 18;
-    snprintf(line, sizeof(line), "VB:%d  VINT:%d  CPU:%s", g_md.vdp.vblank_active ? 1 : 0, (g_md.vdp.status & 0x80) ? 1 : 0, g_md.cpu.halted ? "HALTED" : (g_md.cpu.stopped ? "STOP" : "RUN"));
+    snprintf(line, sizeof(line), "VB:%d  VINT:%d  FPS:%d.%d  CPU:%s", g_md.vdp.vblank_active ? 1 : 0, (g_md.vdp.status & 0x80) ? 1 : 0,
+             fps_tenths / 10, fps_tenths % 10, g_md.cpu.halted ? "HALTED" : (g_md.cpu.stopped ? "STOP" : "RUN"));
     fntRenderString(gTheme->fonts[0], 12, y, ALIGN_NONE, 0, 0, line, white);
     y += 18;
     fntRenderString(gTheme->fonts[0], 12, y, ALIGN_NONE, 0, 0, "SELECT: diagnostics    START+SELECT: exit", yellow);
@@ -95,6 +97,9 @@ int megadrive_run(const char *rom_path)
     uint32_t frame = 0;
     int diag_visible = 1;
     int diag_frames = 180;
+    int fps_tenths = 0;
+    int fps_frames = 0;
+    clock_t fps_start = clock();
 
     md_last_error[0] = '\0';
     LOG("MEGADRIVE: Loading ROM '%s'\n", rom_path);
@@ -179,6 +184,17 @@ int megadrive_run(const char *rom_path)
         md_run_frame(md_framebuffer, MD_FB_TEX_WIDTH);
         frame++;
 
+        fps_frames++;
+        {
+            clock_t now = clock();
+            clock_t elapsed = now - fps_start;
+            if ((elapsed > 0) && (elapsed >= (CLOCKS_PER_SEC / 2))) {
+                fps_tenths = (int)(((uint64_t)fps_frames * 10u * (uint64_t)CLOCKS_PER_SEC) / (uint64_t)elapsed);
+                fps_frames = 0;
+                fps_start = now;
+            }
+        }
+
         width = vdp_get_width();
         height = vdp_get_height();
 
@@ -187,7 +203,7 @@ int megadrive_run(const char *rom_path)
         rmDrawPixmapRegion(&fbtex, 0, 0, 640, 480, 0, 0, width, height, gDefaultCol);
 
         if (diag_visible || (diag_frames > 0) || g_md.cpu.fault) {
-            md_draw_diagnostics(rom_name, size, frame, width, height);
+            md_draw_diagnostics(rom_name, size, frame, width, height, fps_tenths);
             if (diag_frames > 0)
                 diag_frames--;
         }
