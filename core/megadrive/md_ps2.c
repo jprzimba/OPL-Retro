@@ -15,7 +15,8 @@
 #define MD_FB_TEX_WIDTH  320
 #define MD_FB_TEX_HEIGHT 240
 
-static uint16_t md_framebuffer[MD_FB_TEX_WIDTH * MD_FB_TEX_HEIGHT] __attribute__((aligned(64)));
+static uint8_t md_framebuffer[MD_FB_TEX_WIDTH * MD_FB_TEX_HEIGHT] __attribute__((aligned(64)));
+static uint16_t md_clut[256] __attribute__((aligned(64)));
 static char md_last_error[256];
 
 const char *megadrive_get_error(void)
@@ -99,6 +100,8 @@ int megadrive_run(const char *rom_path)
     int diag_frames = 180;
     int fps_tenths = 0;
     int fps_frames = 0;
+    int clut_dirty = 1;
+    uint16_t last_cram[64];
     clock_t fps_start = clock();
 
     md_last_error[0] = '\0';
@@ -154,20 +157,23 @@ int megadrive_run(const char *rom_path)
     rom_name = (rom_name != NULL) ? (rom_name + 1) : rom_path;
 
     memset(md_framebuffer, 0, sizeof(md_framebuffer));
+    for (int i = 0; i < 256; i++)
+        md_clut[i] = 0x8000;
 
     memset(&fbtex, 0, sizeof(fbtex));
     fbtex.Width = MD_FB_TEX_WIDTH;
     fbtex.Height = MD_FB_TEX_HEIGHT;
-    fbtex.PSM = GS_PSM_CT16;
-    fbtex.ClutPSM = 0;
+    fbtex.PSM = GS_PSM_T8;
+    fbtex.ClutPSM = GS_PSM_CT16;
     fbtex.TBW = 0;
     fbtex.Mem = (u32 *)md_framebuffer;
-    fbtex.Clut = NULL;
+    fbtex.Clut = (u32 *)md_clut;
     fbtex.Vram = 0;
     fbtex.VramClut = 0;
     fbtex.Filter = GS_FILTER_NEAREST;
     fbtex.ClutStorageMode = GS_CLUT_STORAGE_CSM1;
     fbtex.Delayed = 1;
+    memset(last_cram, 0, sizeof(last_cram));
 
     while (1) {
         int width, height;
@@ -182,6 +188,18 @@ int megadrive_run(const char *rom_path)
 
         md_update_input();
         md_run_frame(md_framebuffer, MD_FB_TEX_WIDTH);
+        vdp_get_palette(md_clut);
+        for (int i = 0; i < 64; i++) {
+            if ((i & 0x18) == 8) {
+                uint16_t tmp = md_clut[i];
+                md_clut[i] = md_clut[i + 8];
+                md_clut[i + 8] = tmp;
+            }
+        }
+        if (memcmp(g_md.cram, last_cram, sizeof(last_cram)) != 0) {
+            memcpy(last_cram, g_md.cram, sizeof(last_cram));
+            clut_dirty = 1;
+        }
         frame++;
 
         fps_frames++;
@@ -199,7 +217,11 @@ int megadrive_run(const char *rom_path)
         height = vdp_get_height();
 
         rmStartFrameNoClear();
-        rmInvalidateTexture(&fbtex);
+        fbtex.Vram = 0;
+        if (clut_dirty) {
+            fbtex.VramClut = 0;
+            clut_dirty = 0;
+        }
         rmDrawPixmapRegion(&fbtex, 0, 0, 640, 480, 0, 0, width, height, gDefaultCol);
 
         if (diag_visible || (diag_frames > 0) || g_md.cpu.fault) {

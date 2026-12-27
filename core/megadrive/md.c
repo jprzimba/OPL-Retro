@@ -210,6 +210,12 @@ static inline uint16_t md_color(uint8_t idx)
     return (uint16_t)(r5 | (g5 << 5) | (b5 << 10) | 0x8000u);
 }
 
+void vdp_get_palette(uint16_t *palette)
+{
+    for (int i = 0; i < 64; i++)
+        palette[i] = md_color((uint8_t)i);
+}
+
 static inline uint8_t tile_pixel(uint16_t tile, int x, int y, int palette)
 {
     uint32_t base = (uint32_t)(tile & 0x7FF) << 5;
@@ -220,59 +226,64 @@ static inline uint8_t tile_pixel(uint16_t tile, int x, int y, int palette)
     return (uint8_t)((palette << 4) | pix);
 }
 
-static uint32_t md_pair_clr[4][256];
-static uint32_t md_pair_clr_rev[4][256];
+static uint16_t md_pair_idx[4][256];
+static uint16_t md_pair_idx_rev[4][256];
+static int md_pair_idx_ready;
 
-static void md_init_pair_colors(const uint16_t *pal)
+static void md_init_pair_index(void)
 {
     for (int p = 0; p < 4; p++) {
         uint16_t base = (uint16_t)(p << 4);
         for (int b = 0; b < 256; b++) {
             uint8_t hi = (uint8_t)(b >> 4);
             uint8_t lo = (uint8_t)(b & 0x0F);
-            uint16_t chi = hi ? pal[base | hi] : 0;
-            uint16_t clo = lo ? pal[base | lo] : 0;
-            md_pair_clr[p][b] = (uint32_t)chi | ((uint32_t)clo << 16);
-            md_pair_clr_rev[p][b] = (uint32_t)clo | ((uint32_t)chi << 16);
+            uint8_t ohi = hi ? (uint8_t)(base | hi) : 0;
+            uint8_t olo = lo ? (uint8_t)(base | lo) : 0;
+            md_pair_idx[p][b] = (uint16_t)(ohi | ((uint16_t)olo << 8));
+            md_pair_idx_rev[p][b] = (uint16_t)(olo | ((uint16_t)ohi << 8));
         }
     }
+    md_pair_idx_ready = 1;
 }
 
-static inline void vdp_fill_row(uint16_t *row, int width, uint16_t color)
+static inline void vdp_fill_row(uint8_t *row, int width, uint8_t color)
 {
     if ((((uintptr_t)row) & 3u) == 0) {
-        uint32_t color2 = (uint32_t)color | ((uint32_t)color << 16);
+        uint32_t color4 = (uint32_t)color * 0x01010101u;
         uint32_t *row32 = (uint32_t *)(void *)row;
-        int pairs = width >> 1;
+        int quads = width >> 2;
 
-        for (int x = 0; x < pairs; x++)
-            row32[x] = color2;
-        if (width & 1)
-            row[width - 1] = color;
+        for (int x = 0; x < quads; x++)
+            row32[x] = color4;
+        for (int x = quads << 2; x < width; x++)
+            row[x] = color;
     } else {
         for (int x = 0; x < width; x++)
             row[x] = color;
     }
 }
 
-static inline void vdp_put_pair(uint16_t *row, int pos, uint32_t colors, int aligned)
+static inline void vdp_put_pair(uint8_t *row, int pos, uint16_t colors, int aligned)
 {
-    if ((colors & 0x80008000u) == 0x80008000u) {
+    uint8_t c0 = (uint8_t)colors;
+    uint8_t c1 = (uint8_t)(colors >> 8);
+
+    if (c0 && c1) {
         if (aligned)
-            *(uint32_t *)(void *)(row + pos) = colors;
+            *(uint16_t *)(void *)(row + pos) = colors;
         else {
-            row[pos] = (uint16_t)colors;
-            row[pos + 1] = (uint16_t)(colors >> 16);
+            row[pos] = c0;
+            row[pos + 1] = c1;
         }
     } else {
-        if (colors & 0x8000u)
-            row[pos] = (uint16_t)colors;
-        if (colors & 0x80000000u)
-            row[pos + 1] = (uint16_t)(colors >> 16);
+        if (c0)
+            row[pos] = c0;
+        if (c1)
+            row[pos + 1] = c1;
     }
 }
 
-static int vdp_draw_plane_row(uint16_t *row, int x0, int x1, int y, uint32_t base, int cells_w, int cells_h,
+static int vdp_draw_plane_row(uint8_t *row, int x0, int x1, int y, uint32_t base, int cells_w, int cells_h,
                               int hscroll, int fixed_vscroll, int vsram_scroll, int plane, int is_window, int priority)
 {
     int mask_x = cells_w - 1;
@@ -351,8 +362,8 @@ static int vdp_draw_plane_row(uint16_t *row, int x0, int x1, int y, uint32_t bas
                 py = 7 - py;
             tile_row = ((uint32_t)(tile & 0x7FF) << 5) + (uint32_t)py * 4u;
             if ((vram[tile_row] | vram[tile_row + 1] | vram[tile_row + 2] | vram[tile_row + 3]) != 0) {
-                const uint32_t *pair = md_pair_clr[palette];
-                const uint32_t *pair_rev = md_pair_clr_rev[palette];
+                const uint16_t *pair = md_pair_idx[palette];
+                const uint16_t *pair_rev = md_pair_idx_rev[palette];
 
                 if ((chunk == 8) && (px == 0)) {
                     int aligned = (x & 1) == 0;
@@ -375,7 +386,7 @@ static int vdp_draw_plane_row(uint16_t *row, int x0, int x1, int y, uint32_t bas
                     if (!hflip) {
                         if ((px & 1) && (i < chunk)) {
                             uint8_t byte = vram[tile_row + (uint32_t)((px + i) >> 1)];
-                            uint16_t color = (uint16_t)(pair[byte] >> 16);
+                            uint8_t color = (uint8_t)(pair[byte] >> 8);
                             if (color)
                                 row[x + i] = color;
                             i++;
@@ -393,7 +404,7 @@ static int vdp_draw_plane_row(uint16_t *row, int x0, int x1, int y, uint32_t bas
                             if (i < chunk) {
                                 int sx = px + i;
                                 uint8_t byte = vram[tile_row + (uint32_t)(sx >> 1)];
-                                uint16_t color = (uint16_t)pair[byte];
+                                uint8_t color = (uint8_t)pair[byte];
                                 if (color)
                                     row[x + i] = color;
                             }
@@ -402,7 +413,7 @@ static int vdp_draw_plane_row(uint16_t *row, int x0, int x1, int y, uint32_t bas
                         int sx = 7 - px;
                         if (!(sx & 1) && (i < chunk)) {
                             uint8_t byte = vram[tile_row + (uint32_t)(sx >> 1)];
-                            uint16_t color = (uint16_t)pair[byte];
+                            uint8_t color = (uint8_t)pair[byte];
                             if (color)
                                 row[x + i] = color;
                             i++;
@@ -420,7 +431,7 @@ static int vdp_draw_plane_row(uint16_t *row, int x0, int x1, int y, uint32_t bas
                             }
                             if (i < chunk) {
                                 uint8_t byte = vram[tile_row + (uint32_t)(sx >> 1)];
-                                uint16_t color = (uint16_t)(pair[byte] >> 16);
+                                uint8_t color = (uint8_t)(pair[byte] >> 8);
                                 if (color)
                                     row[x + i] = color;
                             }
@@ -439,7 +450,7 @@ static int vdp_draw_plane_row(uint16_t *row, int x0, int x1, int y, uint32_t bas
     return saw_high;
 }
 
-void vdp_render_frame(uint16_t *framebuffer, int stride)
+void vdp_render_frame(uint8_t *framebuffer, int stride)
 {
     MDVDP *vdp = &g_md.vdp;
     int width = vdp_get_width();
@@ -465,23 +476,10 @@ void vdp_render_frame(uint16_t *framebuffer, int stride)
     int fixed_vscroll_b = vsram_scroll ? 0 : (g_md.vsram[1] & 0x3FF);
     uint8_t backdrop = vdp->regs[7] & 0x3F;
     uint8_t sp_buf[MD_SCREEN_MAX_W];
-    uint16_t pal[64];
-    uint16_t bg;
-    static uint16_t md_last_cram[64];
-    static int md_pal_valid;
-    int pal_changed = !md_pal_valid;
+    uint8_t bg = backdrop;
 
-    for (int i = 0; i < 64; i++) {
-        pal[i] = md_color((uint8_t)i);
-        if (g_md.cram[i] != md_last_cram[i]) {
-            md_last_cram[i] = g_md.cram[i];
-            pal_changed = 1;
-        }
-    }
-    if (pal_changed) {
-        md_init_pair_colors(pal);
-        md_pal_valid = 1;
-    }
+    if (!md_pair_idx_ready)
+        md_init_pair_index();
 
     switch (vdp->regs[16] & 3) {
         case 1:
@@ -506,7 +504,6 @@ void vdp_render_frame(uint16_t *framebuffer, int stride)
             break;
     }
 
-    bg = pal[backdrop];
     if (!(vdp->regs[1] & 0x40)) {
         for (int y = 0; y < height; y++)
             vdp_fill_row(&framebuffer[y * stride], width, bg);
@@ -514,7 +511,7 @@ void vdp_render_frame(uint16_t *framebuffer, int stride)
     }
 
     for (int y = 0; y < height; y++) {
-        uint16_t *row = &framebuffer[y * stride];
+        uint8_t *row = &framebuffer[y * stride];
         int scroll_line = (hscroll_mode == 3) ? y : ((hscroll_mode == 2) ? (y & ~7) : 0);
         int hscroll_a = vram_read16(hscroll_base + (uint32_t)scroll_line * 4) & 0x3FF;
         int hscroll_b = vram_read16(hscroll_base + (uint32_t)scroll_line * 4 + 2) & 0x3FF;
@@ -684,7 +681,7 @@ void vdp_render_frame(uint16_t *framebuffer, int stride)
                     for (int x = sx0; x <= sx1; x++) {
                         uint8_t v = sp_buf[x];
                         if (v && ((int)(v >> 7) == pass))
-                            row[x] = pal[v & 0x3F];
+                            row[x] = v & 0x3F;
                     }
                 }
             }
@@ -969,7 +966,7 @@ void md_machine_reset(void)
     m68k_reset();
 }
 
-void md_run_frame(uint16_t *framebuffer, int stride)
+void md_run_frame(uint8_t *framebuffer, int stride)
 {
     MDVDP *vdp = &g_md.vdp;
 

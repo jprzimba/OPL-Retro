@@ -88,7 +88,8 @@ uint16_t vdp_read_data(void);
 void vdp_write_data(uint16_t value);
 uint16_t vdp_read_ctrl(void);
 void vdp_write_ctrl(uint16_t value);
-void vdp_render_frame(uint16_t *framebuffer, int stride);
+void vdp_get_palette(uint16_t *palette);
+void vdp_render_frame(uint8_t *framebuffer, int stride);
 int vdp_get_width(void);
 int vdp_get_height(void);
 
@@ -96,6 +97,6 @@ void m68k_reset(void);
 void m68k_run(int max_cycles);
 void m68k_set_irq(int level);
 
-void md_run_frame(uint16_t *framebuffer, int stride);
+void md_run_frame(uint8_t *framebuffer, int stride);
 
 #endif
