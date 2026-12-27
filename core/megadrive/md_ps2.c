@@ -14,6 +14,13 @@
 #include "md.h"
 #include "md_sound.h"
 #include "megadrive.h"
+#include "md_font5x7.h"
+
+#if defined(__GNUC__)
+#define MD_PS2_NOINLINE __attribute__((noinline, noclone))
+#else
+#define MD_PS2_NOINLINE
+#endif
 
 #define MD_FB_TEX_WIDTH            320
 #define MD_FB_TEX_HEIGHT           240
@@ -64,43 +71,112 @@ static void md_update_input(void)
     g_md.pad1 = pad;
 }
 
-static void md_draw_diagnostics(const char *rom_name, int rom_size, uint32_t frame, int width, int height, int fps_tenths)
+static MD_PS2_NOINLINE void md_fb_fill(uint8_t *fb, int fb_width, int x0, int y0, int w, int h, uint8_t color)
 {
-    char line[128];
-    int y = 6;
-    u64 white = GS_SETREG_RGBA(0xFF, 0xFF, 0xFF, 0x80);
-    u64 yellow = GS_SETREG_RGBA(0xFF, 0xFF, 0x00, 0x80);
-    u64 red = GS_SETREG_RGBA(0xFF, 0x40, 0x40, 0x80);
+    if (w <= 0 || h <= 0)
+        return;
+    for (int y = 0; y < h; y++)
+        memset(fb + (size_t)(y0 + y) * (size_t)fb_width + (size_t)x0, color, (size_t)w);
+}
 
-    rmDrawRect(0, 0, 640, g_md.cpu.fault ? 168 : 132, gColDarker);
-    fntRenderString(gTheme->fonts[0], 12, y, ALIGN_NONE, 0, 0, "OPL Retro - Mega Drive", yellow);
-    y += 18;
+static MD_PS2_NOINLINE void md_fb_text(uint8_t *fb, int fb_width, int x, int y, int max_x, const char *str, uint8_t color)
+{
+    while (*str && (x + 5) <= max_x) {
+        unsigned char c = (unsigned char)*str++;
+
+        if ((c < 32) || (c > 126))
+            c = '?';
+        {
+            const unsigned char *glyph = md_font5x7[c - 32];
+            int col;
+
+            for (col = 0; col < 5; col++) {
+                unsigned char bits = glyph[col];
+                int row;
+
+                for (row = 0; row < 8; row++) {
+                    if (bits & (1u << row))
+                        fb[(size_t)(y + row) * (size_t)fb_width + (size_t)(x + col)] = color;
+                }
+            }
+        }
+        x += 6;
+    }
+}
+
+static MD_PS2_NOINLINE void md_pick_overlay_colors(const uint16_t *clut, uint8_t *bg, uint8_t *fg)
+{
+    int min_luma = 0x7FFFFFFF;
+    int max_luma = -1;
+    int min_i = 0;
+    int max_i = 63;
+
+    for (int i = 0; i < 64; i++) {
+        uint16_t c = clut[i];
+        int r = c & 31;
+        int g = (c >> 5) & 31;
+        int b = (c >> 10) & 31;
+        int luma = r * 3 + g * 6 + b;
+
+        if (luma < min_luma) {
+            min_luma = luma;
+            min_i = i;
+        }
+        if (luma > max_luma) {
+            max_luma = luma;
+            max_i = i;
+        }
+    }
+    if (min_i == max_i)
+        max_i = (max_i == 63) ? 0 : 63;
+    *bg = (uint8_t)min_i;
+    *fg = (uint8_t)max_i;
+}
+
+static MD_PS2_NOINLINE void md_draw_diagnostics(uint8_t *fb, int fb_width, const uint16_t *clut, const char *rom_name, int rom_size,
+                                                uint32_t frame, int width, int height, int fps_tenths)
+{
+    char line[80];
+    uint8_t bg;
+    uint8_t fg;
+    int y = 3;
+    const int max_x = (width < fb_width ? width : fb_width) - 2;
+    const int line_height = 9;
+
+    md_pick_overlay_colors(clut, &bg, &fg);
+    md_fb_fill(fb, fb_width, 0, 0, width, 58, bg);
+
+    md_fb_text(fb, fb_width, 4, y, max_x, "OPL Retro - Mega Drive", fg);
+    y += line_height;
 
     if (g_md.cpu.fault) {
-        snprintf(line, sizeof(line), "EMULATOR ERROR: exception vector %d", g_md.cpu.fault_vector);
-        fntRenderString(gTheme->fonts[0], 12, y, ALIGN_NONE, 0, 0, line, red);
-        y += 18;
-        snprintf(line, sizeof(line), "FAULT PC: %08X  OPCODE: %04X", g_md.cpu.fault_pc, g_md.cpu.fault_opcode);
-        fntRenderString(gTheme->fonts[0], 12, y, ALIGN_NONE, 0, 0, line, red);
-        y += 18;
-        fntRenderString(gTheme->fonts[0], 12, y, ALIGN_NONE, 0, 0, "Unsupported instruction or unhandled exception.", red);
-        y += 18;
+        snprintf(line, sizeof(line), "FAULT VEC:%d PC:%08X OP:%04X", g_md.cpu.fault_vector, g_md.cpu.fault_pc,
+                 g_md.cpu.fault_opcode);
+        md_fb_text(fb, fb_width, 4, y, max_x, line, fg);
+        y += line_height;
     }
 
-    snprintf(line, sizeof(line), "ROM: %.56s (%d bytes)", rom_name, rom_size);
-    fntRenderString(gTheme->fonts[0], 12, y, ALIGN_NONE, 0, 0, line, white);
-    y += 18;
-    snprintf(line, sizeof(line), "CPU PC:%08X SR:%04X SSP:%08X", g_md.cpu.pc, g_md.cpu.sr, g_md.cpu.a[7]);
-    fntRenderString(gTheme->fonts[0], 12, y, ALIGN_NONE, 0, 0, line, white);
-    y += 18;
-    snprintf(line, sizeof(line), "VDP: %s %dx%d  reg1:%02X  Frame:%u", (g_md.vdp.regs[1] & 0x40) ? "ON " : "OFF", width, height, g_md.vdp.regs[1], (unsigned int)frame);
-    fntRenderString(gTheme->fonts[0], 12, y, ALIGN_NONE, 0, 0, line, white);
-    y += 18;
-    snprintf(line, sizeof(line), "VB:%d  VINT:%d  FPS:%d.%d  CPU:%s", g_md.vdp.vblank_active ? 1 : 0, (g_md.vdp.status & 0x80) ? 1 : 0,
-             fps_tenths / 10, fps_tenths % 10, g_md.cpu.halted ? "HALTED" : (g_md.cpu.stopped ? "STOP" : "RUN"));
-    fntRenderString(gTheme->fonts[0], 12, y, ALIGN_NONE, 0, 0, line, white);
-    y += 18;
-    fntRenderString(gTheme->fonts[0], 12, y, ALIGN_NONE, 0, 0, "SELECT: diagnostics    START+SELECT: exit", yellow);
+    snprintf(line, sizeof(line), "ROM: %.36s (%d)", rom_name, rom_size);
+    md_fb_text(fb, fb_width, 4, y, max_x, line, fg);
+    y += line_height;
+
+    snprintf(line, sizeof(line), "CPU PC:%08X SR:%04X SP:%08X", (unsigned int)g_md.cpu.pc, (unsigned int)g_md.cpu.sr,
+             (unsigned int)g_md.cpu.a[7]);
+    md_fb_text(fb, fb_width, 4, y, max_x, line, fg);
+    y += line_height;
+
+    snprintf(line, sizeof(line), "VDP:%s %dx%d R1:%02X F:%u", (g_md.vdp.regs[1] & 0x40) ? "ON " : "OFF", width, height,
+             (unsigned int)g_md.vdp.regs[1], (unsigned int)frame);
+    md_fb_text(fb, fb_width, 4, y, max_x, line, fg);
+    y += line_height;
+
+    snprintf(line, sizeof(line), "VB:%d VI:%d FPS:%d.%d %s", g_md.vdp.vblank_active ? 1 : 0,
+             (g_md.vdp.status & 0x80) ? 1 : 0, fps_tenths / 10, fps_tenths % 10,
+             g_md.cpu.halted ? "HALT" : (g_md.cpu.stopped ? "STOP" : "RUN"));
+    md_fb_text(fb, fb_width, 4, y, max_x, line, fg);
+    y += line_height;
+
+    md_fb_text(fb, fb_width, 4, y, max_x, "SELECT:diag START+SELECT:exit", fg);
 }
 
 int megadrive_run(const char *rom_path)
@@ -262,7 +338,8 @@ int megadrive_run(const char *rom_path)
         rmDrawPixmapRegion(&fbtex, 0, 0, 640, 480, 0, 0, width, height, gDefaultCol);
 
         if (diag_visible || (diag_frames > 0) || g_md.cpu.fault) {
-            md_draw_diagnostics(rom_name, size, frame, width, height, fps_tenths);
+            md_draw_diagnostics(md_framebuffer, MD_FB_TEX_WIDTH, md_clut, rom_name, size, frame, width, height,
+                                fps_tenths);
             if (diag_frames > 0)
                 diag_frames--;
         }

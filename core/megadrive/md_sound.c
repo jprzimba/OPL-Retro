@@ -941,21 +941,6 @@ static MD_ALWAYS_INLINE int z80_exec(int prefix, uint8_t op, int budget)
 
     if (prefix == 0) {
         switch (op) {
-            case 0x02:
-                z80_wr(z80_bc(), z80.a);
-                return 7;
-            case 0x03:
-                z80_set_bc((uint16_t)(z80_bc() + 1));
-                return 6;
-            case 0x07: {
-                uint8_t c = (uint8_t)(z80.a >> 7);
-                z80.a = (uint8_t)((z80.a << 1) | c);
-                z80.f = (uint8_t)((z80.f & (ZF_S | ZF_Z | ZF_P)) | (z80.a & (ZF_Y | ZF_X)) | c);
-                return 4;
-            }
-            case 0x0A:
-                z80.a = z80_rd(z80_bc());
-                return 7;
             case 0x0B:
                 z80_set_bc((uint16_t)(z80_bc() - 1));
                 return 6;
@@ -1001,30 +986,12 @@ static MD_ALWAYS_INLINE int z80_exec(int prefix, uint8_t op, int budget)
                 }
                 return 8;
             }
-            case 0x12:
-                z80_wr(z80_de(), z80.a);
-                return 7;
             case 0x13:
                 z80_set_de((uint16_t)(z80_de() + 1));
                 return 6;
-            case 0x17: {
-                uint8_t c = (uint8_t)(z80.a >> 7);
-                z80.a = (uint8_t)((z80.a << 1) | ((z80.f & ZF_C) ? 1 : 0));
-                z80.f = (uint8_t)((z80.f & (ZF_S | ZF_Z | ZF_P)) | (z80.a & (ZF_Y | ZF_X)) | c);
-                return 4;
-            }
             case 0x1A:
                 z80.a = z80_rd(z80_de());
                 return 7;
-            case 0x1B:
-                z80_set_de((uint16_t)(z80_de() - 1));
-                return 6;
-            case 0x1F: {
-                uint8_t c = (uint8_t)(z80.a & 1);
-                z80.a = (uint8_t)((z80.a >> 1) | ((z80.f & ZF_C) ? 0x80 : 0));
-                z80.f = (uint8_t)((z80.f & (ZF_S | ZF_Z | ZF_P)) | (z80.a & (ZF_Y | ZF_X)) | c);
-                return 4;
-            }
             case 0x20: {
                 int8_t d = (int8_t)z80_fetch8();
                 if (!(z80.f & ZF_Z)) {
@@ -1036,36 +1003,17 @@ static MD_ALWAYS_INLINE int z80_exec(int prefix, uint8_t op, int budget)
             case 0x21:
                 z80_set_hl(z80_fetch16());
                 return 10;
-            case 0x22: {
-                uint16_t nn = z80_fetch16();
-                z80_wr(nn, (uint8_t)z80.l);
-                z80_wr((uint16_t)(nn + 1), (uint8_t)z80.h);
-                return 16;
-            }
             case 0x23:
                 z80_set_hl((uint16_t)(z80_hl() + 1));
                 return 6;
-            case 0x2A: {
-                uint16_t nn = z80_fetch16();
-                z80.h = z80_rd((uint16_t)(nn + 1));
-                z80.l = z80_rd(nn);
-                return 16;
-            }
             case 0x2B:
                 z80_set_hl((uint16_t)(z80_hl() - 1));
                 return 6;
-            case 0x2F:
-                z80.a = (uint8_t)~z80.a;
-                z80.f = (uint8_t)((z80.f & (ZF_S | ZF_Z | ZF_P | ZF_C)) | (z80.a & (ZF_Y | ZF_X)) | ZF_H | ZF_N);
-                return 4;
             case 0x32: {
                 uint16_t nn = z80_fetch16();
                 z80_wr(nn, z80.a);
                 return 13;
             }
-            case 0x37:
-                z80.f = (uint8_t)((z80.f & (ZF_S | ZF_Z | ZF_P | ZF_Y | ZF_X)) | ZF_C);
-                return 4;
             case 0x3A: {
                 uint16_t nn = z80_fetch16();
                 z80.a = z80_rd(nn);
@@ -1079,9 +1027,6 @@ static MD_ALWAYS_INLINE int z80_exec(int prefix, uint8_t op, int budget)
                 z80_wr(z80_hl(), n);
                 return 10;
             }
-            case 0x3F:
-                z80.f = (uint8_t)((z80.f & (ZF_S | ZF_Z | ZF_P | ZF_Y | ZF_X)) ^ ZF_C);
-                return 4;
             case 0x46:
                 z80.b = z80_rd(z80_hl());
                 return 7;
@@ -1246,15 +1191,6 @@ static MD_ALWAYS_INLINE int z80_exec(int prefix, uint8_t op, int budget)
             case 0xE6:
                 z80.a = z80_alu(4, z80_fetch8());
                 return 7;
-            case 0xEB: {
-                uint8_t t = z80.d;
-                z80.d = z80.h;
-                z80.h = t;
-                t = z80.e;
-                z80.e = z80.l;
-                z80.l = t;
-                return 4;
-            }
             case 0xFE:
                 (void)z80_alu(7, z80_fetch8());
                 return 7;
@@ -1320,8 +1256,16 @@ static MD_ALWAYS_INLINE int z80_exec(int prefix, uint8_t op, int budget)
 
 static MD_ALWAYS_INLINE int z80_step(int budget)
 {
-    uint8_t op = z80_fetch8();
+    uint16_t pc = z80.pc;
+    uint8_t op;
     int prefix = 0;
+
+    if (pc < 0x4000) {
+        op = g_md.zram[pc & 0x1FFF];
+        z80.pc = (uint16_t)(pc + 1);
+    } else {
+        op = z80_fetch8();
+    }
 
     while ((op == 0xDD) || (op == 0xFD)) {
         prefix = op;
@@ -1895,11 +1839,13 @@ static void ym_eg_tick_slot(YMSlot *s, uint32_t eg_cnt, int sh)
             break;
     }
 
-    s->volume = (uint16_t)volume;
-    s->vol_out = (uint16_t)(volume + s->tl);
-    ym_update_gain(s);
-    if (s->state != old_state)
-        ym_slot_sync_bucket(s);
+    if ((volume != (int)s->volume) || (s->state != old_state)) {
+        s->volume = (uint16_t)volume;
+        s->vol_out = (uint16_t)(volume + s->tl);
+        ym_update_gain(s);
+        if (s->state != old_state)
+            ym_slot_sync_bucket(s);
+    }
 }
 
 static void ym_eg_tick_all(uint32_t eg_cnt)
@@ -1968,12 +1914,17 @@ static void ym_reset(void)
 
 static MD_ALWAYS_INLINE int32_t ym_op(YMSlot *s, int32_t mod)
 {
-    uint32_t phase = s->phase;
+    uint32_t phase;
     uint32_t idx;
 
-    s->phase = phase + s->incr;
-    if (!s->gain)
+    if (!s->gain) {
+        if (!s->key)
+            return 0;
+        s->phase += s->incr;
         return 0;
+    }
+    phase = s->phase;
+    s->phase = phase + s->incr;
 
     idx = ((phase >> 22) + ((uint32_t)mod >> 1)) & 1023;
     return ((int32_t)ym_sin_tab[idx] * (int32_t)s->gain) >> 16;
