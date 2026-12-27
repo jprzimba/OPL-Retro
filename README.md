@@ -7,7 +7,7 @@ Licensed under Academic Free License version 3.0
 Review the LICENSE file for further details.  
 
 [![CI](https://github.com/jprzimba/OPL-Retro/actions/workflows/compilation.yml/badge.svg?branch=main)](https://github.com/jprzimba/OPL-Retro/actions/workflows/compilation.yml)
-[![Discord](https://img.shields.io/discord/652861436992946216?style=flat&logo=Discord)](https://discord.gg/CVFUa9xh6B)
+[![Build OPL (Full Features)](https://github.com/jprzimba/OPL-Retro/actions/workflows/build-opl-full.yml/badge.svg?branch=main)](https://github.com/jprzimba/OPL-Retro/actions/workflows/build-opl-full.yml)
 
 ## Introduction
 
