@@ -8,6 +8,19 @@
 
 === Changelog ===
 
+==== Version 1.0.2 ====
+RETRO:
+* Fixed 68000 immediate-to-SR/CCR semantics and supervisor/user stack pointer switching.
+* Added Super Street Fighter II mapper support and non-power-of-two ROM mapping, fixing Super Street Fighter II boot and multitasking.
+* Fixed Super Street Fighter II audio levels and PS2 performance with segment-based ROM access and Z80 hot-path optimization.
+* Restored 60 FPS headroom on PS2 by keeping the Z80/audio hot path within the EE instruction cache.
+* Optimized PS2 Mega Drive audio/rendering with compact Z80/YM2612 hot paths, restored Z80 opcode fast paths for Shinobi III 60 FPS headroom and 256-wide framebuffer uploads.
+* Set Mega Drive playback to full master volume and added a saturated playback-stage gain so game audio better matches OPL menu and TV loudness.
+* Made the Mega Drive diagnostics overlay start hidden and toggle with Select.
+
+GENERAL:
+* Bumped project version to 1.0.2.
+
 ==== Version 1.0.1 ====
 RETRO:
 * Improved Mega Drive audio and performance for Sonic 1, 2 and 3.

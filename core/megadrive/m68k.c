@@ -17,7 +17,12 @@ static inline uint8_t cpu_read8(uint32_t address)
     uint32_t addr = address & 0xFFFFFF;
 
     if (addr < 0x400000) {
-        if (g_md.rom && g_md.rom_mask) {
+        if (g_md.mapper_ssf2 || !g_md.rom_mask) {
+            const uint8_t *p = g_md.rom_seg_ptr[(addr >> 16) & 0x3F];
+
+            if (p != NULL)
+                return p[addr & 0xFFFF];
+        } else if (g_md.rom && g_md.rom_mask) {
             if (cpu_rom_open_bus(addr))
                 return 0xFF;
             return g_md.rom[addr & g_md.rom_mask];
@@ -33,7 +38,13 @@ static inline uint16_t cpu_read16(uint32_t address)
     uint32_t addr = address & 0xFFFFFF;
 
     if (addr < 0x400000) {
-        if (g_md.rom && g_md.rom_mask) {
+        if (g_md.mapper_ssf2 || !g_md.rom_mask) {
+            const uint8_t *p = g_md.rom_seg_ptr[(addr >> 16) & 0x3F];
+            uint32_t off = addr & 0xFFFF;
+
+            if ((p != NULL) && (off <= 0xFFFEu))
+                return (uint16_t)(((uint16_t)p[off] << 8) | p[off + 1]);
+        } else if (g_md.rom && g_md.rom_mask) {
             uint32_t mask = g_md.rom_mask;
             uint32_t i;
 
@@ -56,7 +67,14 @@ static inline uint32_t cpu_read32(uint32_t address)
     uint32_t addr = address & 0xFFFFFF;
 
     if (addr < 0x400000) {
-        if (g_md.rom && g_md.rom_mask) {
+        if (g_md.mapper_ssf2 || !g_md.rom_mask) {
+            const uint8_t *p = g_md.rom_seg_ptr[(addr >> 16) & 0x3F];
+            uint32_t off = addr & 0xFFFF;
+
+            if ((p != NULL) && (off <= 0xFFFCu))
+                return ((uint32_t)p[off] << 24) | ((uint32_t)p[off + 1] << 16) |
+                       ((uint32_t)p[off + 2] << 8) | p[off + 3];
+        } else if (g_md.rom && g_md.rom_mask) {
             uint32_t mask = g_md.rom_mask;
             uint32_t i, j;
             uint8_t b0, b1, b2, b3;
@@ -564,6 +582,33 @@ M68K_FAST_INLINE int m68k_cond_fast(M68K *cpu, int cc)
     }
 }
 
+static inline void m68k_swap_stacks(M68K *cpu)
+{
+    uint32_t sp = cpu->a[7];
+
+    cpu->a[7] = cpu->usp;
+    cpu->usp = sp;
+}
+
+static inline void m68k_set_sr(M68K *cpu, uint32_t new_sr)
+{
+    new_sr &= 0xA71Fu;
+    if (((cpu->sr ^ new_sr) & SR_S) != 0)
+        m68k_swap_stacks(cpu);
+    cpu->sr = new_sr;
+}
+
+static inline void m68k_rte(M68K *cpu)
+{
+    uint16_t new_sr = pop16(cpu);
+    uint32_t new_pc = pop32(cpu);
+
+    if (((cpu->sr ^ new_sr) & SR_S) != 0)
+        m68k_swap_stacks(cpu);
+    cpu->sr = (uint32_t)new_sr & 0xA71Fu;
+    cpu->pc = new_pc;
+}
+
 static void m68k_exception(M68K *cpu, int vector)
 {
     uint32_t handler = md_read32((uint32_t)vector * 4);
@@ -578,6 +623,8 @@ static void m68k_exception(M68K *cpu, int vector)
         return;
     }
 
+    if ((cpu->sr & SR_S) == 0)
+        m68k_swap_stacks(cpu);
     cpu->sr |= SR_S;
     cpu->sr &= ~SR_T;
     push32(cpu, cpu->pc);
@@ -1064,18 +1111,26 @@ static void exec_op(M68K *cpu, uint16_t op, uint32_t op_pc)
                 do_bit_op(cpu, op, 0);
             } else if ((group == 0) || (group == 1) || (group == 2) || (group == 3) || (group == 5) || (group == 6)) {
                 if (((op & 0x003F) == 0x003C) && ((group == 0) || (group == 1) || (group == 5))) {
-                    uint32_t imm;
-                    uint32_t mask = (size == 0) ? 0x00FFu : 0xA71Fu;
-                    if (size == 0)
-                        imm = fetch16(cpu) & 0xFF;
-                    else
-                        imm = fetch16(cpu);
-                    if (group == 0)
-                        cpu->sr |= (imm & mask);
-                    else if (group == 1)
-                        cpu->sr &= ~(imm & mask);
-                    else
-                        cpu->sr ^= (imm & mask);
+                    uint32_t imm = fetch16(cpu);
+                    if (size == 0) {
+                        imm &= 0xFFu;
+                        if (group == 0)
+                            cpu->sr = (cpu->sr & ~0x001Fu) | ((cpu->sr | imm) & 0x001Fu);
+                        else if (group == 1)
+                            cpu->sr = (cpu->sr & ~0x001Fu) | (cpu->sr & imm & 0x001Fu);
+                        else
+                            cpu->sr = (cpu->sr & ~0x001Fu) | ((cpu->sr ^ imm) & 0x001Fu);
+                    } else {
+                        uint32_t new_sr;
+
+                        if (group == 0)
+                            new_sr = cpu->sr | imm;
+                        else if (group == 1)
+                            new_sr = cpu->sr & imm;
+                        else
+                            new_sr = cpu->sr ^ imm;
+                        m68k_set_sr(cpu, new_sr);
+                    }
                 } else {
                     uint32_t imm;
                     EA ea;
@@ -1240,8 +1295,7 @@ static void exec_op(M68K *cpu, uint16_t op, uint32_t op_pc)
                 break;
             }
             if (op == 0x4E73) {
-                cpu->sr = pop16(cpu) & 0xA71Fu;
-                cpu->pc = pop32(cpu);
+                m68k_rte(cpu);
                 break;
             }
             if (op == 0x4EB9) {
@@ -1289,14 +1343,12 @@ static void exec_op(M68K *cpu, uint16_t op, uint32_t op_pc)
                         case 0x4E71:
                             break;
                         case 0x4E72: {
-                            uint16_t sr = fetch16(cpu);
-                            cpu->sr = sr & 0xA71Fu;
+                            m68k_set_sr(cpu, fetch16(cpu));
                             cpu->stopped = 1;
                             break;
                         }
                         case 0x4E73: {
-                            cpu->sr = pop16(cpu) & 0xA71Fu;
-                            cpu->pc = pop32(cpu);
+                            m68k_rte(cpu);
                             break;
                         }
                         case 0x4E75:
@@ -1346,8 +1398,7 @@ static void exec_op(M68K *cpu, uint16_t op, uint32_t op_pc)
                         cpu->sr = (cpu->sr & 0xFF00u) | (v & 0x001Fu);
                     } else {
                         EA ea = ea_parse(cpu, (op >> 3) & 7, op & 7, 1);
-                        uint16_t v = (uint16_t)ea_read(cpu, &ea, 1);
-                        cpu->sr = v & 0xA71Fu;
+                        m68k_set_sr(cpu, (uint16_t)ea_read(cpu, &ea, 1));
                     }
                 } else {
                     EA ea = ea_parse(cpu, (op >> 3) & 7, op & 7, size);
@@ -2904,6 +2955,8 @@ void m68k_run(int max_cycles)
 
             cpu->pending_irq = 0;
             cpu->stopped = 0;
+            if ((cpu->sr & SR_S) == 0)
+                m68k_swap_stacks(cpu);
             cpu->sr = (cpu->sr & ~0x0700u) | ((uint32_t)level << 8) | SR_S;
             cpu->sr &= ~SR_T;
             push32(cpu, cpu->pc);
@@ -2922,7 +2975,15 @@ void m68k_run(int max_cycles)
             uint16_t op;
 
             if (faddr < 0x400000u) {
-                if (g_md.rom && g_md.rom_mask) {
+                if (g_md.mapper_ssf2 || !g_md.rom_mask) {
+                    const uint8_t *p = g_md.rom_seg_ptr[(faddr >> 16) & 0x3F];
+                    uint32_t off = faddr & 0xFFFF;
+
+                    if ((p != NULL) && (off <= 0xFFFEu))
+                        op = (uint16_t)(((uint16_t)p[off] << 8) | p[off + 1]);
+                    else
+                        op = md_read16(op_pc);
+                } else if (g_md.rom && g_md.rom_mask) {
                     uint32_t mask = g_md.rom_mask;
 
                     if (cpu_rom_open_bus(faddr)) {
@@ -3012,7 +3073,7 @@ void m68k_run(int max_cycles)
                     } else if (op == 0x4E72u) {
                         uint16_t sr = fast_fetch16(cpu);
 
-                        cpu->sr = sr & 0xA71Fu;
+                        m68k_set_sr(cpu, sr);
                         cpu->stopped = 1;
                     } else if ((op & 0xFFC0u) == 0x4E80u) {
                         uint32_t target;

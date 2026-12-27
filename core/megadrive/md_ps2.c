@@ -781,6 +781,24 @@ static MD_PS2_NOINLINE void md_draw_diagnostics(uint8_t *fb, int fb_width, uint8
     md_fb_text(fb, fb_width, 4, y, max_x, "SELECT:diag START+SELECT:exit", fg);
 }
 
+/* Playback-stage gain so Mega Drive output sits in the same loudness range as
+ * OPL menu audio and TV sources. Kept outside md_sound_generate() so host WAV
+ * regression checks remain bit-identical. */
+static MD_PS2_NOINLINE void md_audio_scale(int16_t *buf, int samples)
+{
+    int count = samples * 2;
+
+    for (int i = 0; i < count; i++) {
+        int32_t v = ((int32_t)buf[i] * 3) >> 1;
+
+        if (v > 32767)
+            v = 32767;
+        else if (v < -32768)
+            v = -32768;
+        buf[i] = (int16_t)v;
+    }
+}
+
 int megadrive_run(const char *rom_path)
 {
     int fd, size, result = 0;
@@ -788,8 +806,7 @@ int megadrive_run(const char *rom_path)
     GSTEXTURE fbtex;
     const char *rom_name;
     uint32_t frame = 0;
-    int diag_visible = 1;
-    int diag_frames = 180;
+    int diag_visible = 0;
     uint8_t diag_bg = 0;
     uint8_t diag_fg = 63;
     int fps_tenths = 0;
@@ -892,8 +909,11 @@ int megadrive_run(const char *rom_path)
         if (audio_ret != 0)
             LOG("MEGADRIVE: audsrv_set_format failed: %d (%s)\n", audio_ret, audsrv_get_error_string());
     }
+    /* Do not inherit OPL's BGM volume (default 70% = -8.8 dB, or mute). */
+    audsrv_set_volume(100);
     while (1) {
         int width, height;
+        int fb_stride;
 
         readPads();
 
@@ -904,12 +924,16 @@ int megadrive_run(const char *rom_path)
             diag_visible = !diag_visible;
 
         md_update_input();
-        md_run_frame(md_framebuffer, MD_FB_TEX_WIDTH);
+        /* 256-pixel modes upload a 256-wide texture instead of 320, saving
+         * ~25% of the per-frame EE->GS transfer on the PS2. */
+        fb_stride = (vdp_get_width() <= 256) ? 256 : MD_FB_TEX_WIDTH;
+        md_run_frame(md_framebuffer, fb_stride);
         {
             int samples = MD_AUDIO_SAMPLES_PER_FRAME;
             int bytes = samples * 4;
 
             md_sound_generate(md_audio_buffer, samples);
+            md_audio_scale(md_audio_buffer, samples);
             audsrv_wait_audio(bytes);
             audsrv_play_audio((const char *)md_audio_buffer, bytes);
         }
@@ -944,12 +968,14 @@ int megadrive_run(const char *rom_path)
 
         width = vdp_get_width();
         height = vdp_get_height();
+        if (width > fb_stride)
+            width = fb_stride;
+        fbtex.Width = fb_stride;
+        fbtex.Height = MD_FB_TEX_HEIGHT;
 
-        if (diag_visible || (diag_frames > 0) || g_md.cpu.fault) {
-            md_draw_diagnostics(md_framebuffer, MD_FB_TEX_WIDTH, diag_bg, diag_fg, rom_name, size, frame, width,
-                                height, fps_tenths);
-            if (diag_frames > 0)
-                diag_frames--;
+        if (diag_visible || g_md.cpu.fault) {
+            md_draw_diagnostics(md_framebuffer, fb_stride, diag_bg, diag_fg, rom_name, size, frame, width, height,
+                                fps_tenths);
         }
 
         rmStartFrameNoClear();
@@ -964,6 +990,7 @@ int megadrive_run(const char *rom_path)
     }
 
     audsrv_stop_audio();
+    audioSetVolume();
     sfxInit(0);
     if (gEnableBGM)
         bgmStart();
