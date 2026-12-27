@@ -788,8 +788,7 @@ int megadrive_run(const char *rom_path)
     GSTEXTURE fbtex;
     const char *rom_name;
     uint32_t frame = 0;
-    int diag_visible = 1;
-    int diag_frames = 180;
+    int diag_visible = 0;
     uint8_t diag_bg = 0;
     uint8_t diag_fg = 63;
     int fps_tenths = 0;
@@ -945,11 +944,9 @@ int megadrive_run(const char *rom_path)
         width = vdp_get_width();
         height = vdp_get_height();
 
-        if (diag_visible || (diag_frames > 0) || g_md.cpu.fault) {
+        if (diag_visible || g_md.cpu.fault) {
             md_draw_diagnostics(md_framebuffer, MD_FB_TEX_WIDTH, diag_bg, diag_fg, rom_name, size, frame, width,
                                 height, fps_tenths);
-            if (diag_frames > 0)
-                diag_frames--;
         }
 
         rmStartFrameNoClear();
