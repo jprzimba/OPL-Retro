@@ -12,7 +12,7 @@ O código-fonte fica em:
 
 ## Uso
 
-1. Copie as ROMs de Mega Drive (`.md` ou `.smd`) para `RETRO/megadrive`.
+1. Copie as ROMs de Mega Drive (`.bin`, `.md` ou `.smd`) para `RETRO/megadrive`.
 2. Copie as capas para `ART/megadrive/<nome-da-rom>.png`.
 3. Na aba **RETRO** do OPL, selecione a ROM e pressione X/Cruz.
 

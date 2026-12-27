@@ -16,11 +16,11 @@
 typedef struct
 {
     const char *folder;
-    const char *extensions[3];
+    const char *extensions[4];
 } retro_console_t;
 
 static const retro_console_t retroConsoles[] = {
-    {"megadrive", {".md", ".smd", NULL}},
+    {"megadrive", {".bin", ".md", ".smd", NULL}},
 };
 
 #define RETRO_CONSOLE_COUNT (sizeof(retroConsoles) / sizeof(retroConsoles[0]))
