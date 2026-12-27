@@ -75,28 +75,56 @@ static MD_PS2_NOINLINE void md_fb_fill(uint8_t *fb, int fb_width, int x0, int y0
 {
     if (w <= 0 || h <= 0)
         return;
+    if ((x0 == 0) && (w == fb_width)) {
+        memset(fb + (size_t)y0 * (size_t)fb_width, color, (size_t)w * (size_t)h);
+        return;
+    }
     for (int y = 0; y < h; y++)
         memset(fb + (size_t)(y0 + y) * (size_t)fb_width + (size_t)x0, color, (size_t)w);
 }
 
+static uint8_t md_font_rows[95][8];
+static int md_font_rows_ready;
+
 static MD_PS2_NOINLINE void md_fb_text(uint8_t *fb, int fb_width, int x, int y, int max_x, const char *str, uint8_t color)
 {
+    if (!md_font_rows_ready) {
+        for (int ch = 0; ch < 95; ch++) {
+            for (int row = 0; row < 8; row++) {
+                unsigned char bits = 0;
+                for (int col = 0; col < 5; col++) {
+                    if (md_font5x7[ch][col] & (1u << row))
+                        bits |= (unsigned char)(1u << col);
+                }
+                md_font_rows[ch][row] = bits;
+            }
+        }
+        md_font_rows_ready = 1;
+    }
     while (*str && (x + 5) <= max_x) {
         unsigned char c = (unsigned char)*str++;
 
         if ((c < 32) || (c > 126))
             c = '?';
         {
-            const unsigned char *glyph = md_font5x7[c - 32];
-            int col;
+            const unsigned char *rows = md_font_rows[c - 32];
 
-            for (col = 0; col < 5; col++) {
-                unsigned char bits = glyph[col];
-                int row;
+            for (int row = 0; row < 8; row++) {
+                unsigned char bits = rows[row];
 
-                for (row = 0; row < 8; row++) {
-                    if (bits & (1u << row))
-                        fb[(size_t)(y + row) * (size_t)fb_width + (size_t)(x + col)] = color;
+                if (bits) {
+                    uint8_t *dst = fb + (size_t)(y + row) * (size_t)fb_width + (size_t)x;
+
+                    if (bits & 1u)
+                        dst[0] = color;
+                    if (bits & 2u)
+                        dst[1] = color;
+                    if (bits & 4u)
+                        dst[2] = color;
+                    if (bits & 8u)
+                        dst[3] = color;
+                    if (bits & 16u)
+                        dst[4] = color;
                 }
             }
         }
@@ -133,11 +161,42 @@ static MD_PS2_NOINLINE void md_pick_overlay_colors(const uint16_t *clut, uint8_t
     *fg = (uint8_t)max_i;
 }
 
+static char *md_fmt_str(char *p, const char *s)
+{
+    while (*s)
+        *p++ = *s++;
+    return p;
+}
+
+static char *md_fmt_dec(char *p, unsigned int v)
+{
+    char tmp[12];
+    int n = 0;
+
+    do {
+        tmp[n++] = (char)('0' + (v % 10u));
+        v /= 10u;
+    } while (v);
+    while (n)
+        *p++ = tmp[--n];
+    return p;
+}
+
+static char *md_fmt_hex(char *p, uint32_t v, int digits)
+{
+    static const char hex[] = "0123456789ABCDEF";
+
+    for (int i = digits - 1; i >= 0; i--)
+        *p++ = hex[(v >> (i * 4)) & 0xFu];
+    return p;
+}
+
 static MD_PS2_NOINLINE void md_draw_diagnostics(uint8_t *fb, int fb_width, uint8_t bg, uint8_t fg,
                                                 const char *rom_name, int rom_size, uint32_t frame, int width,
                                                 int height, int fps_tenths)
 {
-    char line[80];
+    char line[96];
+    char *p;
     int y = 3;
     const int max_x = (width < fb_width ? width : fb_width) - 2;
     const int line_height = 9;
@@ -148,29 +207,69 @@ static MD_PS2_NOINLINE void md_draw_diagnostics(uint8_t *fb, int fb_width, uint8
     y += line_height;
 
     if (g_md.cpu.fault) {
-        snprintf(line, sizeof(line), "FAULT VEC:%d PC:%08X OP:%04X", g_md.cpu.fault_vector, g_md.cpu.fault_pc,
-                 g_md.cpu.fault_opcode);
+        p = line;
+        p = md_fmt_str(p, "FAULT VEC:");
+        p = md_fmt_dec(p, (unsigned int)g_md.cpu.fault_vector);
+        p = md_fmt_str(p, " PC:");
+        p = md_fmt_hex(p, g_md.cpu.fault_pc, 8);
+        p = md_fmt_str(p, " OP:");
+        p = md_fmt_hex(p, g_md.cpu.fault_opcode, 4);
+        *p = '\0';
         md_fb_text(fb, fb_width, 4, y, max_x, line, fg);
         y += line_height;
     }
 
-    snprintf(line, sizeof(line), "ROM: %.36s (%d)", rom_name, rom_size);
+    p = line;
+    p = md_fmt_str(p, "ROM: ");
+    if (rom_name) {
+        for (int i = 0; (i < 36) && rom_name[i]; i++)
+            *p++ = rom_name[i];
+    }
+    p = md_fmt_str(p, " (");
+    p = md_fmt_dec(p, (unsigned int)rom_size);
+    p = md_fmt_str(p, ")");
+    *p = '\0';
     md_fb_text(fb, fb_width, 4, y, max_x, line, fg);
     y += line_height;
 
-    snprintf(line, sizeof(line), "CPU PC:%08X SR:%04X SP:%08X", (unsigned int)g_md.cpu.pc, (unsigned int)g_md.cpu.sr,
-             (unsigned int)g_md.cpu.a[7]);
+    p = line;
+    p = md_fmt_str(p, "CPU PC:");
+    p = md_fmt_hex(p, g_md.cpu.pc, 8);
+    p = md_fmt_str(p, " SR:");
+    p = md_fmt_hex(p, g_md.cpu.sr, 4);
+    p = md_fmt_str(p, " SP:");
+    p = md_fmt_hex(p, g_md.cpu.a[7], 8);
+    *p = '\0';
     md_fb_text(fb, fb_width, 4, y, max_x, line, fg);
     y += line_height;
 
-    snprintf(line, sizeof(line), "VDP:%s %dx%d R1:%02X F:%u", (g_md.vdp.regs[1] & 0x40) ? "ON " : "OFF", width, height,
-             (unsigned int)g_md.vdp.regs[1], (unsigned int)frame);
+    p = line;
+    p = md_fmt_str(p, "VDP:");
+    p = md_fmt_str(p, (g_md.vdp.regs[1] & 0x40) ? "ON " : "OFF");
+    *p++ = ' ';
+    p = md_fmt_dec(p, (unsigned int)width);
+    *p++ = 'x';
+    p = md_fmt_dec(p, (unsigned int)height);
+    p = md_fmt_str(p, " R1:");
+    p = md_fmt_hex(p, g_md.vdp.regs[1], 2);
+    p = md_fmt_str(p, " F:");
+    p = md_fmt_dec(p, frame);
+    *p = '\0';
     md_fb_text(fb, fb_width, 4, y, max_x, line, fg);
     y += line_height;
 
-    snprintf(line, sizeof(line), "VB:%d VI:%d FPS:%d.%d %s", g_md.vdp.vblank_active ? 1 : 0,
-             (g_md.vdp.status & 0x80) ? 1 : 0, fps_tenths / 10, fps_tenths % 10,
-             g_md.cpu.halted ? "HALT" : (g_md.cpu.stopped ? "STOP" : "RUN"));
+    p = line;
+    p = md_fmt_str(p, "VB:");
+    p = md_fmt_dec(p, g_md.vdp.vblank_active ? 1u : 0u);
+    p = md_fmt_str(p, " VI:");
+    p = md_fmt_dec(p, (g_md.vdp.status & 0x80) ? 1u : 0u);
+    p = md_fmt_str(p, " FPS:");
+    p = md_fmt_dec(p, (unsigned int)(fps_tenths / 10));
+    *p++ = '.';
+    p = md_fmt_dec(p, (unsigned int)(fps_tenths % 10));
+    *p++ = ' ';
+    p = md_fmt_str(p, g_md.cpu.halted ? "HALT" : (g_md.cpu.stopped ? "STOP" : "RUN"));
+    *p = '\0';
     md_fb_text(fb, fb_width, 4, y, max_x, line, fg);
     y += line_height;
 
@@ -191,6 +290,7 @@ int megadrive_run(const char *rom_path)
     int fps_tenths = 0;
     int fps_frames = 0;
     int clut_dirty = 1;
+    int palette_ready = 0;
     uint16_t last_cram[64];
     clock_t fps_start = clock();
 
@@ -301,19 +401,21 @@ int megadrive_run(const char *rom_path)
             audsrv_wait_audio(bytes);
             audsrv_play_audio((const char *)md_audio_buffer, bytes);
         }
-        vdp_get_palette(md_clut);
-        if (diag_visible || (diag_frames > 0) || g_md.cpu.fault)
+        if (!palette_ready || (memcmp(g_md.cram, last_cram, sizeof(last_cram)) != 0)) {
+            vdp_get_palette(md_clut);
             md_pick_overlay_colors(md_clut, &diag_bg, &diag_fg);
-        for (int i = 0; i < 64; i++) {
-            if ((i & 0x18) == 8) {
-                uint16_t tmp = md_clut[i];
-                md_clut[i] = md_clut[i + 8];
-                md_clut[i + 8] = tmp;
+            for (int i = 0; i < 64; i++) {
+                if ((i & 0x18) == 8) {
+                    uint16_t tmp = md_clut[i];
+                    md_clut[i] = md_clut[i + 8];
+                    md_clut[i + 8] = tmp;
+                }
             }
-        }
-        if (memcmp(g_md.cram, last_cram, sizeof(last_cram)) != 0) {
-            memcpy(last_cram, g_md.cram, sizeof(last_cram));
-            clut_dirty = 1;
+            if (memcmp(g_md.cram, last_cram, sizeof(last_cram)) != 0) {
+                memcpy(last_cram, g_md.cram, sizeof(last_cram));
+                clut_dirty = 1;
+            }
+            palette_ready = 1;
         }
         frame++;
 
