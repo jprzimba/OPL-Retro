@@ -191,7 +191,7 @@ static MD_ALWAYS_INLINE uint8_t z80_fetch8_fast(void)
 
 static MD_NOINLINE uint16_t z80_fetch16(void);
 
-static MD_ALWAYS_INLINE uint16_t z80_fetch16_fast(void)
+static MD_NOINLINE uint16_t z80_fetch16_fast(void)
 {
     uint16_t pc = z80.pc;
 
@@ -2270,8 +2270,12 @@ static MD_ALWAYS_INLINE int32_t ym_channel_sample(YMChannel *ch)
     YMSlot *s4 = &ch->slot[SLOT4];
     int algo = ch->algo & 7;
     int32_t prev_mem = ch->mem;
+    int32_t m2 = ((algo <= 2) || (algo == 5)) ? prev_mem : 0;
+    int32_t c2 = (algo == 3) ? prev_mem : 0;
     int32_t fb_mod = 0;
     int32_t o1, o2, o3, o4;
+    int32_t out = 0;
+    int32_t mem_out = 0;
 
     if (ch->fb) {
         int32_t sum = ch->fb_hist[0] + ch->fb_hist[1];
@@ -2279,71 +2283,36 @@ static MD_ALWAYS_INLINE int32_t ym_channel_sample(YMChannel *ch)
         fb_mod = (sum >> (10 - ch->fb)) << 1;
     }
 
-    if (algo == 0) {
-        o1 = ym_op(s1, fb_mod);
-        ch->fb_hist[1] = ch->fb_hist[0];
-        ch->fb_hist[0] = o1;
-        o3 = ym_op(s3, prev_mem);
-        o2 = ym_op(s2, o1);
-        o4 = ym_op(s4, o3);
-        ch->mem = o2;
-        return o4;
-    }
-    if (algo == 4) {
-        o1 = ym_op(s1, fb_mod);
-        ch->fb_hist[1] = ch->fb_hist[0];
-        ch->fb_hist[0] = o1;
-        o3 = ym_op(s3, 0);
-        o2 = ym_op(s2, o1);
-        o4 = ym_op(s4, o3);
-        return o2 + o4;
-    }
-    if (algo == 5) {
-        o1 = ym_op(s1, fb_mod);
-        ch->fb_hist[1] = ch->fb_hist[0];
-        ch->fb_hist[0] = o1;
-        o3 = ym_op(s3, prev_mem);
-        o2 = ym_op(s2, o1);
-        o4 = ym_op(s4, o1);
+    o1 = ym_op(s1, fb_mod);
+    ch->fb_hist[1] = ch->fb_hist[0];
+    ch->fb_hist[0] = o1;
+
+    if (algo == 7)
+        out = o1;
+    if ((algo == 2) || (algo == 5))
+        c2 = o1;
+
+    o3 = ym_op(s3, m2);
+    if (algo <= 4)
+        c2 += o3;
+    else
+        out += o3;
+
+    o2 = ym_op(s2, ((algo == 1) || (algo == 2) || (algo == 7)) ? 0 : o1);
+    if (algo <= 3)
+        mem_out = ((algo == 1) ? o1 : 0) + o2;
+    else
+        out += o2;
+
+    o4 = ym_op(s4, c2);
+    out += o4;
+
+    if (algo <= 3)
+        ch->mem = mem_out;
+    else if (algo == 5)
         ch->mem = o1;
-        return o3 + o2 + o4;
-    }
 
-    {
-        int32_t m2 = ((algo <= 2)) ? prev_mem : 0;
-        int32_t c2 = (algo == 3) ? prev_mem : 0;
-        int32_t out = 0;
-        int32_t mem_out = 0;
-
-        o1 = ym_op(s1, fb_mod);
-        ch->fb_hist[1] = ch->fb_hist[0];
-        ch->fb_hist[0] = o1;
-
-        if (algo == 7)
-            out = o1;
-        if ((algo == 2))
-            c2 = o1;
-
-        o3 = ym_op(s3, m2);
-        if (algo <= 4)
-            c2 += o3;
-        else
-            out += o3;
-
-        o2 = ym_op(s2, ((algo == 1) || (algo == 2) || (algo == 7)) ? 0 : o1);
-        if (algo <= 3)
-            mem_out = ((algo == 1) ? o1 : 0) + o2;
-        else
-            out += o2;
-
-        o4 = ym_op(s4, c2);
-        out += o4;
-
-        if (algo <= 3)
-            ch->mem = mem_out;
-
-        return out;
-    }
+    return out;
 }
 
 static void ym_get_sample(int *out_l, int *out_r)

@@ -302,16 +302,7 @@ static void md_init_pair_index(void)
 
 static inline void vdp_fill_row(uint8_t *row, int width, uint8_t color)
 {
-    if ((((uintptr_t)row) & 7u) == 0) {
-        uint64_t color8 = (uint64_t)color * 0x0101010101010101ULL;
-        uint64_t *row64 = (uint64_t *)(void *)row;
-        int octs = width >> 3;
-
-        for (int x = 0; x < octs; x++)
-            row64[x] = color8;
-        for (int x = octs << 3; x < width; x++)
-            row[x] = color;
-    } else if ((((uintptr_t)row) & 3u) == 0) {
+    if ((((uintptr_t)row) & 3u) == 0) {
         uint32_t color4 = (uint32_t)color * 0x01010101u;
         uint32_t *row32 = (uint32_t *)(void *)row;
         int quads = width >> 2;
@@ -372,61 +363,114 @@ static inline void vdp_put_pair_unaligned(uint8_t *row, int pos, uint16_t colors
         row[pos + 1] = c1;
 }
 
-static inline uint64_t vdp_nz_byte_mask(uint64_t v)
-{
-    uint64_t t = (v | 0x8080808080808080ULL) - 0x0101010101010101ULL;
-
-    return ((t & 0x8080808080808080ULL) >> 7) * 0xFFULL;
-}
-
-static inline uint64_t vdp_pack_tile(uint16_t p0, uint16_t p1, uint16_t p2, uint16_t p3)
-{
-    return (uint64_t)p0 | ((uint64_t)p1 << 16) | ((uint64_t)p2 << 32) | ((uint64_t)p3 << 48);
-}
-
 static inline void vdp_put_tile_full(uint8_t *row, int x, uint16_t p0, uint16_t p1, uint16_t p2, uint16_t p3)
 {
-    uint64_t colors = vdp_pack_tile(p0, p1, p2, p3);
-    uint64_t old;
-    uint64_t keep;
-
-    memcpy(&old, row + x, sizeof(old));
-    keep = ~vdp_nz_byte_mask(colors);
-    colors |= old & keep;
-    memcpy(row + x, &colors, sizeof(colors));
+    if (x & 1) {
+        vdp_put_pair_unaligned(row, x, p0);
+        vdp_put_pair_unaligned(row, x + 2, p1);
+        vdp_put_pair_unaligned(row, x + 4, p2);
+        vdp_put_pair_unaligned(row, x + 6, p3);
+    } else {
+        vdp_put_pair_aligned(row, x, p0);
+        vdp_put_pair_aligned(row, x + 2, p1);
+        vdp_put_pair_aligned(row, x + 4, p2);
+        vdp_put_pair_aligned(row, x + 6, p3);
+    }
 }
 
 static inline void vdp_write_tile_opaque(uint8_t *row, int x, uint16_t p0, uint16_t p1, uint16_t p2, uint16_t p3)
 {
-    uint64_t colors = vdp_pack_tile(p0, p1, p2, p3);
+    uint8_t *dst = row + x;
 
-    memcpy(row + x, &colors, sizeof(colors));
+    if (!(x & 1)) {
+        uint16_t *d16 = (uint16_t *)(void *)dst;
+
+        d16[0] = p0;
+        d16[1] = p1;
+        d16[2] = p2;
+        d16[3] = p3;
+    } else {
+        dst[0] = (uint8_t)p0;
+        dst[1] = (uint8_t)(p0 >> 8);
+        dst[2] = (uint8_t)p1;
+        dst[3] = (uint8_t)(p1 >> 8);
+        dst[4] = (uint8_t)p2;
+        dst[5] = (uint8_t)(p2 >> 8);
+        dst[6] = (uint8_t)p3;
+        dst[7] = (uint8_t)(p3 >> 8);
+    }
 }
 
 static inline void vdp_blit_sprites(uint8_t *row, const uint8_t *sbuf, int x0, int x1)
 {
     int x = x0;
 
-    while (x + 8 <= x1 + 1) {
-        uint64_t s;
-        uint64_t o;
-
-        memcpy(&s, sbuf + x, sizeof(s));
-        if (s) {
-            uint64_t m = vdp_nz_byte_mask(s);
-
-            memcpy(&o, row + x, sizeof(o));
-            o = s | (o & ~m);
-            memcpy(row + x, &o, sizeof(o));
-        }
-        x += 8;
-    }
-    for (; x <= x1; x++) {
+    while (x <= x1) {
         uint8_t v = sbuf[x];
 
         if (v)
             row[x] = v;
+        x++;
     }
+}
+
+static inline int vdp_sprite_cell(uint8_t *sp_buf, int dest_base, uint16_t q0, uint16_t q1, uint16_t q2, uint16_t q3)
+{
+    uint16_t qs[4];
+    int qi;
+    int wrote = 0;
+
+    qs[0] = q0;
+    qs[1] = q1;
+    qs[2] = q2;
+    qs[3] = q3;
+    if (!(dest_base & 1)) {
+        uint16_t *d16 = (uint16_t *)(void *)(sp_buf + dest_base);
+
+        for (qi = 0; qi < 4; qi++) {
+            uint16_t col = qs[qi];
+            int xs = dest_base + qi * 2;
+
+            if (!col)
+                continue;
+            if (d16[qi] == 0) {
+                d16[qi] = col;
+                wrote = 1;
+            } else {
+                if ((col & 0x00FFu) && (sp_buf[xs] == 0)) {
+                    sp_buf[xs] = (uint8_t)col;
+                    wrote = 1;
+                }
+                if ((col & 0xFF00u) && (sp_buf[xs + 1] == 0)) {
+                    sp_buf[xs + 1] = (uint8_t)(col >> 8);
+                    wrote = 1;
+                }
+            }
+        }
+    } else {
+        for (qi = 0; qi < 4; qi++) {
+            uint16_t col = qs[qi];
+            int xs = dest_base + qi * 2;
+
+            if (!col)
+                continue;
+            if ((sp_buf[xs] == 0) && (sp_buf[xs + 1] == 0)) {
+                sp_buf[xs] = (uint8_t)col;
+                sp_buf[xs + 1] = (uint8_t)(col >> 8);
+                wrote = 1;
+            } else {
+                if ((col & 0x00FFu) && (sp_buf[xs] == 0)) {
+                    sp_buf[xs] = (uint8_t)col;
+                    wrote = 1;
+                }
+                if ((col & 0xFF00u) && (sp_buf[xs + 1] == 0)) {
+                    sp_buf[xs + 1] = (uint8_t)(col >> 8);
+                    wrote = 1;
+                }
+            }
+        }
+    }
+    return wrote;
 }
 
 static int vdp_draw_plane_row(uint8_t *row, int x0, int x1, int y, uint32_t base, int cells_w, int cells_h,
@@ -798,9 +842,6 @@ static int vdp_collect_sprites_line(uint8_t *sp_low_buf, uint8_t *sp_high_buf, i
 
                     if (full_sprite) {
                         const uint8_t *tr = &g_md.vram[tile_row];
-                        uint64_t colors;
-                        uint64_t old;
-                        uint64_t merged;
 
                         if (!hflip) {
                             q0 = tab[tr[0]];
@@ -813,15 +854,8 @@ static int vdp_collect_sprites_line(uint8_t *sp_low_buf, uint8_t *sp_high_buf, i
                             q2 = tab[tr[1]];
                             q3 = tab[tr[0]];
                         }
-                        colors = vdp_pack_tile(q0, q1, q2, q3);
-                        if (!colors)
-                            continue;
-                        memcpy(&old, sp_buf + dest_base, sizeof(old));
-                        merged = old ? (old | (colors & ~vdp_nz_byte_mask(old))) : colors;
-                        if (merged != old) {
-                            memcpy(sp_buf + dest_base, &merged, sizeof(merged));
+                        if (vdp_sprite_cell(sp_buf, dest_base, q0, q1, q2, q3))
                             wrote_any = 1;
-                        }
                     } else {
                         int p0 = 0;
                         int p1 = 8;
@@ -835,9 +869,6 @@ static int vdp_collect_sprites_line(uint8_t *sp_low_buf, uint8_t *sp_high_buf, i
                             p1 = 8;
                         if ((p0 == 0) && (p1 == 8)) {
                             const uint8_t *tr = &g_md.vram[tile_row];
-                            uint64_t colors;
-                            uint64_t old;
-                            uint64_t merged;
 
                             if (!hflip) {
                                 q0 = tab[tr[0]];
@@ -850,15 +881,8 @@ static int vdp_collect_sprites_line(uint8_t *sp_low_buf, uint8_t *sp_high_buf, i
                                 q2 = tab[tr[1]];
                                 q3 = tab[tr[0]];
                             }
-                            colors = vdp_pack_tile(q0, q1, q2, q3);
-                            if (!colors)
-                                continue;
-                            memcpy(&old, sp_buf + dest_base, sizeof(old));
-                            merged = old ? (old | (colors & ~vdp_nz_byte_mask(old))) : colors;
-                            if (merged != old) {
-                                memcpy(sp_buf + dest_base, &merged, sizeof(merged));
+                            if (vdp_sprite_cell(sp_buf, dest_base, q0, q1, q2, q3))
                                 wrote_any = 1;
-                            }
                         } else {
                             for (p = p0; p < p1; p++) {
                                 int sx_pos = dest_base + p;

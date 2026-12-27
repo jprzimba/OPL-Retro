@@ -950,7 +950,7 @@ int megadrive_run(const char *rom_path)
         if (width > fb_stride)
             width = fb_stride;
         fbtex.Width = fb_stride;
-        fbtex.Height = height;
+        fbtex.Height = MD_FB_TEX_HEIGHT;
 
         if (diag_visible || g_md.cpu.fault) {
             md_draw_diagnostics(md_framebuffer, fb_stride, diag_bg, diag_fg, rom_name, size, frame, width, height,
