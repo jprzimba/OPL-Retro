@@ -65,6 +65,8 @@ typedef struct
     uint32_t rom_size;
     uint32_t rom_mask;
     uint8_t rom_no_mirror;
+    uint8_t mapper_ssf2;
+    uint32_t rom_seg[64];
 
     uint8_t io_data[3];
     uint8_t io_ctrl[3];

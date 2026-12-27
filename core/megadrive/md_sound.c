@@ -79,6 +79,9 @@ static MD_NOINLINE uint8_t z80_rd_slow(uint16_t addr)
 {
     if (addr >= 0x8000) {
         uint32_t off = ((uint32_t)(g_md.z80_bank & 0x1FF) << 15) | (uint32_t)(addr & 0x7FFF);
+
+        if (g_md.mapper_ssf2 && (off < 0x400000u))
+            return md_read8(off);
         return (off < g_md.rom_size) ? g_md.rom[off] : 0xFF;
     }
     if (addr < 0x6000)
