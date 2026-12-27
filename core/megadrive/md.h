@@ -64,6 +64,7 @@ typedef struct
     uint8_t *rom;
     uint32_t rom_size;
     uint32_t rom_mask;
+    uint8_t rom_no_mirror;
 
     uint8_t io_data[3];
     uint8_t io_ctrl[3];

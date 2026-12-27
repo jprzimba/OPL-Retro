@@ -7,13 +7,21 @@
 #endif
 
 
+static inline int cpu_rom_open_bus(uint32_t addr)
+{
+    return g_md.rom_no_mirror && (addr >= g_md.rom_size);
+}
+
 static inline uint8_t cpu_read8(uint32_t address)
 {
     uint32_t addr = address & 0xFFFFFF;
 
     if (addr < 0x400000) {
-        if (g_md.rom && g_md.rom_mask)
+        if (g_md.rom && g_md.rom_mask) {
+            if (cpu_rom_open_bus(addr))
+                return 0xFF;
             return g_md.rom[addr & g_md.rom_mask];
+        }
     } else if (addr >= 0xE00000) {
         return g_md.ram[addr & 0xFFFF];
     }
@@ -27,7 +35,13 @@ static inline uint16_t cpu_read16(uint32_t address)
     if (addr < 0x400000) {
         if (g_md.rom && g_md.rom_mask) {
             uint32_t mask = g_md.rom_mask;
-            uint32_t i = addr & mask;
+            uint32_t i;
+
+            if (cpu_rom_open_bus(addr))
+                return 0xFFFF;
+            i = addr & mask;
+            if (cpu_rom_open_bus(addr + 1))
+                return (uint16_t)(((uint16_t)g_md.rom[i] << 8) | 0xFFu);
             return (uint16_t)(((uint16_t)g_md.rom[i] << 8) | g_md.rom[(i + 1) & mask]);
         }
     } else if (addr >= 0xE00000) {
@@ -44,10 +58,18 @@ static inline uint32_t cpu_read32(uint32_t address)
     if (addr < 0x400000) {
         if (g_md.rom && g_md.rom_mask) {
             uint32_t mask = g_md.rom_mask;
-            uint32_t i = addr & mask;
-            uint32_t j = (i + 3) & mask;
-            return ((uint32_t)g_md.rom[i] << 24) | ((uint32_t)g_md.rom[(i + 1) & mask] << 16) |
-                   ((uint32_t)g_md.rom[(i + 2) & mask] << 8) | g_md.rom[j];
+            uint32_t i, j;
+            uint8_t b0, b1, b2, b3;
+
+            if (cpu_rom_open_bus(addr))
+                return 0xFFFFFFFFu;
+            i = addr & mask;
+            j = (i + 3) & mask;
+            b0 = g_md.rom[i];
+            b1 = cpu_rom_open_bus(addr + 1) ? 0xFF : g_md.rom[(i + 1) & mask];
+            b2 = cpu_rom_open_bus(addr + 2) ? 0xFF : g_md.rom[(i + 2) & mask];
+            b3 = cpu_rom_open_bus(addr + 3) ? 0xFF : g_md.rom[j];
+            return ((uint32_t)b0 << 24) | ((uint32_t)b1 << 16) | ((uint32_t)b2 << 8) | b3;
         }
     } else if (addr >= 0xE00000) {
         uint32_t i = addr & 0xFFFF;
@@ -2902,9 +2924,17 @@ void m68k_run(int max_cycles)
             if (faddr < 0x400000u) {
                 if (g_md.rom && g_md.rom_mask) {
                     uint32_t mask = g_md.rom_mask;
-                    uint32_t i = faddr & mask;
 
-                    op = (uint16_t)(((uint16_t)g_md.rom[i] << 8) | g_md.rom[(i + 1) & mask]);
+                    if (cpu_rom_open_bus(faddr)) {
+                        op = 0xFFFFu;
+                    } else {
+                        uint32_t i = faddr & mask;
+
+                        if (cpu_rom_open_bus(faddr + 1))
+                            op = (uint16_t)(((uint16_t)g_md.rom[i] << 8) | 0xFFu);
+                        else
+                            op = (uint16_t)(((uint16_t)g_md.rom[i] << 8) | g_md.rom[(i + 1) & mask]);
+                    }
                 } else {
                     op = md_read16(op_pc);
                 }

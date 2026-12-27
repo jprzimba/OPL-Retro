@@ -270,6 +270,48 @@ static MD_ALWAYS_INLINE uint8_t *z80_reg8_ptr(int r)
     }
 }
 
+/* DD/FD prefix substitutes IXH/IXL or IYH/IYL for register operands H/L
+ * (except in indexed memory forms, where H/L stay the regular registers). */
+static MD_ALWAYS_INLINE uint8_t z80_get_reg8(int prefix, int r)
+{
+    if (prefix == 0xDD) {
+        if (r == 4)
+            return (uint8_t)(z80.ix >> 8);
+        if (r == 5)
+            return (uint8_t)z80.ix;
+    } else if (prefix == 0xFD) {
+        if (r == 4)
+            return (uint8_t)(z80.iy >> 8);
+        if (r == 5)
+            return (uint8_t)z80.iy;
+    }
+    return *z80_reg8_ptr(r);
+}
+
+static MD_ALWAYS_INLINE void z80_set_reg8(int prefix, int r, uint8_t v)
+{
+    if (prefix == 0xDD) {
+        if (r == 4) {
+            z80.ix = (uint16_t)((z80.ix & 0x00FFu) | ((uint16_t)v << 8));
+            return;
+        }
+        if (r == 5) {
+            z80.ix = (uint16_t)((z80.ix & 0xFF00u) | v);
+            return;
+        }
+    } else if (prefix == 0xFD) {
+        if (r == 4) {
+            z80.iy = (uint16_t)((z80.iy & 0x00FFu) | ((uint16_t)v << 8));
+            return;
+        }
+        if (r == 5) {
+            z80.iy = (uint16_t)((z80.iy & 0xFF00u) | v);
+            return;
+        }
+    }
+    *z80_reg8_ptr(r) = v;
+}
+
 static MD_NOINLINE uint16_t z80_fetch16(void)
 {
     uint8_t lo = z80_fetch8();
@@ -640,11 +682,9 @@ static MD_NOINLINE int z80_exec_generic(int prefix, uint8_t op)
                     z80_wr(ea, v);
                     return prefix ? 23 : 11;
                 } else {
-                    uint8_t *rp = z80_reg8_ptr(y);
-                    if (z == 4)
-                        *rp = z80_inc8_val(*rp);
-                    else
-                        *rp = z80_dec8_val(*rp);
+                    uint8_t v = z80_get_reg8(prefix, y);
+                    v = (z == 4) ? z80_inc8_val(v) : z80_dec8_val(v);
+                    z80_set_reg8(prefix, y, v);
                     return 4;
                 }
             case 6:
@@ -654,7 +694,7 @@ static MD_NOINLINE int z80_exec_generic(int prefix, uint8_t op)
                     z80_wr(ea, n);
                     return prefix ? 19 : 10;
                 }
-                *z80_reg8_ptr(y) = z80_fetch8();
+                z80_set_reg8(prefix, y, z80_fetch8());
                 return 7;
             default:
                 switch (y) {
@@ -716,7 +756,7 @@ static MD_NOINLINE int z80_exec_generic(int prefix, uint8_t op)
             *z80_reg8_ptr(y) = z80_rd(ea);
             return prefix ? 19 : 7;
         }
-        *z80_reg8_ptr(y) = *z80_reg8_ptr(z);
+        z80_set_reg8(prefix, y, z80_get_reg8(prefix, z));
         return 4;
     }
 
@@ -726,7 +766,7 @@ static MD_NOINLINE int z80_exec_generic(int prefix, uint8_t op)
             z80.a = z80_alu(y, z80_rd(ea));
             return prefix ? 19 : 7;
         }
-        z80.a = z80_alu(y, *z80_reg8_ptr(z));
+        z80.a = z80_alu(y, z80_get_reg8(prefix, z));
         return 4;
     }
 

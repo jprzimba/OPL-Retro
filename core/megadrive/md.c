@@ -1411,7 +1411,7 @@ static uint8_t controller_read(int port)
     uint16_t pad = (port == 0) ? g_md.pad1 : g_md.pad2;
     int th = (g_md.io_ctrl[port] & 0x40) ? ((g_md.io_data[port] & 0x40) != 0) : 1;
     int phase = g_md.pad_th_phase[port];
-    uint8_t res = (uint8_t)(0x80 | (th ? 0x40 : 0x00));
+    uint8_t res = (uint8_t)(th ? 0x40 : 0x00);
 
     if (phase == 2 && !th) {
         /* 6-button pad: second TH-low read returns A/Start with low nibble 0. */
@@ -1442,7 +1442,7 @@ static uint8_t controller_read(int port)
             return (uint8_t)(res | data);
         } else {
             /* ?0SA 1111 */
-            uint8_t data = 0x1F;
+            uint8_t data = 0x3F;
             if (pad & (1u << 4))
                 data &= (uint8_t)~0x10; /* A */
             if (pad & (1u << 7))
@@ -1555,13 +1555,20 @@ static uint32_t rom_index(uint32_t addr)
     return addr % g_md.rom_size;
 }
 
+static inline uint8_t md_rom_read8(uint32_t addr)
+{
+    if (g_md.rom_no_mirror && (addr >= g_md.rom_size))
+        return 0xFF;
+    return g_md.rom[rom_index(addr)];
+}
+
 uint8_t md_read8(uint32_t address)
 {
     uint32_t addr = address & 0xFFFFFF;
 
     if (addr < 0x400000) {
         if (g_md.rom != NULL)
-            return g_md.rom[rom_index(addr)];
+            return md_rom_read8(addr);
         return 0;
     }
     if (addr >= 0xE00000)
@@ -1609,10 +1616,12 @@ uint16_t md_read16(uint32_t address)
     if (addr < 0x400000) {
         if (g_md.rom == NULL)
             return 0;
+        if (g_md.rom_no_mirror && (addr >= g_md.rom_size))
+            return 0xFFFF;
         {
             uint32_t idx = rom_index(addr);
             uint8_t hi8 = g_md.rom[idx];
-            uint8_t lo8 = g_md.rom[rom_index(addr + 1)];
+            uint8_t lo8 = (g_md.rom_no_mirror && (addr + 1 >= g_md.rom_size)) ? 0xFF : g_md.rom[rom_index(addr + 1)];
             return (uint16_t)(((uint16_t)hi8 << 8) | lo8);
         }
     }
@@ -1764,8 +1773,32 @@ void md_write32(uint32_t address, uint32_t value)
     md_write16(address + 2, (uint16_t)value);
 }
 
+/* Sonic & Knuckles exposes its own 2 MB ROM at $000000-$1FFFFF while
+ * $200000-$3FFFFF belongs to the lock-on slot (open bus when empty).  The
+ * standalone cartridge must not mirror its ROM into that upper window or the
+ * boot code falsely detects a locked-on cartridge and enters Blue Sphere. */
+static uint8_t md_rom_is_sonic_knuckles(void)
+{
+    static const char title[] = "SONIC & KNUCKLES";
+    const uint32_t title_len = sizeof(title) - 1u;
+    uint32_t pos, i;
+
+    if ((g_md.rom == NULL) || (g_md.rom_size < 0x150u))
+        return 0;
+    for (pos = 0x120; (pos + title_len) <= 0x150u; pos++) {
+        for (i = 0; i < title_len; i++) {
+            if (g_md.rom[pos + i] != (uint8_t)title[i])
+                break;
+        }
+        if (i == title_len)
+            return 1;
+    }
+    return 0;
+}
+
 void md_machine_reset(void)
 {
+    g_md.rom_no_mirror = md_rom_is_sonic_knuckles();
     memset(g_md.ram, 0, sizeof(g_md.ram));
     memset(g_md.zram, 0, sizeof(g_md.zram));
     memset(g_md.io_data, 0, sizeof(g_md.io_data));

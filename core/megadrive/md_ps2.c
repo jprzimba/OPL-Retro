@@ -16,6 +16,9 @@
 #include "megadrive.h"
 #include "md_font5x7.h"
 
+#include <archive.h>
+#include <archive_entry.h>
+
 #if defined(__GNUC__)
 #define MD_PS2_NOINLINE __attribute__((noinline, noclone))
 #else
@@ -39,6 +42,508 @@ static char md_last_error[256];
 const char *megadrive_get_error(void)
 {
     return md_last_error;
+}
+
+#define MD_ARCHIVE_IO_BUFFER_SIZE 16384
+
+typedef struct
+{
+    int fd;
+    la_int64_t size;
+    unsigned char buffer[MD_ARCHIVE_IO_BUFFER_SIZE];
+} md_archive_io_t;
+
+static md_archive_io_t md_archive_io;
+
+static int md_ci_matches(const char *text, size_t length, const char *literal)
+{
+    size_t literalLength = strlen(literal);
+
+    if (length != literalLength)
+        return 0;
+
+    for (size_t i = 0; i < length; i++) {
+        char a = text[i];
+        char b = literal[i];
+
+        if ((a >= 'A') && (a <= 'Z'))
+            a = (char)(a - 'A' + 'a');
+        if ((b >= 'A') && (b <= 'Z'))
+            b = (char)(b - 'A' + 'a');
+        if (a != b)
+            return 0;
+    }
+
+    return 1;
+}
+
+static int md_path_ends_with_ci(const char *path, const char *suffix)
+{
+    size_t pathLength = strlen(path);
+    size_t suffixLength = strlen(suffix);
+
+    if (pathLength <= suffixLength)
+        return 0;
+    return md_ci_matches(path + pathLength - suffixLength, suffixLength, suffix);
+}
+
+static int md_is_archive_path(const char *path)
+{
+    return md_path_ends_with_ci(path, ".zip") || md_path_ends_with_ci(path, ".rar") ||
+           md_path_ends_with_ci(path, ".7z");
+}
+
+static const char *md_path_basename(const char *path)
+{
+    const char *base = path;
+
+    for (const char *p = path; *p != '\0'; p++) {
+        if ((*p == '/') || (*p == '\\'))
+            base = p + 1;
+    }
+
+    return base;
+}
+
+static int md_archive_path_has_junk_component(const char *path)
+{
+    const char *p = path;
+
+    while (*p != '\0') {
+        const char *start;
+
+        while ((*p == '/') || (*p == '\\'))
+            p++;
+        start = p;
+        while ((*p != '\0') && (*p != '/') && (*p != '\\'))
+            p++;
+        if ((p > start) && md_ci_matches(start, (size_t)(p - start), "__MACOSX"))
+            return 1;
+    }
+
+    return 0;
+}
+
+static int md_archive_entry_is_rom(struct archive_entry *entry)
+{
+    const char *path = archive_entry_pathname(entry);
+    const char *base;
+    const char *dot;
+    size_t length;
+    unsigned int type;
+
+    if ((path == NULL) || (path[0] == '\0'))
+        return 0;
+
+    length = strlen(path);
+    if ((path[length - 1] == '/') || (path[length - 1] == '\\'))
+        return 0;
+
+    type = (unsigned int)archive_entry_filetype(entry);
+    if (type == (unsigned int)AE_IFDIR)
+        return 0;
+    if ((type != 0) && (type != (unsigned int)AE_IFREG))
+        return 0;
+
+    if (md_archive_path_has_junk_component(path))
+        return 0;
+
+    base = md_path_basename(path);
+    if ((base[0] == '\0') || (base[0] == '.'))
+        return 0;
+
+    dot = strrchr(base, '.');
+    if ((dot == NULL) || (dot == base))
+        return 0;
+
+    length = strlen(dot);
+    return md_ci_matches(dot, length, ".bin") || md_ci_matches(dot, length, ".md") ||
+           md_ci_matches(dot, length, ".smd") || md_ci_matches(dot, length, ".gen");
+}
+
+static la_ssize_t md_archive_read_cb(struct archive *a, void *client_data, const void **buffer)
+{
+    md_archive_io_t *io = (md_archive_io_t *)client_data;
+    ssize_t length;
+
+    length = read(io->fd, io->buffer, sizeof(io->buffer));
+    if (length < 0) {
+        archive_set_error(a, errno, "Failed to read archive");
+        return -1;
+    }
+
+    *buffer = io->buffer;
+    return (la_ssize_t)length;
+}
+
+static la_int64_t md_archive_skip_cb(struct archive *a, void *client_data, la_int64_t request)
+{
+    md_archive_io_t *io = (md_archive_io_t *)client_data;
+    off_t current;
+    off_t target;
+
+    (void)a;
+
+    if (request <= 0)
+        return 0;
+
+    current = lseek(io->fd, 0, SEEK_CUR);
+    if ((current < 0) || (current >= io->size))
+        return 0;
+
+    if (request > (io->size - (la_int64_t)current))
+        target = (off_t)io->size;
+    else
+        target = (off_t)(current + request);
+
+    if (lseek(io->fd, target, SEEK_SET) < 0)
+        return 0;
+
+    return (la_int64_t)(target - current);
+}
+
+static la_int64_t md_archive_seek_cb(struct archive *a, void *client_data, la_int64_t offset, int whence)
+{
+    md_archive_io_t *io = (md_archive_io_t *)client_data;
+    off_t position;
+
+    position = lseek(io->fd, (off_t)offset, whence);
+    if (position < 0) {
+        archive_set_error(a, errno, "Failed to seek in archive");
+        return ARCHIVE_FATAL;
+    }
+
+    return (la_int64_t)position;
+}
+
+static int md_archive_close_cb(struct archive *a, void *client_data)
+{
+    md_archive_io_t *io = (md_archive_io_t *)client_data;
+
+    (void)a;
+
+    if (io->fd >= 0) {
+        close(io->fd);
+        io->fd = -1;
+    }
+
+    return ARCHIVE_OK;
+}
+
+static void md_archive_release(struct archive *a, md_archive_io_t *io)
+{
+    if (a != NULL)
+        archive_read_free(a);
+
+    if (io->fd >= 0) {
+        close(io->fd);
+        io->fd = -1;
+    }
+}
+
+static struct archive *md_archive_open(const char *path, md_archive_io_t *io)
+{
+    struct archive *a;
+    const char *error;
+
+    io->fd = open(path, O_RDONLY);
+    if (io->fd < 0) {
+        snprintf(md_last_error, sizeof(md_last_error), "Cannot open archive: %s", path);
+        return NULL;
+    }
+
+    io->size = lseek(io->fd, 0, SEEK_END);
+    if (io->size < 0) {
+        close(io->fd);
+        io->fd = -1;
+        snprintf(md_last_error, sizeof(md_last_error), "Cannot determine archive size: %s", path);
+        return NULL;
+    }
+    lseek(io->fd, 0, SEEK_SET);
+
+    a = archive_read_new();
+    if (a == NULL) {
+        close(io->fd);
+        io->fd = -1;
+        snprintf(md_last_error, sizeof(md_last_error), "Not enough memory to open archive: %s", path);
+        return NULL;
+    }
+
+    archive_read_support_filter_none(a);
+    archive_read_support_format_zip(a);
+    archive_read_support_format_rar(a);
+    archive_read_support_format_rar5(a);
+    archive_read_support_format_7zip(a);
+    archive_read_set_callback_data(a, io);
+    archive_read_set_read_callback(a, md_archive_read_cb);
+    archive_read_set_skip_callback(a, md_archive_skip_cb);
+    archive_read_set_seek_callback(a, md_archive_seek_cb);
+    archive_read_set_close_callback(a, md_archive_close_cb);
+
+    if (archive_read_open1(a) != ARCHIVE_OK) {
+        error = archive_error_string(a);
+        snprintf(md_last_error, sizeof(md_last_error), "Cannot read archive: %s (%s)", path,
+                 (error != NULL) ? error : "invalid or unsupported archive");
+        md_archive_release(a, io);
+        return NULL;
+    }
+
+    return a;
+}
+
+static int md_archive_find_rom(const char *path, int *entry_index, int *size_known, long long *rom_size)
+{
+    struct archive *a;
+    struct archive_entry *entry;
+    md_archive_io_t *io = &md_archive_io;
+    int result;
+    int index = 0;
+    int best_index = -1;
+    int best_known = 0;
+    long long best_size = 0;
+    int saw_oversize = 0;
+    long long oversize_size = 0;
+
+    a = md_archive_open(path, io);
+    if (a == NULL)
+        return -1;
+
+    while (1) {
+        const char *error;
+
+        result = archive_read_next_header(a, &entry);
+        if (result == ARCHIVE_EOF)
+            break;
+        if ((result != ARCHIVE_OK) && (result != ARCHIVE_WARN)) {
+            error = archive_error_string(a);
+            snprintf(md_last_error, sizeof(md_last_error), "Failed to read archive: %s (%s)", path,
+                     (error != NULL) ? error : "corrupt or unsupported archive");
+            md_archive_release(a, io);
+            return -2;
+        }
+
+        if (md_archive_entry_is_rom(entry)) {
+            int known = archive_entry_size_is_set(entry) ? 1 : 0;
+            long long size = known ? (long long)archive_entry_size(entry) : 0;
+
+            if (known && (size <= 0)) {
+                index++;
+                continue;
+            }
+
+            if (known && (size > MD_MAX_ROM_SIZE)) {
+                saw_oversize = 1;
+                if (size > oversize_size)
+                    oversize_size = size;
+            } else if ((best_index < 0) || (!best_known && known) ||
+                       (known && best_known && (size > best_size))) {
+                best_index = index;
+                best_known = known;
+                best_size = size;
+            }
+        }
+
+        index++;
+    }
+
+    md_archive_release(a, io);
+
+    if (best_index < 0) {
+        if (saw_oversize) {
+            snprintf(md_last_error, sizeof(md_last_error), "ROM too large: %lld bytes (max %d)", oversize_size,
+                     MD_MAX_ROM_SIZE);
+        } else {
+            snprintf(md_last_error, sizeof(md_last_error), "No Mega Drive ROM found in archive: %s", path);
+        }
+        return -1;
+    }
+
+    *entry_index = best_index;
+    *size_known = best_known;
+    *rom_size = best_size;
+    return 0;
+}
+
+static int md_archive_extract_entry(const char *path, int target_index, uint8_t **out_rom, int *out_size)
+{
+    struct archive *a;
+    struct archive_entry *entry;
+    md_archive_io_t *io = &md_archive_io;
+    const char *error;
+    uint8_t *rom = NULL;
+    size_t total = 0;
+    int result;
+    int index = 0;
+    int known;
+    long long entry_size;
+
+    a = md_archive_open(path, io);
+    if (a == NULL)
+        return -1;
+
+    while (1) {
+        result = archive_read_next_header(a, &entry);
+        if (result == ARCHIVE_EOF) {
+            snprintf(md_last_error, sizeof(md_last_error), "ROM entry not found in archive: %s", path);
+            md_archive_release(a, io);
+            return -2;
+        }
+        if ((result != ARCHIVE_OK) && (result != ARCHIVE_WARN)) {
+            error = archive_error_string(a);
+            snprintf(md_last_error, sizeof(md_last_error), "Failed to read archive: %s (%s)", path,
+                     (error != NULL) ? error : "corrupt or unsupported archive");
+            md_archive_release(a, io);
+            return -2;
+        }
+        if (index == target_index)
+            break;
+        index++;
+    }
+
+    LOG("MEGADRIVE: Reading archive entry '%s'\n", archive_entry_pathname(entry));
+
+    known = archive_entry_size_is_set(entry) ? 1 : 0;
+    entry_size = known ? (long long)archive_entry_size(entry) : 0;
+
+    if (known) {
+        if (entry_size <= 0) {
+            snprintf(md_last_error, sizeof(md_last_error), "ROM entry is empty in archive: %s", path);
+            md_archive_release(a, io);
+            return -2;
+        }
+        if (entry_size > MD_MAX_ROM_SIZE) {
+            snprintf(md_last_error, sizeof(md_last_error), "ROM too large: %lld bytes (max %d)", entry_size,
+                     MD_MAX_ROM_SIZE);
+            md_archive_release(a, io);
+            return -2;
+        }
+
+        rom = (uint8_t *)malloc((size_t)entry_size);
+        if (rom == NULL) {
+            snprintf(md_last_error, sizeof(md_last_error), "Not enough memory to load ROM (%lld bytes)", entry_size);
+            md_archive_release(a, io);
+            return -3;
+        }
+
+        while (total < (size_t)entry_size) {
+            la_ssize_t length = archive_read_data(a, rom + total, (size_t)entry_size - total);
+
+            if (length < 0) {
+                error = archive_error_string(a);
+                snprintf(md_last_error, sizeof(md_last_error), "Failed to extract ROM from archive: %s (%s)", path,
+                         (error != NULL) ? error : "read error");
+                free(rom);
+                md_archive_release(a, io);
+                return -4;
+            }
+            if (length == 0)
+                break;
+            total += (size_t)length;
+        }
+
+        if (total != (size_t)entry_size) {
+            snprintf(md_last_error, sizeof(md_last_error), "Failed to read ROM from archive (%lld of %lld bytes)",
+                     (long long)total, entry_size);
+            free(rom);
+            md_archive_release(a, io);
+            return -4;
+        }
+    } else {
+        size_t capacity = 64 * 1024;
+
+        rom = (uint8_t *)malloc(capacity);
+        if (rom == NULL) {
+            snprintf(md_last_error, sizeof(md_last_error), "Not enough memory to load ROM (%d bytes)", (int)capacity);
+            md_archive_release(a, io);
+            return -3;
+        }
+
+        while (1) {
+            la_ssize_t length;
+
+            if (total == capacity) {
+                if (capacity >= MD_MAX_ROM_SIZE) {
+                    uint8_t probe;
+
+                    length = archive_read_data(a, &probe, 1);
+                    if (length < 0) {
+                        error = archive_error_string(a);
+                        snprintf(md_last_error, sizeof(md_last_error),
+                                 "Failed to extract ROM from archive: %s (%s)", path,
+                                 (error != NULL) ? error : "read error");
+                        free(rom);
+                        md_archive_release(a, io);
+                        return -4;
+                    }
+                    if (length > 0) {
+                        snprintf(md_last_error, sizeof(md_last_error), "ROM too large: %lld bytes (max %d)",
+                                 (long long)total + 1, MD_MAX_ROM_SIZE);
+                        free(rom);
+                        md_archive_release(a, io);
+                        return -2;
+                    }
+                    break;
+                }
+
+                {
+                    size_t new_capacity = capacity * 2;
+                    uint8_t *tmp;
+
+                    if (new_capacity > MD_MAX_ROM_SIZE)
+                        new_capacity = MD_MAX_ROM_SIZE;
+                    tmp = (uint8_t *)realloc(rom, new_capacity);
+                    if (tmp == NULL) {
+                        snprintf(md_last_error, sizeof(md_last_error), "Not enough memory to load ROM (%d bytes)",
+                                 (int)new_capacity);
+                        free(rom);
+                        md_archive_release(a, io);
+                        return -3;
+                    }
+                    rom = tmp;
+                    capacity = new_capacity;
+                }
+            }
+
+            length = archive_read_data(a, rom + total, capacity - total);
+            if (length < 0) {
+                error = archive_error_string(a);
+                snprintf(md_last_error, sizeof(md_last_error), "Failed to extract ROM from archive: %s (%s)", path,
+                         (error != NULL) ? error : "read error");
+                free(rom);
+                md_archive_release(a, io);
+                return -4;
+            }
+            if (length == 0)
+                break;
+            total += (size_t)length;
+        }
+
+        if (total == 0) {
+            snprintf(md_last_error, sizeof(md_last_error), "ROM entry is empty in archive: %s", path);
+            free(rom);
+            md_archive_release(a, io);
+            return -2;
+        }
+    }
+
+    md_archive_release(a, io);
+    *out_rom = rom;
+    *out_size = (int)total;
+    return 0;
+}
+
+static int md_archive_load_rom(const char *path, uint8_t **out_rom, int *out_size)
+{
+    int entry_index = -1;
+    int size_known = 0;
+    long long rom_size = 0;
+
+    if (md_archive_find_rom(path, &entry_index, &size_known, &rom_size) != 0)
+        return -1;
+
+    LOG("MEGADRIVE: Selected archive entry #%d (%s size %lld)\n", entry_index,
+        size_known ? "known" : "unknown", rom_size);
+    return md_archive_extract_entry(path, entry_index, out_rom, out_size);
 }
 
 static void md_update_input(void)
@@ -296,38 +801,45 @@ int megadrive_run(const char *rom_path)
 
     md_last_error[0] = '\0';
     LOG("MEGADRIVE: Loading ROM '%s'\n", rom_path);
-    fd = open(rom_path, O_RDONLY);
-    if (fd < 0) {
-        snprintf(md_last_error, sizeof(md_last_error), "Cannot open ROM: %s", rom_path);
-        return -1;
-    }
+    if (md_is_archive_path(rom_path)) {
+        int archive_result = md_archive_load_rom(rom_path, &rom, &size);
 
-    size = getFileSize(fd);
-    if (size <= 0) {
-        close(fd);
-        snprintf(md_last_error, sizeof(md_last_error), "ROM file is empty: %s", rom_path);
-        return -2;
-    }
-    if (size > MD_MAX_ROM_SIZE) {
-        close(fd);
-        snprintf(md_last_error, sizeof(md_last_error), "ROM too large: %d bytes (max %d)", size, MD_MAX_ROM_SIZE);
-        return -2;
-    }
+        if (archive_result < 0)
+            return archive_result;
+    } else {
+        fd = open(rom_path, O_RDONLY);
+        if (fd < 0) {
+            snprintf(md_last_error, sizeof(md_last_error), "Cannot open ROM: %s", rom_path);
+            return -1;
+        }
 
-    rom = (uint8_t *)malloc((size_t)size);
-    if (rom == NULL) {
-        close(fd);
-        snprintf(md_last_error, sizeof(md_last_error), "Not enough memory to load ROM (%d bytes)", size);
-        return -3;
-    }
+        size = getFileSize(fd);
+        if (size <= 0) {
+            close(fd);
+            snprintf(md_last_error, sizeof(md_last_error), "ROM file is empty: %s", rom_path);
+            return -2;
+        }
+        if (size > MD_MAX_ROM_SIZE) {
+            close(fd);
+            snprintf(md_last_error, sizeof(md_last_error), "ROM too large: %d bytes (max %d)", size, MD_MAX_ROM_SIZE);
+            return -2;
+        }
 
-    if (read(fd, rom, size) != size) {
+        rom = (uint8_t *)malloc((size_t)size);
+        if (rom == NULL) {
+            close(fd);
+            snprintf(md_last_error, sizeof(md_last_error), "Not enough memory to load ROM (%d bytes)", size);
+            return -3;
+        }
+
+        if (read(fd, rom, size) != size) {
+            close(fd);
+            free(rom);
+            snprintf(md_last_error, sizeof(md_last_error), "Failed to read ROM (%d bytes)", size);
+            return -4;
+        }
         close(fd);
-        free(rom);
-        snprintf(md_last_error, sizeof(md_last_error), "Failed to read ROM (%d bytes)", size);
-        return -4;
     }
-    close(fd);
 
     g_md.rom = rom;
     g_md.rom_size = (uint32_t)size;

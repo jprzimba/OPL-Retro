@@ -11,10 +11,15 @@
 ==== Version 1.0.1 ====
 RETRO:
 * Improved Mega Drive audio and performance for Sonic 1, 2 and 3.
-* Added HBlank and Z80 interrupt support to the Mega Drive emulator core.
+* Added HBlank, Z80 interrupt and interlace mode 2 support to the Mega Drive emulator core.
+* Fixed Z80 DD/FD prefix register handling (IXH/IXL/IYH/IYL), restoring Sonic 2, Sonic 3 and Sonic & Knuckles music and sound effects.
+* Fixed standalone Sonic & Knuckles boot by exposing the empty lock-on slot as open bus.
+* Added Mega Drive ROM loading from `.zip`, `.rar` and `.7z` archives.
+* Fixed controller port bit 7 and 6-button pad phase 3 data.
 
 GENERAL:
 * Updated README workflow badges.
+* Added `jprzimba` to CREDITS and documented the per-PR version bump rule in AGENTS.md.
 * Bumped project version to 1.0.1.
 
 ==== Version 1.0.0 ====
