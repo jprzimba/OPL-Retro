@@ -391,12 +391,23 @@ static int cond_true(M68K *cpu, int cc)
 
 static void m68k_exception(M68K *cpu, int vector)
 {
+    uint32_t handler = md_read32((uint32_t)vector * 4);
     uint32_t old_sr = cpu->sr;
+
+    if ((vector == 4) || (vector == 10) || (vector == 11) || (handler == 0) || (handler == 0xFFFFFFFFu)) {
+        cpu->fault = 1;
+        cpu->fault_vector = vector;
+        cpu->fault_pc = (cpu->pc >= 2) ? (cpu->pc - 2) : cpu->pc;
+        cpu->fault_opcode = md_read16(cpu->fault_pc);
+        cpu->halted = 1;
+        return;
+    }
+
     cpu->sr |= SR_S;
     cpu->sr &= ~SR_T;
     push32(cpu, cpu->pc);
     push16(cpu, (uint16_t)old_sr);
-    cpu->pc = md_read32((uint32_t)vector * 4);
+    cpu->pc = handler;
 }
 
 static uint32_t do_shift(M68K *cpu, int type, int dir, int count, int size, uint32_t value)
@@ -1438,6 +1449,11 @@ void m68k_reset(void)
     cpu->stopped = 0;
     cpu->pending_irq = 0;
     cpu->cycles = 0;
+    cpu->halted = 0;
+    cpu->fault = 0;
+    cpu->fault_vector = 0;
+    cpu->fault_pc = 0;
+    cpu->fault_opcode = 0;
 }
 
 void m68k_set_irq(int level)
@@ -1452,7 +1468,7 @@ void m68k_run(int max_cycles)
     M68K *cpu = &g_md.cpu;
     cpu->cycles = 0;
 
-    while (cpu->cycles < max_cycles) {
+    while ((cpu->cycles < max_cycles) && !cpu->halted) {
         if (cpu->pending_irq > ((cpu->sr >> 8) & 7)) {
             int level = cpu->pending_irq;
             uint32_t old_sr = cpu->sr;
@@ -1476,5 +1492,7 @@ void m68k_run(int max_cycles)
         uint32_t op_pc = cpu->pc;
         uint16_t op = fetch16(cpu);
         exec_op(cpu, op, op_pc);
+        if (cpu->fault)
+            break;
     }
 }

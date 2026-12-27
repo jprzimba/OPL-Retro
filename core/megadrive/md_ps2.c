@@ -5,6 +5,8 @@
 #include "include/debug.h"
 #include "include/lang.h"
 #include "include/ioman.h"
+#include "include/themes.h"
+#include "include/fntsys.h"
 
 #include "md.h"
 #include "megadrive.h"
@@ -13,6 +15,12 @@
 #define MD_FB_TEX_HEIGHT 256
 
 static uint16_t md_framebuffer[MD_FB_TEX_WIDTH * MD_FB_TEX_HEIGHT];
+static char md_last_error[256];
+
+const char *megadrive_get_error(void)
+{
+    return md_last_error;
+}
 
 static void md_update_input(void)
 {
@@ -40,32 +48,85 @@ static void md_update_input(void)
     g_md.pad1 = pad;
 }
 
+static void md_draw_diagnostics(const char *rom_name, int rom_size, uint32_t frame, int width, int height)
+{
+    char line[128];
+    int y = 6;
+    u64 white = GS_SETREG_RGBA(0xFF, 0xFF, 0xFF, 0x80);
+    u64 yellow = GS_SETREG_RGBA(0xFF, 0xFF, 0x00, 0x80);
+    u64 red = GS_SETREG_RGBA(0xFF, 0x40, 0x40, 0x80);
+
+    rmDrawRect(0, 0, 640, g_md.cpu.fault ? 168 : 132, gColDarker);
+    fntRenderString(gTheme->fonts[0], 12, y, ALIGN_NONE, 0, 0, "OPL Retro - Mega Drive", yellow);
+    y += 18;
+
+    if (g_md.cpu.fault) {
+        snprintf(line, sizeof(line), "EMULATOR ERROR: exception vector %d", g_md.cpu.fault_vector);
+        fntRenderString(gTheme->fonts[0], 12, y, ALIGN_NONE, 0, 0, line, red);
+        y += 18;
+        snprintf(line, sizeof(line), "FAULT PC: %08X  OPCODE: %04X", g_md.cpu.fault_pc, g_md.cpu.fault_opcode);
+        fntRenderString(gTheme->fonts[0], 12, y, ALIGN_NONE, 0, 0, line, red);
+        y += 18;
+        fntRenderString(gTheme->fonts[0], 12, y, ALIGN_NONE, 0, 0, "Unsupported instruction or unhandled exception.", red);
+        y += 18;
+    }
+
+    snprintf(line, sizeof(line), "ROM: %.56s (%d bytes)", rom_name, rom_size);
+    fntRenderString(gTheme->fonts[0], 12, y, ALIGN_NONE, 0, 0, line, white);
+    y += 18;
+    snprintf(line, sizeof(line), "CPU PC:%08X SR:%04X SSP:%08X", g_md.cpu.pc, g_md.cpu.sr, g_md.cpu.a[7]);
+    fntRenderString(gTheme->fonts[0], 12, y, ALIGN_NONE, 0, 0, line, white);
+    y += 18;
+    snprintf(line, sizeof(line), "VDP: %s %dx%d  reg1:%02X  Frame:%u", (g_md.vdp.regs[1] & 0x40) ? "ON " : "OFF", width, height, g_md.vdp.regs[1], (unsigned int)frame);
+    fntRenderString(gTheme->fonts[0], 12, y, ALIGN_NONE, 0, 0, line, white);
+    y += 18;
+    snprintf(line, sizeof(line), "VB:%d  VINT:%d  CPU:%s", g_md.vdp.vblank_active ? 1 : 0, (g_md.vdp.status & 0x80) ? 1 : 0, g_md.cpu.halted ? "HALTED" : (g_md.cpu.stopped ? "STOP" : "RUN"));
+    fntRenderString(gTheme->fonts[0], 12, y, ALIGN_NONE, 0, 0, line, white);
+    y += 18;
+    fntRenderString(gTheme->fonts[0], 12, y, ALIGN_NONE, 0, 0, "SELECT: diagnostics    START+SELECT: exit", yellow);
+}
+
 int megadrive_run(const char *rom_path)
 {
     int fd, size, result = 0;
     uint8_t *rom = NULL;
     GSTEXTURE fbtex;
+    const char *rom_name;
+    uint32_t frame = 0;
+    int diag_visible = 1;
+    int diag_frames = 180;
 
+    md_last_error[0] = '\0';
     LOG("MEGADRIVE: Loading ROM '%s'\n", rom_path);
     fd = open(rom_path, O_RDONLY);
-    if (fd < 0)
+    if (fd < 0) {
+        snprintf(md_last_error, sizeof(md_last_error), "Cannot open ROM: %s", rom_path);
         return -1;
+    }
 
     size = getFileSize(fd);
-    if ((size <= 0) || (size > MD_MAX_ROM_SIZE)) {
+    if (size <= 0) {
         close(fd);
+        snprintf(md_last_error, sizeof(md_last_error), "ROM file is empty: %s", rom_path);
+        return -2;
+    }
+    if (size > MD_MAX_ROM_SIZE) {
+        close(fd);
+        snprintf(md_last_error, sizeof(md_last_error), "ROM too large: %d bytes (max %d)", size, MD_MAX_ROM_SIZE);
         return -2;
     }
 
     rom = (uint8_t *)malloc((size_t)size);
     if (rom == NULL) {
         close(fd);
+        snprintf(md_last_error, sizeof(md_last_error), "Not enough memory to load ROM (%d bytes)", size);
         return -3;
     }
 
     if (read(fd, rom, size) != size) {
         close(fd);
         free(rom);
+        snprintf(md_last_error, sizeof(md_last_error), "Failed to read ROM (%d bytes)", size);
         return -4;
     }
     close(fd);
@@ -74,6 +135,18 @@ int megadrive_run(const char *rom_path)
     g_md.rom_size = (uint32_t)size;
     g_md.rom_mask = ((size & (size - 1)) == 0) ? (uint32_t)(size - 1) : 0;
     md_machine_reset();
+
+    if ((g_md.cpu.pc == 0) || (g_md.cpu.pc >= 0x400000u) || (g_md.cpu.pc & 1u)) {
+        snprintf(md_last_error, sizeof(md_last_error), "Invalid reset vector: PC=%08X SSP=%08X", g_md.cpu.pc, g_md.cpu.a[7]);
+        g_md.rom = NULL;
+        g_md.rom_size = 0;
+        g_md.rom_mask = 0;
+        free(rom);
+        return -5;
+    }
+
+    rom_name = strrchr(rom_path, '/');
+    rom_name = (rom_name != NULL) ? (rom_name + 1) : rom_path;
 
     memset(md_framebuffer, 0, sizeof(md_framebuffer));
 
@@ -99,8 +172,12 @@ int megadrive_run(const char *rom_path)
         if (getKeyPressed(KEY_START) && getKeyPressed(KEY_SELECT))
             break;
 
+        if (getKeyOn(KEY_SELECT))
+            diag_visible = !diag_visible;
+
         md_update_input();
         md_run_frame(md_framebuffer, MD_FB_TEX_WIDTH);
+        frame++;
 
         width = vdp_get_width();
         height = vdp_get_height();
@@ -108,6 +185,13 @@ int megadrive_run(const char *rom_path)
         rmStartFrame();
         rmInvalidateTexture(&fbtex);
         rmDrawPixmapRegion(&fbtex, 0, 0, 640, 480, 0, 0, width, height, gDefaultCol);
+
+        if (diag_visible || (diag_frames > 0) || g_md.cpu.fault) {
+            md_draw_diagnostics(rom_name, size, frame, width, height);
+            if (diag_frames > 0)
+                diag_frames--;
+        }
+
         rmEndFrame();
     }
 

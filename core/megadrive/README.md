@@ -25,4 +25,5 @@ O código-fonte fica em:
 | B | X / L1 |
 | C | Círculo / R1 |
 | Start | Start |
+| Select | Toggle diagnostics overlay |
 | Sair do jogo | Start + Select |

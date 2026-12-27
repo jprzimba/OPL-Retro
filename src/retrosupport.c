@@ -304,8 +304,10 @@ static void retroLaunchItem(item_list_t *itemList, int id, config_set_t *configS
     }
 
     result = megadrive_run(romPath);
-    if (result < 0)
-        guiMsgBox(_l(_STR_RETRO_ROM_ERROR), 0, NULL);
+    if (result < 0) {
+        const char *error = megadrive_get_error();
+        guiMsgBox((error != NULL && error[0] != '\0') ? error : _l(_STR_RETRO_ROM_ERROR), 0, NULL);
+    }
 }
 
 static config_set_t *retroGetConfig(item_list_t *itemList, int id)

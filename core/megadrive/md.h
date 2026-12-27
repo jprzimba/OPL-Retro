@@ -27,6 +27,11 @@ typedef struct
     int stopped;
     int pending_irq;
     int cycles;
+    int halted;
+    int fault;
+    int fault_vector;
+    uint32_t fault_pc;
+    uint16_t fault_opcode;
 } M68K;
 
 typedef struct
