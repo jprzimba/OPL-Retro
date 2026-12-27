@@ -133,17 +133,15 @@ static MD_PS2_NOINLINE void md_pick_overlay_colors(const uint16_t *clut, uint8_t
     *fg = (uint8_t)max_i;
 }
 
-static MD_PS2_NOINLINE void md_draw_diagnostics(uint8_t *fb, int fb_width, const uint16_t *clut, const char *rom_name, int rom_size,
-                                                uint32_t frame, int width, int height, int fps_tenths)
+static MD_PS2_NOINLINE void md_draw_diagnostics(uint8_t *fb, int fb_width, uint8_t bg, uint8_t fg,
+                                                const char *rom_name, int rom_size, uint32_t frame, int width,
+                                                int height, int fps_tenths)
 {
     char line[80];
-    uint8_t bg;
-    uint8_t fg;
     int y = 3;
     const int max_x = (width < fb_width ? width : fb_width) - 2;
     const int line_height = 9;
 
-    md_pick_overlay_colors(clut, &bg, &fg);
     md_fb_fill(fb, fb_width, 0, 0, width, 58, bg);
 
     md_fb_text(fb, fb_width, 4, y, max_x, "OPL Retro - Mega Drive", fg);
@@ -188,6 +186,8 @@ int megadrive_run(const char *rom_path)
     uint32_t frame = 0;
     int diag_visible = 1;
     int diag_frames = 180;
+    uint8_t diag_bg = 0;
+    uint8_t diag_fg = 63;
     int fps_tenths = 0;
     int fps_frames = 0;
     int clut_dirty = 1;
@@ -302,6 +302,8 @@ int megadrive_run(const char *rom_path)
             audsrv_play_audio((const char *)md_audio_buffer, bytes);
         }
         vdp_get_palette(md_clut);
+        if (diag_visible || (diag_frames > 0) || g_md.cpu.fault)
+            md_pick_overlay_colors(md_clut, &diag_bg, &diag_fg);
         for (int i = 0; i < 64; i++) {
             if ((i & 0x18) == 8) {
                 uint16_t tmp = md_clut[i];
@@ -329,6 +331,13 @@ int megadrive_run(const char *rom_path)
         width = vdp_get_width();
         height = vdp_get_height();
 
+        if (diag_visible || (diag_frames > 0) || g_md.cpu.fault) {
+            md_draw_diagnostics(md_framebuffer, MD_FB_TEX_WIDTH, diag_bg, diag_fg, rom_name, size, frame, width,
+                                height, fps_tenths);
+            if (diag_frames > 0)
+                diag_frames--;
+        }
+
         rmStartFrameNoClear();
         fbtex.Vram = 0;
         if (clut_dirty) {
@@ -336,13 +345,6 @@ int megadrive_run(const char *rom_path)
             clut_dirty = 0;
         }
         rmDrawPixmapRegion(&fbtex, 0, 0, 640, 480, 0, 0, width, height, gDefaultCol);
-
-        if (diag_visible || (diag_frames > 0) || g_md.cpu.fault) {
-            md_draw_diagnostics(md_framebuffer, MD_FB_TEX_WIDTH, md_clut, rom_name, size, frame, width, height,
-                                fps_tenths);
-            if (diag_frames > 0)
-                diag_frames--;
-        }
 
         rmEndFrame();
     }
