@@ -781,6 +781,24 @@ static MD_PS2_NOINLINE void md_draw_diagnostics(uint8_t *fb, int fb_width, uint8
     md_fb_text(fb, fb_width, 4, y, max_x, "SELECT:diag START+SELECT:exit", fg);
 }
 
+/* Playback-stage gain so Mega Drive output sits in the same loudness range as
+ * OPL menu audio and TV sources. Kept outside md_sound_generate() so host WAV
+ * regression checks remain bit-identical. */
+static MD_PS2_NOINLINE void md_audio_scale(int16_t *buf, int samples)
+{
+    int count = samples * 2;
+
+    for (int i = 0; i < count; i++) {
+        int32_t v = ((int32_t)buf[i] * 3) >> 1;
+
+        if (v > 32767)
+            v = 32767;
+        else if (v < -32768)
+            v = -32768;
+        buf[i] = (int16_t)v;
+    }
+}
+
 int megadrive_run(const char *rom_path)
 {
     int fd, size, result = 0;
@@ -891,6 +909,8 @@ int megadrive_run(const char *rom_path)
         if (audio_ret != 0)
             LOG("MEGADRIVE: audsrv_set_format failed: %d (%s)\n", audio_ret, audsrv_get_error_string());
     }
+    /* Do not inherit OPL's BGM volume (default 70% = -8.8 dB, or mute). */
+    audsrv_set_volume(100);
     while (1) {
         int width, height;
         int fb_stride;
@@ -913,6 +933,7 @@ int megadrive_run(const char *rom_path)
             int bytes = samples * 4;
 
             md_sound_generate(md_audio_buffer, samples);
+            md_audio_scale(md_audio_buffer, samples);
             audsrv_wait_audio(bytes);
             audsrv_play_audio((const char *)md_audio_buffer, bytes);
         }
@@ -969,6 +990,7 @@ int megadrive_run(const char *rom_path)
     }
 
     audsrv_stop_audio();
+    audioSetVolume();
     sfxInit(0);
     if (gEnableBGM)
         bgmStart();
