@@ -12,6 +12,7 @@
 RETRO:
 * Fixed 68000 immediate-to-SR/CCR semantics and supervisor/user stack pointer switching.
 * Added Super Street Fighter II mapper support and non-power-of-two ROM mapping, fixing Super Street Fighter II boot and multitasking.
+* Fixed Super Street Fighter II audio levels and PS2 performance with segment-based ROM access and inlined Z80 hot instructions.
 
 GENERAL:
 * Bumped project version to 1.0.2.

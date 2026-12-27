@@ -17,7 +17,12 @@ static inline uint8_t cpu_read8(uint32_t address)
     uint32_t addr = address & 0xFFFFFF;
 
     if (addr < 0x400000) {
-        if (g_md.rom && g_md.rom_mask && !g_md.mapper_ssf2) {
+        if (g_md.mapper_ssf2 || !g_md.rom_mask) {
+            const uint8_t *p = g_md.rom_seg_ptr[(addr >> 16) & 0x3F];
+
+            if (p != NULL)
+                return p[addr & 0xFFFF];
+        } else if (g_md.rom && g_md.rom_mask) {
             if (cpu_rom_open_bus(addr))
                 return 0xFF;
             return g_md.rom[addr & g_md.rom_mask];
@@ -33,7 +38,13 @@ static inline uint16_t cpu_read16(uint32_t address)
     uint32_t addr = address & 0xFFFFFF;
 
     if (addr < 0x400000) {
-        if (g_md.rom && g_md.rom_mask && !g_md.mapper_ssf2) {
+        if (g_md.mapper_ssf2 || !g_md.rom_mask) {
+            const uint8_t *p = g_md.rom_seg_ptr[(addr >> 16) & 0x3F];
+            uint32_t off = addr & 0xFFFF;
+
+            if ((p != NULL) && (off <= 0xFFFEu))
+                return (uint16_t)(((uint16_t)p[off] << 8) | p[off + 1]);
+        } else if (g_md.rom && g_md.rom_mask) {
             uint32_t mask = g_md.rom_mask;
             uint32_t i;
 
@@ -56,7 +67,14 @@ static inline uint32_t cpu_read32(uint32_t address)
     uint32_t addr = address & 0xFFFFFF;
 
     if (addr < 0x400000) {
-        if (g_md.rom && g_md.rom_mask && !g_md.mapper_ssf2) {
+        if (g_md.mapper_ssf2 || !g_md.rom_mask) {
+            const uint8_t *p = g_md.rom_seg_ptr[(addr >> 16) & 0x3F];
+            uint32_t off = addr & 0xFFFF;
+
+            if ((p != NULL) && (off <= 0xFFFCu))
+                return ((uint32_t)p[off] << 24) | ((uint32_t)p[off + 1] << 16) |
+                       ((uint32_t)p[off + 2] << 8) | p[off + 3];
+        } else if (g_md.rom && g_md.rom_mask) {
             uint32_t mask = g_md.rom_mask;
             uint32_t i, j;
             uint8_t b0, b1, b2, b3;
@@ -2957,7 +2975,15 @@ void m68k_run(int max_cycles)
             uint16_t op;
 
             if (faddr < 0x400000u) {
-                if (g_md.rom && g_md.rom_mask && !g_md.mapper_ssf2) {
+                if (g_md.mapper_ssf2 || !g_md.rom_mask) {
+                    const uint8_t *p = g_md.rom_seg_ptr[(faddr >> 16) & 0x3F];
+                    uint32_t off = faddr & 0xFFFF;
+
+                    if ((p != NULL) && (off <= 0xFFFEu))
+                        op = (uint16_t)(((uint16_t)p[off] << 8) | p[off + 1]);
+                    else
+                        op = md_read16(op_pc);
+                } else if (g_md.rom && g_md.rom_mask) {
                     uint32_t mask = g_md.rom_mask;
 
                     if (cpu_rom_open_bus(faddr)) {

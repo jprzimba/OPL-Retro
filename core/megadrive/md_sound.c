@@ -80,8 +80,13 @@ static MD_NOINLINE uint8_t z80_rd_slow(uint16_t addr)
     if (addr >= 0x8000) {
         uint32_t off = ((uint32_t)(g_md.z80_bank & 0x1FF) << 15) | (uint32_t)(addr & 0x7FFF);
 
-        if (g_md.mapper_ssf2 && (off < 0x400000u))
+        if ((g_md.mapper_ssf2 || (!g_md.rom_mask && (g_md.rom != NULL))) && (off < 0x400000u)) {
+            const uint8_t *p = g_md.rom_seg_ptr[(off >> 16) & 0x3F];
+
+            if (p != NULL)
+                return p[off & 0xFFFF];
             return md_read8(off);
+        }
         return (off < g_md.rom_size) ? g_md.rom[off] : 0xFF;
     }
     if (addr < 0x6000)
@@ -139,7 +144,15 @@ static MD_ALWAYS_INLINE uint8_t z80_rd_fast(uint16_t addr)
 {
     if (addr < 0x4000)
         return g_md.zram[addr & 0x1FFF];
-    return z80_rd(addr);
+    if ((g_md.mapper_ssf2 || (!g_md.rom_mask && (g_md.rom != NULL))) && (addr >= 0x8000)) {
+        uint32_t off = ((uint32_t)(g_md.z80_bank & 0x1FF) << 15) | (uint32_t)(addr & 0x7FFF);
+        const uint8_t *p = g_md.rom_seg_ptr[(off >> 16) & 0x3F];
+
+        if (p != NULL)
+            return p[off & 0xFFFF];
+        return md_read8(off);
+    }
+    return z80_rd_slow(addr);
 }
 
 static MD_ALWAYS_INLINE void z80_wr_fast(uint16_t addr, uint8_t val)
@@ -148,7 +161,15 @@ static MD_ALWAYS_INLINE void z80_wr_fast(uint16_t addr, uint8_t val)
         g_md.zram[addr & 0x1FFF] = val;
         return;
     }
-    z80_wr(addr, val);
+    if ((addr & 0xFF00) == 0x6000) {
+        g_md.z80_bank = (uint16_t)(((g_md.z80_bank >> 1) | ((val & 1u) << 8)) & 0x1FF);
+        return;
+    }
+    if (addr < 0x6000) {
+        md_ym2612_write_port((uint8_t)(addr & 3), val);
+        return;
+    }
+    z80_wr_slow(addr, val);
 }
 
 static MD_ALWAYS_INLINE uint8_t z80_code_byte(uint16_t addr)
@@ -1035,6 +1056,26 @@ static MD_ALWAYS_INLINE int z80_exec(int prefix, uint8_t op, int budget)
 
     if (prefix == 0) {
         switch (op) {
+            case 0x00:
+                return 4;
+            case 0x02:
+                z80_wr_fast(z80_bc(), z80.a);
+                return 7;
+            case 0x07: {
+                uint8_t c = (uint8_t)(z80.a >> 7);
+                z80.a = (uint8_t)((z80.a << 1) | c);
+                z80.f = (uint8_t)((z80.f & (ZF_S | ZF_Z | ZF_P)) | (z80.a & (ZF_Y | ZF_X)) | c);
+                return 4;
+            }
+            case 0x08: {
+                uint8_t t = z80.a;
+                z80.a = z80.a2;
+                z80.a2 = t;
+                t = z80.f;
+                z80.f = z80.f2;
+                z80.f2 = t;
+                return 4;
+            }
             case 0x0B:
                 z80_set_bc((uint16_t)(z80_bc() - 1));
                 return 6;
@@ -1083,9 +1124,23 @@ static MD_ALWAYS_INLINE int z80_exec(int prefix, uint8_t op, int budget)
             case 0x13:
                 z80_set_de((uint16_t)(z80_de() + 1));
                 return 6;
+            case 0x12:
+                z80_wr_fast(z80_de(), z80.a);
+                return 7;
+            case 0x18: {
+                int8_t d = (int8_t)z80_fetch8_fast();
+                z80.pc = (uint16_t)(z80.pc + (int)d);
+                return 12;
+            }
             case 0x1A:
                 z80.a = z80_rd_fast(z80_de());
                 return 7;
+            case 0x1F: {
+                uint8_t c = (uint8_t)(z80.a & 1);
+                z80.a = (uint8_t)((z80.a >> 1) | ((z80.f & ZF_C) ? 0x80 : 0));
+                z80.f = (uint8_t)((z80.f & (ZF_S | ZF_Z | ZF_P)) | (z80.a & (ZF_Y | ZF_X)) | c);
+                return 4;
+            }
             case 0x20: {
                 int8_t d = (int8_t)z80_fetch8_fast();
                 if (!(z80.f & ZF_Z)) {
@@ -1097,22 +1152,63 @@ static MD_ALWAYS_INLINE int z80_exec(int prefix, uint8_t op, int budget)
             case 0x21:
                 z80_set_hl(z80_fetch16_fast());
                 return 10;
+            case 0x22: {
+                uint16_t nn = z80_fetch16_fast();
+                uint16_t v = z80_hl();
+                z80_wr_fast(nn, (uint8_t)v);
+                z80_wr_fast((uint16_t)(nn + 1), (uint8_t)(v >> 8));
+                return 16;
+            }
             case 0x23:
                 z80_set_hl((uint16_t)(z80_hl() + 1));
                 return 6;
+            case 0x28: {
+                int8_t d = (int8_t)z80_fetch8_fast();
+                if (z80.f & ZF_Z) {
+                    z80.pc = (uint16_t)(z80.pc + (int)d);
+                    return 12;
+                }
+                return 7;
+            }
+            case 0x2A: {
+                uint16_t nn = z80_fetch16_fast();
+                uint8_t lo = z80_rd_fast(nn);
+                uint8_t hi = z80_rd_fast((uint16_t)(nn + 1));
+                z80_set_hl((uint16_t)(lo | ((uint16_t)hi << 8)));
+                return 16;
+            }
             case 0x2B:
                 z80_set_hl((uint16_t)(z80_hl() - 1));
                 return 6;
+            case 0x30: {
+                int8_t d = (int8_t)z80_fetch8_fast();
+                if (!(z80.f & ZF_C)) {
+                    z80.pc = (uint16_t)(z80.pc + (int)d);
+                    return 12;
+                }
+                return 7;
+            }
             case 0x32: {
                 uint16_t nn = z80_fetch16_fast();
                 z80_wr_fast(nn, z80.a);
                 return 13;
+            }
+            case 0x38: {
+                int8_t d = (int8_t)z80_fetch8_fast();
+                if (z80.f & ZF_C) {
+                    z80.pc = (uint16_t)(z80.pc + (int)d);
+                    return 12;
+                }
+                return 7;
             }
             case 0x3A: {
                 uint16_t nn = z80_fetch16_fast();
                 z80.a = z80_rd_fast(nn);
                 return 13;
             }
+            case 0x3D:
+                z80.a = z80_dec8_val(z80.a);
+                return 4;
             case 0x3E:
                 z80.a = z80_fetch8_fast();
                 return 7;
@@ -1285,6 +1381,12 @@ static MD_ALWAYS_INLINE int z80_exec(int prefix, uint8_t op, int budget)
             case 0xE6:
                 z80.a = z80_and_fast(z80_fetch8_fast());
                 return 7;
+            case 0xFA: {
+                uint16_t nn = z80_fetch16_fast();
+                if (z80.f & ZF_S)
+                    z80.pc = nn;
+                return 10;
+            }
             case 0xFE:
                 (void)z80_alu(7, z80_fetch8_fast());
                 return 7;
@@ -1684,6 +1786,8 @@ typedef struct
 static YM2612 ym;
 static int16_t ym_sin_tab[1024];
 static uint16_t ym_gain_tab[YM_ENV_QUIET];
+static uint16_t ym_gain_tab_ssf2[YM_ENV_QUIET];
+static const uint16_t *ym_gain_active;
 static uint32_t ym_eg_cnt;
 static int ym_eg_prescale;
 static uint32_t ym_eg_masks[12];
@@ -1893,7 +1997,7 @@ static MD_ALWAYS_INLINE void ym_update_gain(YMSlot *s)
 
     if (s->am_enable)
         vol += (unsigned)ym_lfo_am >> s->am_shift;
-    s->gain = (vol < YM_ENV_QUIET) ? ym_gain_tab[vol] : 0;
+    s->gain = (vol < YM_ENV_QUIET) ? ym_gain_active[vol] : 0;
 }
 
 static void ym_refresh_pm_channels(void)
@@ -2575,8 +2679,13 @@ static void sound_init_tables(void)
 
     /* 0.125 dB per step attenuation table. */
     ym_gain_tab[0] = 16384;
-    for (i = 1; i < YM_ENV_QUIET; i++)
+    ym_gain_tab_ssf2[0] = 16384;
+    for (i = 1; i < YM_ENV_QUIET; i++) {
         ym_gain_tab[i] = (uint16_t)((ym_gain_tab[i - 1] * 64600) >> 16);
+        ym_gain_tab_ssf2[i] = (uint16_t)((ym_gain_tab_ssf2[i - 1] * 64832) >> 16);
+    }
+    if (ym_gain_active == NULL)
+        ym_gain_active = ym_gain_tab;
 
     sound_tables_ready = 1;
 }
@@ -2650,6 +2759,10 @@ static void chip_sample(int16_t *out_l, int16_t *out_r)
 void md_sound_reset(void)
 {
     sound_init_tables();
+    /* SSF2's FM patches depend on the hardware 0.75 dB TL resolution. Keep the
+     * legacy table for the already-validated titles so their output does not
+     * change bit-for-bit. */
+    ym_gain_active = g_md.mapper_ssf2 ? ym_gain_tab_ssf2 : ym_gain_tab;
     z80_run_this_call = 0;
     z80_early_mode = 0;
     z80_reset_cpu();
@@ -2717,6 +2830,7 @@ void md_sound_z80_early(void)
 void md_sound_z80_reset(void)
 {
     sound_init_tables();
+    ym_gain_active = g_md.mapper_ssf2 ? ym_gain_tab_ssf2 : ym_gain_tab;
     z80_reset_cpu();
     ym_reset();
 }

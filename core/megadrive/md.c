@@ -1579,8 +1579,15 @@ uint8_t md_read8(uint32_t address)
     uint32_t addr = address & 0xFFFFFF;
 
     if (addr < 0x400000) {
-        if (g_md.rom != NULL)
+        if (g_md.rom != NULL) {
+            if (g_md.mapper_ssf2 || !g_md.rom_mask) {
+                const uint8_t *p = g_md.rom_seg_ptr[(addr >> 16) & 0x3F];
+
+                if (p != NULL)
+                    return p[addr & 0xFFFF];
+            }
             return md_rom_read8(addr);
+        }
         return 0;
     }
     if (addr >= 0xE00000)
@@ -1630,6 +1637,19 @@ uint16_t md_read16(uint32_t address)
 
         if (g_md.rom == NULL)
             return 0;
+        if (g_md.mapper_ssf2 || !g_md.rom_mask) {
+            const uint8_t *p = g_md.rom_seg_ptr[(addr >> 16) & 0x3F];
+            uint32_t off = addr & 0xFFFF;
+
+            if ((p != NULL) && (off <= 0xFFFEu))
+                return (uint16_t)(((uint16_t)p[off] << 8) | p[off + 1]);
+            if ((p != NULL) && ((addr + 1) < 0x400000)) {
+                const uint8_t *p2 = g_md.rom_seg_ptr[((addr + 1) >> 16) & 0x3F];
+
+                if (p2 != NULL)
+                    return (uint16_t)(((uint16_t)p[off] << 8) | p2[0]);
+            }
+        }
         hi8 = md_rom_read8(addr);
         lo8 = ((addr + 1) < 0x400000) ? md_rom_read8(addr + 1) : 0xFF;
         return (uint16_t)(((uint16_t)hi8 << 8) | lo8);
@@ -1666,6 +1686,17 @@ uint32_t md_read32(uint32_t address)
     return (hi << 16) | lo;
 }
 
+static void ssf2_update_seg_ptr(uint32_t seg)
+{
+    uint32_t off = g_md.rom_seg[seg];
+
+    if ((g_md.rom != NULL) && (off != 0xFFFFFFFFu) && (off < g_md.rom_size) &&
+        ((g_md.rom_size - off) >= 0x10000u))
+        g_md.rom_seg_ptr[seg] = g_md.rom + off;
+    else
+        g_md.rom_seg_ptr[seg] = NULL;
+}
+
 static void ssf2_mapper_write(uint32_t addr, uint8_t value)
 {
     uint32_t low = addr & 0xFFu;
@@ -1680,8 +1711,10 @@ static void ssf2_mapper_write(uint32_t addr, uint8_t value)
         padded <<= 1;
     src = ((uint32_t)value << 19) & (padded - 1u);
     base = (low << 2) & 0x38u;
-    for (i = 0; i < 8; i++)
+    for (i = 0; i < 8; i++) {
         g_md.rom_seg[base + (uint32_t)i] = src + ((uint32_t)i << 16);
+        ssf2_update_seg_ptr(base + (uint32_t)i);
+    }
 }
 
 void md_write8(uint32_t address, uint8_t value)
@@ -1857,7 +1890,8 @@ static uint8_t md_rom_is_super_street_fighter2(void)
 {
     return md_header_has_ci(0x100, 0x200, "SUPER STREET FIGHTER2") ||
            md_header_has_ci(0x100, 0x200, "SUPER STREET FIGHTER 2") ||
-           md_header_has_ci(0x100, 0x200, "SUPER STREET FIGHTER II");
+           md_header_has_ci(0x100, 0x200, "SUPER STREET FIGHTER II") ||
+           md_header_has_ci(0x100, 0x200, "STREET FIGHTER");
 }
 
 void md_machine_reset(void)
@@ -1877,6 +1911,11 @@ void md_machine_reset(void)
             g_md.rom_seg[i] = off;
         else
             g_md.rom_seg[i] = 0xFFFFFFFFu;
+        g_md.rom_seg_ptr[i] = NULL;
+    }
+    if (g_md.mapper_ssf2 || ((g_md.rom_size != 0) && (g_md.rom_mask == 0))) {
+        for (i = 0; i < 64; i++)
+            ssf2_update_seg_ptr(i);
     }
     memset(g_md.ram, 0, sizeof(g_md.ram));
     memset(g_md.zram, 0, sizeof(g_md.zram));
