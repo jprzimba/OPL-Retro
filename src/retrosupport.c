@@ -28,6 +28,8 @@ static const retro_console_t retroConsoles[] = {
 
 static int retroForceUpdate = 1;
 static int retroItemCount = 0;
+static int retroGameCount = 0;
+static int retroSelectedConsole = -1;
 static unsigned int retroDirSig = 0;
 static retro_game_info_t *retroGames = NULL;
 
@@ -40,6 +42,7 @@ static void retroFreeList(void)
         free(retroGames);
         retroGames = NULL;
     }
+    retroGameCount = 0;
     retroItemCount = 0;
 }
 
@@ -102,6 +105,7 @@ static unsigned int retroCalcDirSignature(void)
 void retroInit(item_list_t *itemList)
 {
     LOG("RETROSUPPORT Init\n");
+    retroSelectedConsole = -1;
     retroForceUpdate = 1;
     configGetInt(configGetByType(CONFIG_OPL), "retro_frames_delay", &retroGameList.delay);
     retroGameList.enabled = 1;
@@ -122,6 +126,9 @@ static int retroNeedsUpdate(item_list_t *itemList)
         retroForceUpdate = 0;
         return 1;
     }
+
+    if (retroSelectedConsole < 0)
+        return 0;
 
     return (retroCalcDirSignature() != retroDirSig);
 }
@@ -145,8 +152,17 @@ static int retroUpdateItemList(item_list_t *itemList)
     int capacity = 0;
     int allocationFailed = 0;
 
+    (void)itemList;
+
+    if (retroSelectedConsole < 0) {
+        retroItemCount = (int)RETRO_CONSOLE_COUNT;
+        retroDirSig = retroCalcDirSignature();
+        LOG("RETROSUPPORT %d consoles loaded\n", retroItemCount);
+        return retroItemCount;
+    }
+
     for (int r = 0; (r < rootCount) && !allocationFailed; r++) {
-        for (int c = 0; (c < (int)RETRO_CONSOLE_COUNT) && !allocationFailed; c++) {
+        for (int c = retroSelectedConsole; (c == retroSelectedConsole) && !allocationFailed; c++) {
             const retro_console_t *console = &retroConsoles[c];
             char dirPath[RETRO_GAME_PATH_MAX];
             DIR *dir;
@@ -217,11 +233,11 @@ static int retroUpdateItemList(item_list_t *itemList)
 
     retroFreeList();
     retroGames = newGames;
+    retroGameCount = count;
     retroItemCount = count;
     retroDirSig = retroCalcDirSignature();
 
-    (void)itemList;
-    LOG("RETROSUPPORT %d games loaded\n", retroItemCount);
+    LOG("RETROSUPPORT %d games loaded for %s\n", retroItemCount, retroConsoles[retroSelectedConsole].folder);
 
     return retroItemCount;
 }
@@ -235,6 +251,8 @@ static int retroGetItemCount(item_list_t *itemList)
 static char *retroGetItemName(item_list_t *itemList, int id)
 {
     (void)itemList;
+    if (retroSelectedConsole < 0)
+        return (char *)retroConsoles[id].folder;
     return retroGames[id].name;
 }
 
@@ -242,19 +260,23 @@ static int retroGetItemNameLength(item_list_t *itemList, int id)
 {
     (void)itemList;
     (void)id;
+    if (retroSelectedConsole < 0)
+        return RETRO_CONSOLE_NAME_MAX + 1;
     return RETRO_GAME_NAME_MAX + 1;
 }
 
 static char *retroGetItemStartup(item_list_t *itemList, int id)
 {
     (void)itemList;
+    if (retroSelectedConsole < 0)
+        return (char *)retroConsoles[id].folder;
     return retroGames[id].startup;
 }
 
 static void retroDeleteItem(item_list_t *itemList, int id)
 {
     (void)itemList;
-    if ((id < 0) || (id >= retroItemCount))
+    if ((retroSelectedConsole < 0) || (id < 0) || (id >= retroGameCount))
         return;
 
     unlink(retroGames[id].path);
@@ -267,7 +289,7 @@ static void retroRenameItem(item_list_t *itemList, int id, char *newName)
     int result;
 
     (void)itemList;
-    if ((id < 0) || (id >= retroItemCount) || (newName == NULL) || (newName[0] == '\0'))
+    if ((retroSelectedConsole < 0) || (id < 0) || (id >= retroGameCount) || (newName == NULL) || (newName[0] == '\0'))
         return;
 
     retro_game_info_t *game = &retroGames[id];
@@ -287,10 +309,18 @@ static void retroLaunchItem(item_list_t *itemList, int id, config_set_t *configS
     char lastPlayedBuf[RETRO_GAME_STARTUP_MAX + 1];
     int result;
 
-    (void)itemList;
     (void)configSet;
 
-    if ((id < 0) || (id >= retroItemCount))
+    if (retroSelectedConsole < 0) {
+        if ((id < 0) || (id >= (int)RETRO_CONSOLE_COUNT))
+            return;
+        retroSelectedConsole = id;
+        retroForceUpdate = 1;
+        ioPutRequest(IO_MENU_UPDATE_DEFFERED, &itemList->mode);
+        return;
+    }
+
+    if ((id < 0) || (id >= retroGameCount))
         return;
 
     snprintf(romPath, sizeof(romPath), "%s", retroGames[id].path);
@@ -315,6 +345,24 @@ static config_set_t *retroGetConfig(item_list_t *itemList, int id)
     char path[RETRO_GAME_PATH_MAX];
     char size[32];
     retro_game_info_t *game;
+
+    if (retroSelectedConsole < 0) {
+        const char *folder = (id >= 0 && id < (int)RETRO_CONSOLE_COUNT) ? retroConsoles[id].folder : "";
+        char roots[RETRO_MAX_ROOTS][48];
+        int rootCount = retroBuildRoots(roots, RETRO_MAX_ROOTS);
+        const char *rootPrefix = rootCount > 0 ? roots[0] : "";
+
+        snprintf(path, sizeof(path), "%sCFG/retro_%s.cfg", rootPrefix, folder);
+        config_set_t *config = configAlloc(0, NULL, path);
+        configRead(config);
+        configSetStr(config, CONFIG_ITEM_NAME, folder);
+        configSetStr(config, CONFIG_ITEM_LONGNAME, folder);
+        configSetStr(config, CONFIG_ITEM_STARTUP, folder);
+        configSetStr(config, CONFIG_ITEM_MEDIA, "APP");
+        configSetStr(config, CONFIG_ITEM_FORMAT, "RETRO");
+        configSetStr(config, CONFIG_ITEM_SIZE, "");
+        return config;
+    }
 
     (void)itemList;
     game = &retroGames[id];
@@ -364,13 +412,13 @@ static int retroGetImage(item_list_t *itemList, char *folder, int isRelative, ch
     (void)isRelative;
     (void)psm;
 
-    if (strcmp(folder, "ART") != 0)
+    if ((retroSelectedConsole < 0) || (strcmp(folder, "ART") != 0))
         return -1;
 
     retroSplitStartup(value, console, sizeof(console), name, sizeof(name));
 
     // Prefer the device where the game was found.
-    for (int i = 0; i < retroItemCount; i++) {
+    for (int i = 0; i < retroGameCount; i++) {
         if (strcmp(retroGames[i].startup, value) == 0) {
             if (cover)
                 snprintf(path, sizeof(path), "%sART/%s/%s", retroGames[i].rootPrefix, console, name);
@@ -426,8 +474,18 @@ static int retroGetIconId(item_list_t *itemList)
     return RETRO_ICON;
 }
 
+static int retroBack(item_list_t *itemList)
+{
+    if (retroSelectedConsole < 0)
+        return 0;
+    retroSelectedConsole = -1;
+    retroForceUpdate = 1;
+    ioPutRequest(IO_MENU_UPDATE_DEFFERED, &itemList->mode);
+    return 1;
+}
+
 static item_list_t retroGameList = {
     RETRO_MODE, -1, 0, MODE_FLAG_NO_COMPAT | MODE_FLAG_NO_UPDATE, MENU_MIN_INACTIVE_FRAMES, RETRO_MODE_UPDATE_DELAY,
     NULL, NULL, &retroGetTextId, NULL, &retroInit, &retroNeedsUpdate, &retroUpdateItemList,
     &retroGetItemCount, NULL, &retroGetItemName, &retroGetItemNameLength, &retroGetItemStartup, &retroDeleteItem, &retroRenameItem,
-    &retroLaunchItem, &retroGetConfig, &retroGetImage, &retroCleanUp, &retroShutdown, NULL, &retroGetIconId};
+    &retroLaunchItem, &retroGetConfig, &retroGetImage, &retroCleanUp, &retroShutdown, NULL, &retroGetIconId, &retroBack};

@@ -24,6 +24,7 @@ RETRO:
 * Fixed standalone Sonic & Knuckles boot by exposing the empty lock-on slot as open bus.
 * Added Mega Drive ROM loading from `.zip`, `.rar` and `.7z` archives.
 * Fixed controller port bit 7 and 6-button pad phase 3 data.
+* Grouped the RETRO tab by console folder (`RETRO/<console>`), showing console folders first and opening the game list when selected.
 * Made the Mega Drive diagnostics overlay start hidden and toggle with Select.
 * Added the RETRO tab with its own icon and updated tab strip graphics for five tabs.
 * Added a built-in Mega Drive/Genesis emulator under `core/megadrive` (no external emulator ELF required).

@@ -147,6 +147,9 @@ typedef struct _item_list_t
     int (*itemCheckVMC)(item_list_t *itemList, char *name, int createSize);
 
     int (*itemIconId)(item_list_t *itemList);
+
+    /** Optional back/navigation handler (e.g. console list -> game list). Returns 1 if handled. */
+    int (*itemBack)(item_list_t *itemList);
 } item_list_t;
 
 #endif

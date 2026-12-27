@@ -298,16 +298,28 @@ static void itemExecRefresh(struct menu_item *curMenu)
     }
 }
 
+static void itemExecBack(struct menu_item *curMenu)
+{
+    item_list_t *support = curMenu->userdata;
+
+    if (support && support->itemBack)
+        support->itemBack(support);
+}
+
 static void itemExecCross(struct menu_item *curMenu)
 {
     if (gSelectButton == KEY_CROSS)
         itemExecSelect(curMenu);
+    else
+        itemExecBack(curMenu);
 }
 
 static void itemExecCircle(struct menu_item *curMenu)
 {
     if (gSelectButton == KEY_CIRCLE)
         itemExecSelect(curMenu);
+    else
+        itemExecBack(curMenu);
 }
 
 static void itemExecSquare(struct menu_item *curMenu)
