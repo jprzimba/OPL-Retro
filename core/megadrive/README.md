@@ -21,9 +21,18 @@ O código-fonte fica em:
 | Mega Drive | Controle PS2 |
 | --- | --- |
 | Direcional | Direcional |
-| A | Quadrado / L2 |
-| B | X / L1 |
-| C | Círculo / R1 |
+| A | Quadrado |
+| B | X (Cruz) |
+| C | Círculo |
+| X | Triângulo |
+| Y | L1 |
+| Z | R1 |
 | Start | Start |
 | Select | Toggle diagnostics overlay |
 | Sair do jogo | Start + Select |
+
+Os botões L2 e R2 não são usados. O emulador também responde ao protocolo de leitura de 6 botões (X/Y/Z) usado por jogos compatíveis.
+
+## Áudio
+
+O áudio é gerado pelo próprio emulador (Z80, YM2612 com FM/DAC e SN76489 PSG) e enviado em PCM estéreo de 48 kHz para o `audsrv` do PS2.

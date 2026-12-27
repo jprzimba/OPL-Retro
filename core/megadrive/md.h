@@ -65,10 +65,16 @@ typedef struct
     uint8_t io_data[3];
     uint8_t io_ctrl[3];
     uint8_t z80_bus_req;
+    uint8_t z80_bus_released;
     uint8_t z80_reset;
+    uint16_t z80_bank;
     uint16_t pad1;
     uint16_t pad2;
 
+    uint8_t pad_th_phase[2];
+    uint32_t pad_last_write[2];
+    uint32_t frame_cycle;
+    uint32_t io_cycle_base;
     uint8_t last_io_value;
     uint16_t vdp_hv;
 } MDState;

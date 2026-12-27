@@ -8,15 +8,21 @@
 #include "include/themes.h"
 #include "include/fntsys.h"
 #include <time.h>
+#include <audsrv.h>
 
+#include "include/sound.h"
 #include "md.h"
+#include "md_sound.h"
 #include "megadrive.h"
 
-#define MD_FB_TEX_WIDTH  320
-#define MD_FB_TEX_HEIGHT 240
+#define MD_FB_TEX_WIDTH      320
+#define MD_FB_TEX_HEIGHT     240
+#define MD_AUDIO_SAMPLE_RATE 48000
+#define MD_AUDIO_MAX_SAMPLES 2400
 
 static uint8_t md_framebuffer[MD_FB_TEX_WIDTH * MD_FB_TEX_HEIGHT] __attribute__((aligned(64)));
 static uint16_t md_clut[256] __attribute__((aligned(64)));
+static int16_t md_audio_buffer[MD_AUDIO_MAX_SAMPLES * 2] __attribute__((aligned(64)));
 static char md_last_error[256];
 
 const char *megadrive_get_error(void)
@@ -36,16 +42,20 @@ static void md_update_input(void)
         pad |= 1u << 2;
     if (getKeyPressed(KEY_RIGHT))
         pad |= 1u << 3;
-    if (getKeyPressed(KEY_SQUARE) || getKeyPressed(KEY_L2))
+    if (getKeyPressed(KEY_SQUARE))
         pad |= 1u << 4; // A
-    if (getKeyPressed(KEY_CROSS) || getKeyPressed(KEY_L1))
+    if (getKeyPressed(KEY_CROSS))
         pad |= 1u << 5; // B
-    if (getKeyPressed(KEY_CIRCLE) || getKeyPressed(KEY_R1))
+    if (getKeyPressed(KEY_CIRCLE))
         pad |= 1u << 6; // C
     if (getKeyPressed(KEY_START))
         pad |= 1u << 7;
-    if (getKeyPressed(KEY_TRIANGLE) || getKeyPressed(KEY_R2))
-        pad |= 1u << 8; // extra face button mapped to X/Y/Z later
+    if (getKeyPressed(KEY_TRIANGLE))
+        pad |= 1u << 8; // X (6-button)
+    if (getKeyPressed(KEY_L1))
+        pad |= 1u << 9; // Y (6-button)
+    if (getKeyPressed(KEY_R1))
+        pad |= 1u << 10; // Z (6-button)
 
     g_md.pad1 = pad;
 }
@@ -103,6 +113,8 @@ int megadrive_run(const char *rom_path)
     int clut_dirty = 1;
     uint16_t last_cram[64];
     clock_t fps_start = clock();
+    clock_t audio_last;
+    uint64_t audio_frac = 0;
 
     md_last_error[0] = '\0';
     LOG("MEGADRIVE: Loading ROM '%s'\n", rom_path);
@@ -175,6 +187,23 @@ int megadrive_run(const char *rom_path)
     fbtex.Delayed = 1;
     memset(last_cram, 0, sizeof(last_cram));
 
+    if (isBgmPlaying())
+        bgmStop();
+    audsrv_stop_audio();
+    audsrv_adpcm_init();
+    {
+        struct audsrv_fmt_t fmt;
+        int audio_ret;
+
+        fmt.freq = MD_AUDIO_SAMPLE_RATE;
+        fmt.bits = 16;
+        fmt.channels = 2;
+        audio_ret = audsrv_set_format(&fmt);
+        if (audio_ret != 0)
+            LOG("MEGADRIVE: audsrv_set_format failed: %d (%s)\n", audio_ret, audsrv_get_error_string());
+    }
+    audio_last = clock();
+
     while (1) {
         int width, height;
 
@@ -188,6 +217,27 @@ int megadrive_run(const char *rom_path)
 
         md_update_input();
         md_run_frame(md_framebuffer, MD_FB_TEX_WIDTH);
+        {
+            clock_t now = clock();
+            uint64_t elapsed = (now > audio_last) ? (uint64_t)(now - audio_last) : 0;
+            if (now > audio_last)
+                audio_last = now;
+            if (elapsed > 0) {
+                uint64_t num = elapsed * MD_AUDIO_SAMPLE_RATE + audio_frac;
+                uint32_t samples = (uint32_t)(num / (uint64_t)CLOCKS_PER_SEC);
+                audio_frac = num % (uint64_t)CLOCKS_PER_SEC;
+                if (samples > MD_AUDIO_MAX_SAMPLES) {
+                    samples = MD_AUDIO_MAX_SAMPLES;
+                    audio_frac = 0;
+                }
+                if (samples > 0) {
+                    int bytes = (int)(samples * 4u);
+                    md_sound_generate(md_audio_buffer, (int)samples);
+                    audsrv_wait_audio(bytes);
+                    audsrv_play_audio((const char *)md_audio_buffer, bytes);
+                }
+            }
+        }
         vdp_get_palette(md_clut);
         for (int i = 0; i < 64; i++) {
             if ((i & 0x18) == 8) {
@@ -232,6 +282,11 @@ int megadrive_run(const char *rom_path)
 
         rmEndFrame();
     }
+
+    audsrv_stop_audio();
+    sfxInit(0);
+    if (gEnableBGM)
+        bgmStart();
 
     g_md.rom = NULL;
     g_md.rom_size = 0;

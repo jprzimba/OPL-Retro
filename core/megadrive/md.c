@@ -1,4 +1,5 @@
 #include "md.h"
+#include "md_sound.h"
 
 #include <string.h>
 
@@ -693,29 +694,78 @@ static uint8_t controller_read(int port)
 {
     uint16_t pad = (port == 0) ? g_md.pad1 : g_md.pad2;
     int th = (g_md.io_ctrl[port] & 0x40) ? ((g_md.io_data[port] & 0x40) != 0) : 1;
-    uint8_t res = (uint8_t)(0x80 | (th ? 0x40 : 0x00) | 0x3F);
+    int phase = g_md.pad_th_phase[port];
+    uint8_t res = (uint8_t)(0x80 | (th ? 0x40 : 0x00));
 
-    if (th) {
-        if (pad & (1 << 0))
-            res &= ~0x01; // Up
-        if (pad & (1 << 1))
-            res &= ~0x02; // Down
-        if (pad & (1 << 2))
-            res &= ~0x04; // Left
-        if (pad & (1 << 3))
-            res &= ~0x08; // Right
-        if (pad & (1 << 5))
-            res &= ~0x10; // B
-        if (pad & (1 << 6))
-            res &= ~0x20; // C
-    } else {
-        if (pad & (1 << 4))
-            res &= ~0x10; // A
-        if (pad & (1 << 7))
-            res &= ~0x20; // Start
+    if (phase == 2 && !th) {
+        /* 6-button pad: second TH-low read returns A/Start with low nibble 0. */
+        uint8_t data = 0x30;
+        if (pad & (1u << 4))
+            data &= (uint8_t)~0x10; /* A */
+        if (pad & (1u << 7))
+            data &= (uint8_t)~0x20; /* Start */
+        return (uint8_t)(res | data);
     }
 
-    return res;
+    if (phase == 3) {
+        if (th) {
+            /* ?1CB MXYZ (D0=Z, D1=Y, D2=X, D3=Mode), active low. */
+            uint8_t data = 0x3F;
+            if (pad & (1u << 5))
+                data &= (uint8_t)~0x10; /* B */
+            if (pad & (1u << 6))
+                data &= (uint8_t)~0x20; /* C */
+            if (pad & (1u << 10))
+                data &= (uint8_t)~0x01; /* Z */
+            if (pad & (1u << 9))
+                data &= (uint8_t)~0x02; /* Y */
+            if (pad & (1u << 8))
+                data &= (uint8_t)~0x04; /* X */
+            if (pad & (1u << 11))
+                data &= (uint8_t)~0x08; /* Mode */
+            return (uint8_t)(res | data);
+        } else {
+            /* ?0SA 1111 */
+            uint8_t data = 0x1F;
+            if (pad & (1u << 4))
+                data &= (uint8_t)~0x10; /* A */
+            if (pad & (1u << 7))
+                data &= (uint8_t)~0x20; /* Start */
+            return (uint8_t)(res | data);
+        }
+    }
+
+    if (th) {
+        /* ?1CB RLDU */
+        uint8_t data = 0x3F;
+        if (pad & (1u << 0))
+            data &= (uint8_t)~0x01; /* Up */
+        if (pad & (1u << 1))
+            data &= (uint8_t)~0x02; /* Down */
+        if (pad & (1u << 2))
+            data &= (uint8_t)~0x04; /* Left */
+        if (pad & (1u << 3))
+            data &= (uint8_t)~0x08; /* Right */
+        if (pad & (1u << 5))
+            data &= (uint8_t)~0x10; /* B */
+        if (pad & (1u << 6))
+            data &= (uint8_t)~0x20; /* C */
+        return (uint8_t)(res | data);
+    }
+
+    /* ?0SA 00DU */
+    {
+        uint8_t data = 0x33;
+        if (pad & (1u << 0))
+            data &= (uint8_t)~0x01; /* Up */
+        if (pad & (1u << 1))
+            data &= (uint8_t)~0x02; /* Down */
+        if (pad & (1u << 4))
+            data &= (uint8_t)~0x10; /* A */
+        if (pad & (1u << 7))
+            data &= (uint8_t)~0x20; /* Start */
+        return (uint8_t)(res | data);
+    }
 }
 
 static uint8_t io_read8(uint32_t address)
@@ -740,14 +790,28 @@ static uint8_t io_read8(uint32_t address)
     }
 }
 
+static void io_data_write(int port, uint8_t value)
+{
+    uint8_t old = g_md.io_data[port];
+    uint32_t now = g_md.io_cycle_base + (uint32_t)g_md.cpu.cycles;
+
+    if ((int32_t)(now - g_md.pad_last_write[port]) > (25 * 488))
+        g_md.pad_th_phase[port] = 0;
+    g_md.pad_last_write[port] = now;
+
+    if (!(old & 0x40) && (value & 0x40))
+        g_md.pad_th_phase[port]++;
+    g_md.io_data[port] = value;
+}
+
 static void io_write8(uint32_t address, uint8_t value)
 {
     switch (address & 0xFF) {
         case 0x03:
-            g_md.io_data[0] = value;
+            io_data_write(0, value);
             break;
         case 0x05:
-            g_md.io_data[1] = value;
+            io_data_write(1, value);
             break;
         case 0x07:
             g_md.io_data[2] = value;
@@ -790,9 +854,9 @@ uint8_t md_read8(uint32_t address)
         if ((addr & 0x4000) == 0)
             return g_md.zram[addr & 0x1FFF];
         if ((addr & 0x6000) == 0x4000)
-            return 0x00; // YM2612: status not busy
+            return md_ym2612_read_port((uint8_t)(addr & 3));
         if ((addr & 0x7FF9) == 0x7F11)
-            return 0x00; // PSG
+            return 0xFF; // PSG
         return 0x00;
     }
     if ((addr >= 0xA10000) && (addr < 0xA10020))
@@ -876,9 +940,19 @@ void md_write8(uint32_t address, uint8_t value)
         g_md.ram[addr & 0xFFFF] = value;
         return;
     }
+    if (((addr >= 0xC00000) && (addr < 0xC00020)) && ((addr & 0xF9) == 0x11)) {
+        md_psg_write(value);
+        return;
+    }
     if ((addr >= 0xA00000) && (addr < 0xA10000)) {
         if ((addr & 0x4000) == 0)
             g_md.zram[addr & 0x1FFF] = value;
+        else if ((addr & 0x6000) == 0x4000)
+            md_ym2612_write_port((uint8_t)(addr & 3), value);
+        else if ((addr & 0x7F00) == 0x6000)
+            g_md.z80_bank = (uint16_t)(((g_md.z80_bank >> 1) | ((value & 1) << 8)) & 0x1FF);
+        else if ((addr & 0x7FF9) == 0x7F11)
+            md_psg_write(value);
         return;
     }
     if ((addr >= 0xA10000) && (addr < 0xA10020)) {
@@ -886,10 +960,18 @@ void md_write8(uint32_t address, uint8_t value)
         return;
     }
     if ((addr >= 0xA11100) && (addr < 0xA11300)) {
-        if ((addr & 0xFFFFFFFE) == 0xA11100)
+        if ((addr & 0xFFFFFFFE) == 0xA11100) {
             g_md.z80_bus_req = (value & 1) ? 1 : 0;
-        else if ((addr & 0xFFFFFFFE) == 0xA11200)
-            g_md.z80_reset = (value & 1) ? 1 : 0;
+            if ((value & 1) == 0) {
+                g_md.z80_bus_released = 1;
+                md_sound_z80_early();
+            }
+        } else if ((addr & 0xFFFFFFFE) == 0xA11200) {
+            uint8_t r = (value & 1) ? 1 : 0;
+            if (!r && g_md.z80_reset)
+                md_sound_z80_reset();
+            g_md.z80_reset = r;
+        }
         return;
     }
     if ((addr >= 0xC00000) && (addr < 0xC00020)) {
@@ -914,18 +996,36 @@ void md_write16(uint32_t address, uint16_t value)
         return;
     }
     if ((addr >= 0xC00000) && (addr < 0xC00020)) {
-        uint32_t a = addr & 0x1C;
-        if (a == 0x00)
-            vdp_write_data(value);
-        else if (a == 0x04)
-            vdp_write_ctrl(value);
+        if ((addr & 0xF9) == 0x10) {
+            md_psg_write((uint8_t)value);
+            return;
+        }
+        if ((addr & 0xF9) == 0x11) {
+            md_psg_write((uint8_t)(value >> 8));
+            return;
+        }
+        {
+            uint32_t a = addr & 0x1C;
+            if (a == 0x00)
+                vdp_write_data(value);
+            else if (a == 0x04)
+                vdp_write_ctrl(value);
+        }
         return;
     }
     if ((addr >= 0xA11100) && (addr < 0xA11300)) {
-        if ((addr & 0xFFFFFFFE) == 0xA11100)
+        if ((addr & 0xFFFFFFFE) == 0xA11100) {
             g_md.z80_bus_req = (value & 0x100) ? 1 : 0;
-        else if ((addr & 0xFFFFFFFE) == 0xA11200)
-            g_md.z80_reset = (value & 0x100) ? 1 : 0;
+            if ((value & 0x100) == 0) {
+                g_md.z80_bus_released = 1;
+                md_sound_z80_early();
+            }
+        } else if ((addr & 0xFFFFFFFE) == 0xA11200) {
+            uint8_t r = (value & 0x100) ? 1 : 0;
+            if (!r && g_md.z80_reset)
+                md_sound_z80_reset();
+            g_md.z80_reset = r;
+        }
         return;
     }
     if ((addr >= 0xA00000) && (addr < 0xA10000)) {
@@ -958,27 +1058,40 @@ void md_machine_reset(void)
     g_md.io_data[1] = 0x40;
     g_md.io_data[2] = 0x40;
     g_md.z80_bus_req = 0;
+    g_md.z80_bus_released = 0;
     g_md.z80_reset = 0;
+    g_md.z80_bank = 0;
     g_md.pad1 = 0;
     g_md.pad2 = 0;
+    g_md.pad_th_phase[0] = 0;
+    g_md.pad_th_phase[1] = 0;
+    g_md.pad_last_write[0] = 0;
+    g_md.pad_last_write[1] = 0;
+    g_md.frame_cycle = 0;
+    g_md.io_cycle_base = 0;
     g_md.last_io_value = 0;
     vdp_reset();
     m68k_reset();
+    md_sound_reset();
 }
 
 void md_run_frame(uint8_t *framebuffer, int stride)
 {
     MDVDP *vdp = &g_md.vdp;
 
+    md_sound_begin_frame();
     vdp->vblank_active = 0;
     vdp->status &= ~0x80;
+    g_md.io_cycle_base = g_md.frame_cycle;
     m68k_run(104000);
 
     vdp->vblank_active = 1;
     vdp->status |= 0x80;
     if (vdp->regs[1] & 0x20)
         m68k_set_irq(6);
+    g_md.io_cycle_base = g_md.frame_cycle + 104000;
     m68k_run(24000);
+    g_md.frame_cycle += 128000;
 
     vdp_render_frame(framebuffer, stride);
 
