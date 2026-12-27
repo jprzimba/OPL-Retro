@@ -12,10 +12,10 @@
 #include "md.h"
 #include "megadrive.h"
 
-#define MD_FB_TEX_WIDTH  512
-#define MD_FB_TEX_HEIGHT 256
+#define MD_FB_TEX_WIDTH  320
+#define MD_FB_TEX_HEIGHT 240
 
-static uint16_t md_framebuffer[MD_FB_TEX_WIDTH * MD_FB_TEX_HEIGHT];
+static uint16_t md_framebuffer[MD_FB_TEX_WIDTH * MD_FB_TEX_HEIGHT] __attribute__((aligned(64)));
 static char md_last_error[256];
 
 const char *megadrive_get_error(void)
@@ -165,7 +165,7 @@ int megadrive_run(const char *rom_path)
     fbtex.Clut = NULL;
     fbtex.Vram = 0;
     fbtex.VramClut = 0;
-    fbtex.Filter = GS_FILTER_LINEAR;
+    fbtex.Filter = GS_FILTER_NEAREST;
     fbtex.ClutStorageMode = GS_CLUT_STORAGE_CSM1;
     fbtex.Delayed = 1;
 
@@ -198,7 +198,7 @@ int megadrive_run(const char *rom_path)
         width = vdp_get_width();
         height = vdp_get_height();
 
-        rmStartFrame();
+        rmStartFrameNoClear();
         rmInvalidateTexture(&fbtex);
         rmDrawPixmapRegion(&fbtex, 0, 0, 640, 480, 0, 0, width, height, gDefaultCol);
 

@@ -770,13 +770,13 @@ $(EE_OBJS_DIR)%.o: $(EE_SRC_DIR)%.c | $(EE_OBJS_DIR)
 	$(EE_CC) $(EE_CFLAGS) $(EE_INCS) -c $< -o $@
 
 $(EE_OBJS_DIR)retro_md.o: core/megadrive/md.c | $(EE_OBJS_DIR)
-	$(EE_CC) $(EE_CFLAGS) $(EE_INCS) -c $< -o $@
+	$(EE_CC) $(EE_CFLAGS) -O3 -funroll-loops -fomit-frame-pointer -fno-strict-aliasing $(EE_INCS) -c $< -o $@
 
 $(EE_OBJS_DIR)retro_m68k.o: core/megadrive/m68k.c | $(EE_OBJS_DIR)
-	$(EE_CC) $(EE_CFLAGS) $(EE_INCS) -c $< -o $@
+	$(EE_CC) $(EE_CFLAGS) -O3 -fomit-frame-pointer -fno-strict-aliasing $(EE_INCS) -c $< -o $@
 
 $(EE_OBJS_DIR)retro_md_ps2.o: core/megadrive/md_ps2.c | $(EE_OBJS_DIR)
-	$(EE_CC) $(EE_CFLAGS) $(EE_INCS) -c $< -o $@
+	$(EE_CC) $(EE_CFLAGS) -O3 -fomit-frame-pointer $(EE_INCS) -c $< -o $@
 
 $(EE_OBJS_DIR)%.o: $(EE_ASM_DIR)%.c | $(EE_OBJS_DIR)
 	$(EE_CC) $(EE_CFLAGS) $(EE_INCS) -c $< -o $@

@@ -1,5 +1,101 @@
 #include "md.h"
 
+static inline uint8_t cpu_read8(uint32_t address)
+{
+    uint32_t addr = address & 0xFFFFFF;
+
+    if (addr < 0x400000) {
+        if (g_md.rom && g_md.rom_mask)
+            return g_md.rom[addr & g_md.rom_mask];
+    } else if (addr >= 0xE00000) {
+        return g_md.ram[addr & 0xFFFF];
+    }
+    return md_read8(addr);
+}
+
+static inline uint16_t cpu_read16(uint32_t address)
+{
+    uint32_t addr = address & 0xFFFFFF;
+
+    if (addr < 0x400000) {
+        if (g_md.rom && g_md.rom_mask) {
+            uint32_t mask = g_md.rom_mask;
+            uint32_t i = addr & mask;
+            return (uint16_t)(((uint16_t)g_md.rom[i] << 8) | g_md.rom[(i + 1) & mask]);
+        }
+    } else if (addr >= 0xE00000) {
+        uint32_t i = addr & 0xFFFF;
+        return (uint16_t)(((uint16_t)g_md.ram[i] << 8) | g_md.ram[(i + 1) & 0xFFFF]);
+    }
+    return md_read16(addr);
+}
+
+static inline uint32_t cpu_read32(uint32_t address)
+{
+    uint32_t addr = address & 0xFFFFFF;
+
+    if (addr < 0x400000) {
+        if (g_md.rom && g_md.rom_mask) {
+            uint32_t mask = g_md.rom_mask;
+            uint32_t i = addr & mask;
+            uint32_t j = (i + 3) & mask;
+            return ((uint32_t)g_md.rom[i] << 24) | ((uint32_t)g_md.rom[(i + 1) & mask] << 16) |
+                   ((uint32_t)g_md.rom[(i + 2) & mask] << 8) | g_md.rom[j];
+        }
+    } else if (addr >= 0xE00000) {
+        uint32_t i = addr & 0xFFFF;
+        return ((uint32_t)g_md.ram[i] << 24) | ((uint32_t)g_md.ram[(i + 1) & 0xFFFF] << 16) |
+               ((uint32_t)g_md.ram[(i + 2) & 0xFFFF] << 8) | g_md.ram[(i + 3) & 0xFFFF];
+    }
+    return md_read32(addr);
+}
+
+static inline void cpu_write8(uint32_t address, uint8_t value)
+{
+    uint32_t addr = address & 0xFFFFFF;
+
+    if (addr >= 0xE00000) {
+        g_md.ram[addr & 0xFFFF] = value;
+        return;
+    }
+    md_write8(addr, value);
+}
+
+static inline void cpu_write16(uint32_t address, uint16_t value)
+{
+    uint32_t addr = address & 0xFFFFFF;
+
+    if (addr >= 0xE00000) {
+        uint32_t i = addr & 0xFFFF;
+        g_md.ram[i] = (uint8_t)(value >> 8);
+        g_md.ram[(i + 1) & 0xFFFF] = (uint8_t)value;
+        return;
+    }
+    md_write16(addr, value);
+}
+
+static inline void cpu_write32(uint32_t address, uint32_t value)
+{
+    uint32_t addr = address & 0xFFFFFF;
+
+    if (addr >= 0xE00000) {
+        uint32_t i = addr & 0xFFFF;
+        g_md.ram[i] = (uint8_t)(value >> 24);
+        g_md.ram[(i + 1) & 0xFFFF] = (uint8_t)(value >> 16);
+        g_md.ram[(i + 2) & 0xFFFF] = (uint8_t)(value >> 8);
+        g_md.ram[(i + 3) & 0xFFFF] = (uint8_t)value;
+        return;
+    }
+    md_write32(addr, value);
+}
+
+#define md_read8   cpu_read8
+#define md_read16  cpu_read16
+#define md_read32  cpu_read32
+#define md_write8  cpu_write8
+#define md_write16 cpu_write16
+#define md_write32 cpu_write32
+
 enum {
     EA_DN = 0,
     EA_AN,
@@ -51,10 +147,8 @@ static inline int flag_get(M68K *cpu, int flag)
 
 static inline void flag_set(M68K *cpu, int flag, int value)
 {
-    if (value)
-        cpu->sr |= flag;
-    else
-        cpu->sr &= ~flag;
+    uint32_t f = (uint32_t)flag;
+    cpu->sr = (cpu->sr & ~f) | (((uint32_t) - (int32_t)(value != 0)) & f);
 }
 
 static inline uint16_t fetch16(M68K *cpu)
@@ -281,11 +375,10 @@ static uint32_t ea_control_address(const EA *ea)
 
 static void set_nz(M68K *cpu, uint32_t value, int size)
 {
-    uint32_t mask = size_mask(size);
     uint32_t sign = size_sign(size);
-    value &= mask;
-    flag_set(cpu, FLAG_N, (value & sign) != 0);
-    flag_set(cpu, FLAG_Z, value == 0);
+    uint32_t flags = (((uint32_t) - (int32_t)((value & sign) != 0)) & FLAG_N) |
+                     (((uint32_t) - (int32_t)((value & size_mask(size)) == 0)) & FLAG_Z);
+    cpu->sr = (cpu->sr & ~(FLAG_N | FLAG_Z)) | flags;
 }
 
 static void set_logic_flags(M68K *cpu, uint32_t value, int size)
@@ -299,16 +392,24 @@ static uint32_t add_flags(M68K *cpu, uint32_t a, uint32_t b, uint32_t carry, int
 {
     uint32_t mask = size_mask(size);
     uint32_t sign = size_sign(size);
-    uint32_t res;
-    uint64_t sum;
+    uint32_t res, sum;
     int cf, vf;
-    int old_z = flag_get(cpu, FLAG_Z);
+    int old_z = (cpu->sr & FLAG_Z) != 0;
 
     a &= mask;
     b &= mask;
-    sum = (uint64_t)a + (uint64_t)b + (uint64_t)carry;
-    res = (uint32_t)sum & mask;
-    cf = sum > (uint64_t)mask;
+    if (size == 2) {
+        uint32_t t = a + b;
+        cf = (t < a) ? 1 : 0;
+        sum = t + carry;
+        if (sum < t)
+            cf = 1;
+        res = sum;
+    } else {
+        sum = a + b + carry;
+        cf = (sum > mask) ? 1 : 0;
+        res = sum & mask;
+    }
     vf = ((~(a ^ b) & (a ^ res) & sign) != 0);
 
     set_nz(cpu, res, size);
@@ -325,14 +426,19 @@ static uint32_t sub_flags(M68K *cpu, uint32_t a, uint32_t b, uint32_t carry, int
     uint32_t mask = size_mask(size);
     uint32_t sign = size_sign(size);
     uint32_t res;
-    uint64_t sub = (uint64_t)b + (uint64_t)carry;
     int cf, vf;
-    int old_z = flag_get(cpu, FLAG_Z);
+    int old_z = (cpu->sr & FLAG_Z) != 0;
 
     a &= mask;
     b &= mask;
-    cf = ((uint64_t)a < sub);
-    res = (uint32_t)(((uint64_t)a - sub) & mask);
+    if (size == 2) {
+        cf = (a < b) || ((carry != 0) && (a == b));
+        res = a - b - carry;
+    } else {
+        uint32_t sub = b + carry;
+        cf = (a < sub) ? 1 : 0;
+        res = (a - sub) & mask;
+    }
     vf = (((a ^ b) & (a ^ res) & sign) != 0);
 
     set_nz(cpu, res, size);
@@ -351,7 +457,7 @@ static void cmp_flags(M68K *cpu, uint32_t a, uint32_t b, int size)
     flag_set(cpu, FLAG_X, saved_x);
 }
 
-static int cond_true(M68K *cpu, int cc)
+static inline int cond_true(M68K *cpu, int cc)
 {
     switch (cc & 0xF) {
         case 0:
@@ -856,7 +962,7 @@ static void do_scc(M68K *cpu, uint16_t op)
     ea_write(cpu, &ea, 0, cond_true(cpu, cc) ? 0xFF : 0x00);
 }
 
-static void do_dbcc(M68K *cpu, uint16_t op)
+static inline void do_dbcc(M68K *cpu, uint16_t op)
 {
     int cc = (op >> 8) & 0xF;
     int reg = op & 7;
@@ -917,43 +1023,71 @@ static void exec_op(M68K *cpu, uint16_t op, uint32_t op_pc)
                     else
                         imm = fetch32(cpu);
 
-                    ea = ea_parse(cpu, (op >> 3) & 7, op & 7, dst_size);
-                    dst = ea_read(cpu, &ea, dst_size);
+                    if (((op >> 3) & 7) == 0) {
+                        int dn = op & 7;
+                        uint32_t res;
 
-                    switch (group) {
-                        case 0: {
-                            uint32_t res = dst | imm;
-                            ea_write(cpu, &ea, dst_size, res);
+                        dst = cpu->d[dn] & size_mask(dst_size);
+                        if (group == 0) {
+                            res = dst | imm;
+                            set_dreg(cpu, dn, dst_size, res);
                             set_logic_flags(cpu, res, dst_size);
-                            break;
-                        }
-                        case 1: {
-                            uint32_t res = dst & imm;
-                            ea_write(cpu, &ea, dst_size, res);
+                        } else if (group == 1) {
+                            res = dst & imm;
+                            set_dreg(cpu, dn, dst_size, res);
                             set_logic_flags(cpu, res, dst_size);
-                            break;
-                        }
-                        case 2: {
-                            uint32_t res = sub_flags(cpu, dst, imm, 0, dst_size, 0);
-                            ea_write(cpu, &ea, dst_size, res);
-                            break;
-                        }
-                        case 3: {
-                            uint32_t res = add_flags(cpu, dst, imm, 0, dst_size, 0);
-                            ea_write(cpu, &ea, dst_size, res);
-                            break;
-                        }
-                        case 5: {
-                            uint32_t res = dst ^ imm;
-                            ea_write(cpu, &ea, dst_size, res);
+                        } else if (group == 2) {
+                            res = sub_flags(cpu, dst, imm, 0, dst_size, 0);
+                            set_dreg(cpu, dn, dst_size, res);
+                        } else if (group == 3) {
+                            res = add_flags(cpu, dst, imm, 0, dst_size, 0);
+                            set_dreg(cpu, dn, dst_size, res);
+                        } else if (group == 5) {
+                            res = dst ^ imm;
+                            set_dreg(cpu, dn, dst_size, res);
                             set_logic_flags(cpu, res, dst_size);
-                            break;
-                        }
-                        case 6:
+                        } else {
                             cmp_flags(cpu, dst, imm, dst_size);
-                            break;
-                        default:
-                            break;
+                        }
+                    } else {
+                        ea = ea_parse(cpu, (op >> 3) & 7, op & 7, dst_size);
+                        dst = ea_read(cpu, &ea, dst_size);
+
+                        switch (group) {
+                            case 0: {
+                                uint32_t res = dst | imm;
+                                ea_write(cpu, &ea, dst_size, res);
+                                set_logic_flags(cpu, res, dst_size);
+                                break;
+                            }
+                            case 1: {
+                                uint32_t res = dst & imm;
+                                ea_write(cpu, &ea, dst_size, res);
+                                set_logic_flags(cpu, res, dst_size);
+                                break;
+                            }
+                            case 2: {
+                                uint32_t res = sub_flags(cpu, dst, imm, 0, dst_size, 0);
+                                ea_write(cpu, &ea, dst_size, res);
+                                break;
+                            }
+                            case 3: {
+                                uint32_t res = add_flags(cpu, dst, imm, 0, dst_size, 0);
+                                ea_write(cpu, &ea, dst_size, res);
+                                break;
+                            }
+                            case 5: {
+                                uint32_t res = dst ^ imm;
+                                ea_write(cpu, &ea, dst_size, res);
+                                set_logic_flags(cpu, res, dst_size);
+                                break;
+                            }
+                            case 6:
+                                cmp_flags(cpu, dst, imm, dst_size);
+                                break;
+                            default:
+                                break;
+                        }
                     }
                 }
             } else {
@@ -1001,6 +1135,59 @@ static void exec_op(M68K *cpu, uint16_t op, uint32_t op_pc)
         }
 
         case 0x4: {
+            if ((op & 0xFF00) == 0x4A00) {
+                int size = (op >> 6) & 3;
+                int mode = (op >> 3) & 7;
+                int reg = op & 7;
+                if (size < 3) {
+                    uint32_t val;
+
+                    if ((mode == 7) && (reg == 1)) {
+                        uint32_t addr = fetch32(cpu);
+                        cpu->cycles += 4;
+                        if (size == 0)
+                            val = md_read8(addr);
+                        else if (size == 1)
+                            val = md_read16(addr);
+                        else
+                            val = md_read32(addr);
+                    } else {
+                        EA ea = ea_parse(cpu, mode, reg, size);
+                        val = ea_read(cpu, &ea, size);
+                    }
+                    set_nz(cpu, val, size);
+                    flag_set(cpu, FLAG_V, 0);
+                    flag_set(cpu, FLAG_C, 0);
+                } else {
+                    m68k_exception(cpu, 4);
+                }
+                break;
+            }
+            if (op == 0x4E75) {
+                cpu->pc = pop32(cpu);
+                break;
+            }
+            if (op == 0x4E71) {
+                break;
+            }
+            if (op == 0x4E73) {
+                cpu->sr = pop16(cpu) & 0xA71Fu;
+                cpu->pc = pop32(cpu);
+                break;
+            }
+            if (op == 0x4EB9) {
+                uint32_t target = fetch32(cpu);
+                push32(cpu, cpu->pc);
+                cpu->pc = target;
+                break;
+            }
+            if (op == 0x4EBA) {
+                uint32_t base = cpu->pc;
+                int16_t disp = (int16_t)fetch16(cpu);
+                push32(cpu, cpu->pc);
+                cpu->pc = base + (int32_t)disp;
+                break;
+            }
             if ((op & 0xFF00) == 0x4E00) {
                 if ((op & 0xFFC0) == 0x4E80) {
                     EA ea = ea_parse(cpu, (op >> 3) & 7, op & 7, 2);
@@ -1153,17 +1340,6 @@ static void exec_op(M68K *cpu, uint16_t op, uint32_t op_pc)
                 val |= 0x80;
                 ea_write(cpu, &ea, 0, val);
                 set_logic_flags(cpu, val, 0);
-            } else if ((op & 0xFF00) == 0x4A00) {
-                int size = (op >> 6) & 3;
-                if (size < 3) {
-                    EA ea = ea_parse(cpu, (op >> 3) & 7, op & 7, size);
-                    uint32_t val = ea_read(cpu, &ea, size);
-                    set_nz(cpu, val, size);
-                    flag_set(cpu, FLAG_V, 0);
-                    flag_set(cpu, FLAG_C, 0);
-                } else {
-                    m68k_exception(cpu, 4);
-                }
             } else {
                 m68k_exception(cpu, 4);
             }
@@ -1211,6 +1387,12 @@ static void exec_op(M68K *cpu, uint16_t op, uint32_t op_pc)
             uint32_t base = cpu->pc;
             int32_t disp;
             uint32_t ret_pc;
+
+            if ((cc != 1) && (disp8 != 0)) {
+                if ((cc == 0) || cond_true(cpu, cc))
+                    cpu->pc += (int32_t)(int8_t)disp8;
+                break;
+            }
 
             if (cc == 1) {
                 if (disp8 == 0) {
@@ -1407,10 +1589,32 @@ static void exec_op(M68K *cpu, uint16_t op, uint32_t op_pc)
                     int dir = (op >> 8) & 1;
                     int mode = (op >> 3) & 7;
                     int reg = op & 7;
-                    EA ea = ea_parse(cpu, mode, reg, 1);
-                    uint32_t val = ea_read(cpu, &ea, 1);
-                    uint32_t res = do_shift(cpu, type, dir, 1, 1, val);
-                    ea_write(cpu, &ea, 1, res);
+
+                    if ((type == 3) && (mode == 7) && (reg == 1)) {
+                        uint32_t addr = fetch32(cpu);
+                        uint16_t val, res;
+                        int cf;
+
+                        cpu->cycles += 4;
+                        val = md_read16(addr);
+                        if (dir) {
+                            cf = (val >> 15) & 1;
+                            res = (uint16_t)((val << 1) | cf);
+                        } else {
+                            cf = val & 1;
+                            res = (uint16_t)((val >> 1) | (cf << 15));
+                        }
+                        cpu->cycles += 4;
+                        md_write16(addr, res);
+                        set_nz(cpu, res, 1);
+                        flag_set(cpu, FLAG_V, 0);
+                        flag_set(cpu, FLAG_C, cf);
+                    } else {
+                        EA ea = ea_parse(cpu, mode, reg, 1);
+                        uint32_t val = ea_read(cpu, &ea, 1);
+                        uint32_t res = do_shift(cpu, type, dir, 1, 1, val);
+                        ea_write(cpu, &ea, 1, res);
+                    }
                 }
             } else {
                 int count_field = (op >> 9) & 7;

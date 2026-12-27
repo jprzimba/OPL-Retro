@@ -105,6 +105,11 @@ void rmStartFrame(void)
     order = 0;
 }
 
+void rmStartFrameNoClear(void)
+{
+    order = 0;
+}
+
 void rmEndFrame(void)
 {
     if (hires) {

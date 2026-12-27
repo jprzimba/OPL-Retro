@@ -108,6 +108,9 @@ void rmDrawLine(int x1, int y1, int x2, int y2, u64 color);
 /** Starts the frame - first to call every frame */
 void rmStartFrame(void);
 
+/** Starts the frame without clearing the screen (when a full-screen texture covers it) */
+void rmStartFrameNoClear(void);
+
 /** Ends the frame - last to call every frame */
 void rmEndFrame(void);
 
