@@ -17,6 +17,14 @@
 /* YM2612 envelope attenuation (0.125 dB per unit). */
 #define YM_ENV_QUIET 832
 
+#if defined(__GNUC__)
+#define MD_ALWAYS_INLINE __attribute__((always_inline)) inline
+#define MD_NOINLINE      __attribute__((noinline))
+#else
+#define MD_ALWAYS_INLINE inline
+#define MD_NOINLINE
+#endif
+
 /* -------------------------------------------------------------------------- */
 /* Z80 CPU                                                                    */
 /* -------------------------------------------------------------------------- */
@@ -53,10 +61,8 @@ static int z80_tables_ready;
  *   7F11-7F17  SN76489 PSG (mirrored)
  *   8000-FFFF  banked window into the 68000 bus
  */
-static inline uint8_t z80_rd(uint16_t addr)
+static MD_NOINLINE uint8_t z80_rd_slow(uint16_t addr)
 {
-    if (addr < 0x4000)
-        return g_md.zram[addr & 0x1FFF];
     if (addr >= 0x8000) {
         uint32_t off = ((uint32_t)(g_md.z80_bank & 0x1FF) << 15) | (uint32_t)(addr & 0x7FFF);
         return (off < g_md.rom_size) ? g_md.rom[off] : 0xFF;
@@ -66,12 +72,15 @@ static inline uint8_t z80_rd(uint16_t addr)
     return 0xFF;
 }
 
-static inline void z80_wr(uint16_t addr, uint8_t val)
+static MD_ALWAYS_INLINE uint8_t z80_rd(uint16_t addr)
 {
-    if (addr < 0x4000) {
-        g_md.zram[addr & 0x1FFF] = val;
-        return;
-    }
+    if (addr < 0x4000)
+        return g_md.zram[addr & 0x1FFF];
+    return z80_rd_slow(addr);
+}
+
+static MD_NOINLINE void z80_wr_slow(uint16_t addr, uint8_t val)
+{
     if (addr < 0x6000) {
         md_ym2612_write_port((uint8_t)(addr & 3), val);
         return;
@@ -90,26 +99,35 @@ static inline void z80_wr(uint16_t addr, uint8_t val)
     }
 }
 
-static inline uint16_t z80_bc(void) { return (uint16_t)((z80.b << 8) | z80.c); }
-static inline uint16_t z80_de(void) { return (uint16_t)((z80.d << 8) | z80.e); }
-static inline uint16_t z80_hl(void) { return (uint16_t)((z80.h << 8) | z80.l); }
-static inline void z80_set_bc(uint16_t v)
+static MD_ALWAYS_INLINE void z80_wr(uint16_t addr, uint8_t val)
+{
+    if (addr < 0x4000) {
+        g_md.zram[addr & 0x1FFF] = val;
+        return;
+    }
+    z80_wr_slow(addr, val);
+}
+
+static MD_ALWAYS_INLINE uint16_t z80_bc(void) { return (uint16_t)((z80.b << 8) | z80.c); }
+static MD_ALWAYS_INLINE uint16_t z80_de(void) { return (uint16_t)((z80.d << 8) | z80.e); }
+static MD_ALWAYS_INLINE uint16_t z80_hl(void) { return (uint16_t)((z80.h << 8) | z80.l); }
+static MD_ALWAYS_INLINE void z80_set_bc(uint16_t v)
 {
     z80.b = (uint8_t)(v >> 8);
     z80.c = (uint8_t)v;
 }
-static inline void z80_set_de(uint16_t v)
+static MD_ALWAYS_INLINE void z80_set_de(uint16_t v)
 {
     z80.d = (uint8_t)(v >> 8);
     z80.e = (uint8_t)v;
 }
-static inline void z80_set_hl(uint16_t v)
+static MD_ALWAYS_INLINE void z80_set_hl(uint16_t v)
 {
     z80.h = (uint8_t)(v >> 8);
     z80.l = (uint8_t)v;
 }
 
-static inline uint16_t z80_get_hl16(int prefix)
+static MD_ALWAYS_INLINE uint16_t z80_get_hl16(int prefix)
 {
     if (prefix == 0xDD)
         return z80.ix;
@@ -118,7 +136,7 @@ static inline uint16_t z80_get_hl16(int prefix)
     return z80_hl();
 }
 
-static inline void z80_set_hl16(int prefix, uint16_t v)
+static MD_ALWAYS_INLINE void z80_set_hl16(int prefix, uint16_t v)
 {
     if (prefix == 0xDD)
         z80.ix = v;
@@ -128,7 +146,7 @@ static inline void z80_set_hl16(int prefix, uint16_t v)
         z80_set_hl(v);
 }
 
-static inline uint16_t z80_get_rp(int prefix, int p)
+static MD_ALWAYS_INLINE uint16_t z80_get_rp(int prefix, int p)
 {
     switch (p) {
         case 0:
@@ -142,7 +160,7 @@ static inline uint16_t z80_get_rp(int prefix, int p)
     }
 }
 
-static inline void z80_set_rp(int prefix, int p, uint16_t v)
+static MD_ALWAYS_INLINE void z80_set_rp(int prefix, int p, uint16_t v)
 {
     switch (p) {
         case 0:
@@ -160,7 +178,7 @@ static inline void z80_set_rp(int prefix, int p, uint16_t v)
     }
 }
 
-static inline uint8_t *z80_reg8_ptr(int r)
+static MD_ALWAYS_INLINE uint8_t *z80_reg8_ptr(int r)
 {
     switch (r) {
         case 0:
@@ -182,33 +200,33 @@ static inline uint8_t *z80_reg8_ptr(int r)
     }
 }
 
-static inline uint8_t z80_fetch8(void)
+static MD_ALWAYS_INLINE uint8_t z80_fetch8(void)
 {
     return z80_rd(z80.pc++);
 }
 
-static inline uint16_t z80_fetch16(void)
+static MD_ALWAYS_INLINE uint16_t z80_fetch16(void)
 {
     uint8_t lo = z80_fetch8();
     uint8_t hi = z80_fetch8();
     return (uint16_t)(lo | ((uint16_t)hi << 8));
 }
 
-static inline void z80_push16(uint16_t v)
+static MD_ALWAYS_INLINE void z80_push16(uint16_t v)
 {
     z80.sp -= 2;
     z80_wr(z80.sp, (uint8_t)v);
     z80_wr((uint16_t)(z80.sp + 1), (uint8_t)(v >> 8));
 }
 
-static inline uint16_t z80_pop16(void)
+static MD_ALWAYS_INLINE uint16_t z80_pop16(void)
 {
     uint16_t v = (uint16_t)(z80_rd(z80.sp) | ((uint16_t)z80_rd((uint16_t)(z80.sp + 1)) << 8));
     z80.sp += 2;
     return v;
 }
 
-static inline int z80_cond(int cc)
+static MD_ALWAYS_INLINE int z80_cond(int cc)
 {
     switch (cc & 7) {
         case 0:
@@ -419,13 +437,13 @@ static void z80_daa(void)
     z80.f = (uint8_t)(z80_szx[a] | (z80_parity[a] ? ZF_P : 0) | (z80.f & ZF_N) | c);
 }
 
-static inline uint16_t z80_ea_indexed(int prefix)
+static MD_ALWAYS_INLINE uint16_t z80_ea_indexed(int prefix)
 {
     int8_t d = (int8_t)z80_fetch8();
     return (uint16_t)(z80_get_hl16(prefix) + (int)d);
 }
 
-static int z80_exec(int prefix, uint8_t op)
+static MD_ALWAYS_INLINE int z80_exec(int prefix, uint8_t op)
 {
     int x = op >> 6;
     int y = (op >> 3) & 7;
@@ -434,75 +452,46 @@ static int z80_exec(int prefix, uint8_t op)
     int q = y & 1;
 
     if (op == 0xCB) {
+        uint16_t ea = 0;
+        uint8_t cb, v;
+        int cy, cz, cx, is_mem;
+
         if (prefix) {
-            uint16_t ea = z80_ea_indexed(prefix);
-            uint8_t cb = z80_fetch8();
-            int cy = (cb >> 3) & 7, cz = cb & 7, cx = cb >> 6;
-            uint8_t v = z80_rd(ea);
-
-            if (cx == 1) {
-                uint8_t f = (uint8_t)((z80.f & ZF_C) | ZF_H | (v & (ZF_Y | ZF_X)));
-                if (cy == 7 && (v & 0x80))
-                    f |= ZF_S;
-                if (!(v & (1u << cy)))
-                    f |= (uint8_t)(ZF_Z | ZF_P);
-                z80.f = f;
-                return 20;
-            }
-            if (cx == 0)
-                v = z80_rot_cb(cy, v);
-            else if (cx == 2)
-                v = (uint8_t)(v & ~(1u << cy));
-            else
-                v = (uint8_t)(v | (1u << cy));
-            z80_wr(ea, v);
-            (void)cz;
-            return 23;
+            ea = z80_ea_indexed(prefix);
+            cb = z80_fetch8();
+            is_mem = 1;
         } else {
-            uint8_t cb = z80_fetch8();
-            int cy = (cb >> 3) & 7, cz = cb & 7, cx = cb >> 6;
-            uint8_t v;
-
-            if (cz == 6) {
-                v = z80_rd(z80_hl());
-                if (cx == 1) {
-                    uint8_t f = (uint8_t)((z80.f & ZF_C) | ZF_H | (v & (ZF_Y | ZF_X)));
-                    if (cy == 7 && (v & 0x80))
-                        f |= ZF_S;
-                    if (!(v & (1u << cy)))
-                        f |= (uint8_t)(ZF_Z | ZF_P);
-                    z80.f = f;
-                    return 12;
-                }
-                if (cx == 0)
-                    v = z80_rot_cb(cy, v);
-                else if (cx == 2)
-                    v = (uint8_t)(v & ~(1u << cy));
-                else
-                    v = (uint8_t)(v | (1u << cy));
-                z80_wr(z80_hl(), v);
-                return 15;
-            }
-
-            v = *z80_reg8_ptr(cz);
-            if (cx == 1) {
-                uint8_t f = (uint8_t)((z80.f & ZF_C) | ZF_H | (v & (ZF_Y | ZF_X)));
-                if (cy == 7 && (v & 0x80))
-                    f |= ZF_S;
-                if (!(v & (1u << cy)))
-                    f |= (uint8_t)(ZF_Z | ZF_P);
-                z80.f = f;
-                return 8;
-            }
-            if (cx == 0)
-                v = z80_rot_cb(cy, v);
-            else if (cx == 2)
-                v = (uint8_t)(v & ~(1u << cy));
-            else
-                v = (uint8_t)(v | (1u << cy));
-            *z80_reg8_ptr(cz) = v;
-            return 8;
+            cb = z80_fetch8();
+            is_mem = ((cb & 7) == 6);
+            if (is_mem)
+                ea = z80_hl();
         }
+        cy = (cb >> 3) & 7;
+        cz = cb & 7;
+        cx = cb >> 6;
+        v = is_mem ? z80_rd(ea) : *z80_reg8_ptr(cz);
+
+        if (cx == 1) {
+            uint8_t f = (uint8_t)((z80.f & ZF_C) | ZF_H | (v & (ZF_Y | ZF_X)));
+            if (cy == 7 && (v & 0x80))
+                f |= ZF_S;
+            if (!(v & (1u << cy)))
+                f |= (uint8_t)(ZF_Z | ZF_P);
+            z80.f = f;
+            return is_mem ? (prefix ? 20 : 12) : 8;
+        }
+        if (cx == 0)
+            v = z80_rot_cb(cy, v);
+        else if (cx == 2)
+            v = (uint8_t)(v & ~(1u << cy));
+        else
+            v = (uint8_t)(v | (1u << cy));
+        if (is_mem) {
+            z80_wr(ea, v);
+            return prefix ? 23 : 15;
+        }
+        *z80_reg8_ptr(cz) = v;
+        return 8;
     }
 
     if (x == 0) {
@@ -824,7 +813,7 @@ static int z80_exec(int prefix, uint8_t op)
     }
 }
 
-static int z80_exec_ed(void)
+static MD_NOINLINE int z80_exec_ed(void)
 {
     uint8_t ed = z80_fetch8();
     int x = ed >> 6;
@@ -939,23 +928,18 @@ static int z80_exec_ed(void)
     return 8;
 }
 
-static int z80_step(void)
+static MD_ALWAYS_INLINE int z80_step(void)
 {
     uint8_t op = z80_fetch8();
+    int prefix = 0;
 
+    while ((op == 0xDD) || (op == 0xFD)) {
+        prefix = op;
+        op = z80_fetch8();
+    }
     if (op == 0xED)
         return z80_exec_ed();
-    if (op == 0xDD || op == 0xFD) {
-        int prefix = op;
-        uint8_t op2 = z80_fetch8();
-
-        if (op2 == 0xED)
-            return z80_exec_ed();
-        if (op2 == 0xDD || op2 == 0xFD)
-            return z80_step();
-        return z80_exec(prefix, op2);
-    }
-    return z80_exec(0, op);
+    return z80_exec(prefix, op);
 }
 
 static void z80_reset_cpu(void)
@@ -965,11 +949,144 @@ static void z80_reset_cpu(void)
     z80.f = ZF_Z;
 }
 
-static void z80_run_cycles(int cycles)
+/* Fast-forward common Z80 wait/delay loops while preserving their timing. */
+static int z80_fast_delay(int *leftp)
+{
+    int left = *leftp;
+    uint16_t pc = z80.pc;
+    int taken, k;
+
+    if ((left <= 0) || z80.halted)
+        return 0;
+    if ((z80_rd(pc) != 0x10) || (z80_rd((uint16_t)(pc + 1)) != 0xFE))
+        return 0;
+
+    taken = (z80.b == 0) ? 255 : ((int)z80.b - 1);
+    if ((taken > 0) && (left >= 13)) {
+        k = left / 13;
+        if (k > taken)
+            k = taken;
+        z80.b = (uint8_t)(z80.b - k);
+        left -= k * 13;
+        if ((z80.b == 1) && (left >= 8)) {
+            z80.b = 0;
+            z80.pc = (uint16_t)(pc + 2);
+            left -= 8;
+        }
+        *leftp = left;
+        return 1;
+    }
+    if ((z80.b == 1) && (left >= 8)) {
+        z80.b = 0;
+        z80.pc = (uint16_t)(pc + 2);
+        *leftp = left - 8;
+        return 1;
+    }
+    return 0;
+}
+
+static int z80_fast_poll(int *leftp)
+{
+    int left = *leftp;
+    uint16_t pc = z80.pc;
+    uint8_t b0, test, br;
+    uint16_t addr, target;
+    int ldlen, ldcyc, is_and, cc, brlen, cyc_taken, cyc_not, cyc_iter;
+    int olda, oldf, k, taken;
+    uint8_t v;
+    uint8_t nf;
+
+    if ((left <= 0) || z80.halted)
+        return 0;
+
+    b0 = z80_rd(pc);
+    if (b0 == 0x7E) {
+        ldlen = 1;
+        ldcyc = 7;
+        addr = z80_hl();
+    } else if (b0 == 0x1A) {
+        ldlen = 1;
+        ldcyc = 7;
+        addr = z80_de();
+    } else if (b0 == 0x3A) {
+        ldlen = 3;
+        ldcyc = 13;
+        addr = (uint16_t)(z80_rd((uint16_t)(pc + 1)) | ((uint16_t)z80_rd((uint16_t)(pc + 2)) << 8));
+    } else {
+        return 0;
+    }
+
+    test = z80_rd((uint16_t)(pc + ldlen));
+    if (test == 0xB7)
+        is_and = 0;
+    else if (test == 0xA7)
+        is_and = 1;
+    else
+        return 0;
+
+    br = z80_rd((uint16_t)(pc + ldlen + 1));
+    if ((br & 0xC7) == 0xC2) {
+        cc = (br >> 3) & 7;
+        brlen = 3;
+        cyc_taken = 10;
+        cyc_not = 10;
+        target = (uint16_t)(z80_rd((uint16_t)(pc + ldlen + 2)) |
+                            ((uint16_t)z80_rd((uint16_t)(pc + ldlen + 3)) << 8));
+        if (target != pc)
+            return 0;
+    } else if ((br & 0xE7) == 0x20) {
+        int8_t d = (int8_t)z80_rd((uint16_t)(pc + ldlen + 2));
+        cc = (br >> 3) & 3;
+        brlen = 2;
+        cyc_taken = 12;
+        cyc_not = 7;
+        target = (uint16_t)(pc + ldlen + 1 + brlen + (int)d);
+        if (target != pc)
+            return 0;
+    } else {
+        return 0;
+    }
+
+    v = z80_rd(addr);
+    nf = (uint8_t)(z80_szx[v] | (z80_parity[v] ? ZF_P : 0) | (is_and ? ZF_H : 0));
+    olda = z80.a;
+    oldf = z80.f;
+    z80.a = v;
+    z80.f = nf;
+    taken = z80_cond(cc);
+
+    if (!taken) {
+        cyc_iter = ldcyc + 4 + cyc_not;
+        if (left >= cyc_iter) {
+            z80.pc = (uint16_t)(pc + ldlen + 1 + brlen);
+            *leftp = left - cyc_iter;
+            return 1;
+        }
+        z80.a = (uint8_t)olda;
+        z80.f = (uint8_t)oldf;
+        return 0;
+    }
+
+    cyc_iter = ldcyc + 4 + cyc_taken;
+    k = left / cyc_iter;
+    if (k <= 0) {
+        z80.a = (uint8_t)olda;
+        z80.f = (uint8_t)oldf;
+        return 0;
+    }
+    *leftp = left - k * cyc_iter;
+    return 1;
+}
+
+static MD_NOINLINE void z80_run_cycles(int cycles)
 {
     int left = cycles;
 
-    while (left > 0 && !z80.halted)
+    if ((left <= 0) || z80.halted)
+        return;
+    (void)z80_fast_delay(&left);
+    (void)z80_fast_poll(&left);
+    while ((left > 0) && !z80.halted)
         left -= z80_step();
 }
 
@@ -997,6 +1114,7 @@ typedef struct
     uint16_t sl;      /* sustain level in envelope units */
     uint16_t volume;  /* envelope level 0..1023 */
     uint16_t vol_out; /* volume + tl */
+    uint16_t gain;    /* cached gain_tab[vol_out], 0 when silent */
     uint8_t state;    /* 0 off, 1 release, 2 sustain, 3 decay, 4 attack */
     uint8_t key;
     uint32_t phase;
@@ -1027,8 +1145,8 @@ typedef struct
 } YM2612;
 
 static YM2612 ym;
-static int32_t ym_sin_tab[1024];
-static int32_t ym_gain_tab[YM_ENV_QUIET];
+static int16_t ym_sin_tab[1024];
+static uint16_t ym_gain_tab[YM_ENV_QUIET];
 static uint32_t ym_eg_cnt;
 static int ym_eg_prescale;
 
@@ -1144,6 +1262,11 @@ static void ym_update_channel(YMChannel *ch)
     }
 }
 
+static MD_ALWAYS_INLINE void ym_update_gain(YMSlot *s)
+{
+    s->gain = (s->vol_out < YM_ENV_QUIET) ? ym_gain_tab[s->vol_out] : 0;
+}
+
 static void ym_slot_keyon(YMSlot *s)
 {
     if (s->key)
@@ -1159,6 +1282,7 @@ static void ym_slot_keyon(YMSlot *s)
         s->volume = 0;
     }
     s->vol_out = (uint16_t)(s->volume + s->tl);
+    ym_update_gain(s);
 }
 
 static void ym_slot_keyoff(YMSlot *s)
@@ -1170,6 +1294,7 @@ static void ym_slot_keyoff(YMSlot *s)
     if (s->state > 1)
         s->state = 1;
     s->vol_out = (uint16_t)(s->volume + s->tl);
+    ym_update_gain(s);
 }
 
 static void ym_eg_tick_slot(YMSlot *s, uint32_t eg_cnt)
@@ -1222,6 +1347,7 @@ static void ym_eg_tick_slot(YMSlot *s, uint32_t eg_cnt)
 
     s->volume = (uint16_t)volume;
     s->vol_out = (uint16_t)(volume + s->tl);
+    ym_update_gain(s);
 }
 
 static void ym_eg_tick_all(uint32_t eg_cnt)
@@ -1257,20 +1383,20 @@ static void ym_reset(void)
     }
 }
 
-static inline int32_t ym_op(YMSlot *s, int32_t mod)
+static MD_ALWAYS_INLINE int32_t ym_op(YMSlot *s, int32_t mod)
 {
     uint32_t phase = s->phase + s->incr;
     uint32_t idx;
 
     s->phase = phase;
-    if (s->state == 0 || s->vol_out >= YM_ENV_QUIET)
+    if (!s->gain)
         return 0;
 
     idx = (phase + ((uint32_t)mod << 21)) >> 22;
-    return (ym_sin_tab[idx & 1023] * ym_gain_tab[s->vol_out]) >> 16;
+    return ((int32_t)ym_sin_tab[idx & 1023] * (int32_t)s->gain) >> 16;
 }
 
-static int32_t ym_channel_sample(YMChannel *ch)
+static MD_ALWAYS_INLINE int32_t ym_channel_sample(YMChannel *ch)
 {
     YMSlot *s1 = &ch->slot[SLOT1];
     YMSlot *s2 = &ch->slot[SLOT2];
@@ -1281,8 +1407,8 @@ static int32_t ym_channel_sample(YMChannel *ch)
     int32_t o1, smp = 0;
 
     if (ch->fb) {
-        int64_t sum = (int64_t)ch->fb_hist[0] + (int64_t)ch->fb_hist[1];
-        fb_mod = (int32_t)((sum * ((int64_t)1 << ch->fb)) >> 9);
+        int32_t sum = ch->fb_hist[0] + ch->fb_hist[1];
+        fb_mod = (sum * (1 << ch->fb)) >> 9;
     }
 
     o1 = ym_op(s1, fb_mod);
@@ -1375,10 +1501,15 @@ static void ym_get_sample(int *out_l, int *out_r)
         else if (smp < -8192)
             smp = -8192;
 
-        if (ch->pan & 2)
+        if (ch->pan == 3) {
             l += (int)smp;
-        if (ch->pan & 1)
             r += (int)smp;
+        } else {
+            if (ch->pan & 2)
+                l += (int)smp;
+            if (ch->pan & 1)
+                r += (int)smp;
+        }
     }
 
     /* The YM2612 DAC output is always mixed (routed by channel 6 pan); bit 7
@@ -1419,6 +1550,7 @@ static void ym_write_reg(int c, int reg, uint8_t val)
             case 0x40:
                 s->tl = (uint16_t)((val & 0x7F) << 3);
                 s->vol_out = (uint16_t)(s->volume + s->tl);
+                ym_update_gain(s);
                 break;
             case 0x50:
                 s->ar_rate = (uint8_t)((val & 0x1F) ? (32 + ((val & 0x1F) * 2)) : 0);
@@ -1539,9 +1671,12 @@ typedef struct
     uint8_t noise_ctl;
     int tone_cnt[3];
     int noise_cnt;
+    int tone_period[3];
+    int noise_period;
     uint8_t tone_out[3];
     uint8_t noise_out;
     uint16_t lfsr;
+    int16_t lvl[4];
 } PSG;
 
 static PSG psg;
@@ -1552,6 +1687,17 @@ static const int16_t psg_vol[16] = {
     2304, 1829, 1452, 1152, 914, 726, 576, 457,
     363, 288, 229, 181, 144, 114, 91, 0};
 
+static MD_NOINLINE void psg_update_noise_period(void)
+{
+    int rate = psg.noise_ctl & 3;
+    if (rate == 3) {
+        int t = psg.tone[2] ? (int)psg.tone[2] : 1024;
+        psg.noise_period = t * 2;
+    } else {
+        psg.noise_period = 32 << rate;
+    }
+}
+
 static void psg_reset(void)
 {
     int i;
@@ -1559,8 +1705,18 @@ static void psg_reset(void)
     memset(&psg, 0, sizeof(psg));
     for (i = 0; i < 4; i++)
         psg.vol[i] = 15;
+    for (i = 0; i < 3; i++)
+        psg.tone_period[i] = 1024;
+    psg.noise_period = 32;
     psg.lfsr = 0x8000;
     psg_acc = 0;
+}
+
+static MD_NOINLINE void psg_set_level(int ch)
+{
+    int v = psg_vol[psg.vol[ch] & 15];
+    int high = (ch < 3) ? psg.tone_out[ch] : psg.noise_out;
+    psg.lvl[ch] = (int16_t)(high ? v : -v);
 }
 
 static void psg_write_reg(int r, uint8_t val)
@@ -1568,13 +1724,19 @@ static void psg_write_reg(int r, uint8_t val)
     if (r == 0 || r == 2 || r == 4) {
         int ch = r >> 1;
         psg.tone[ch] = (uint16_t)((psg.tone[ch] & 0x3F0) | (val & 0x0F));
+        psg.tone_period[ch] = psg.tone[ch] ? (int)psg.tone[ch] : 1024;
+        if (ch == 2)
+            psg_update_noise_period();
     } else if (r == 6) {
         psg.noise_ctl = (uint8_t)(val & 0x07);
+        psg_update_noise_period();
         psg.lfsr = 0x8000;
         psg.noise_out = 0;
         psg.noise_cnt = 0;
+        psg_set_level(3);
     } else {
         psg.vol[r >> 1] = (uint8_t)(val & 0x0F);
+        psg_set_level(r >> 1);
     }
 }
 
@@ -1588,58 +1750,48 @@ void md_psg_write(uint8_t val)
         if (r == 0 || r == 2 || r == 4) {
             int ch = r >> 1;
             psg.tone[ch] = (uint16_t)((psg.tone[ch] & 0x00F) | ((uint16_t)(val & 0x3F) << 4));
+            psg.tone_period[ch] = psg.tone[ch] ? (int)psg.tone[ch] : 1024;
+            if (ch == 2)
+                psg_update_noise_period();
         } else if (r == 6) {
             psg_write_reg(6, (uint8_t)(val & 0x0F));
         } else {
-            psg.vol[r >> 1] = (uint8_t)(val & 0x0F);
+            int ch = r >> 1;
+            psg.vol[ch] = (uint8_t)(val & 0x0F);
+            psg_set_level(ch);
         }
     }
 }
 
-static void psg_tick(void)
+static MD_ALWAYS_INLINE void psg_tick(void)
 {
-    int i, rate, period;
+    int i;
 
     for (i = 0; i < 3; i++) {
-        int t = psg.tone[i] ? (int)psg.tone[i] : 1024;
         if (--psg.tone_cnt[i] <= 0) {
-            psg.tone_cnt[i] = t;
+            psg.tone_cnt[i] = psg.tone_period[i];
             psg.tone_out[i] ^= 1;
+            psg.lvl[i] = (int16_t)-psg.lvl[i];
         }
-    }
-
-    rate = psg.noise_ctl & 3;
-    if (rate == 3) {
-        int t = psg.tone[2] ? (int)psg.tone[2] : 1024;
-        period = t * 2;
-    } else {
-        period = 32 << rate;
     }
 
     if (--psg.noise_cnt <= 0) {
         int out = psg.lfsr & 1;
-        psg.noise_cnt = period;
-        psg.noise_out = (uint8_t)out;
+        psg.noise_cnt = psg.noise_period;
+        if ((uint8_t)out != psg.noise_out) {
+            int v = psg_vol[psg.vol[3] & 15];
+            psg.noise_out = (uint8_t)out;
+            psg.lvl[3] = (int16_t)(out ? v : -v);
+        }
         psg.lfsr = (uint16_t)(psg.lfsr >> 1);
         if (out)
             psg.lfsr ^= (psg.noise_ctl & 4) ? 0x9000 : 0x8000;
     }
 }
 
-static int psg_sample(void)
+static MD_ALWAYS_INLINE int psg_sample(void)
 {
-    int s = 0;
-    int i;
-
-    for (i = 0; i < 3; i++) {
-        int v = psg_vol[psg.vol[i] & 15];
-        s += psg.tone_out[i] ? v : -v;
-    }
-    {
-        int v = psg_vol[psg.vol[3] & 15];
-        s += psg.noise_out ? v : -v;
-    }
-    return s;
+    return (int)psg.lvl[0] + (int)psg.lvl[1] + (int)psg.lvl[2] + (int)psg.lvl[3];
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1673,7 +1825,7 @@ static void sound_init_tables(void)
     im = 0;
     for (i = 0; i < 1024; i++) {
         int64_t nre, nim;
-        ym_sin_tab[i] = (int32_t)((im * 32767LL) >> 30);
+        ym_sin_tab[i] = (int16_t)((im * 32767LL) >> 30);
         nre = (re * 1073721611LL - im * 6588356LL) >> 30;
         nim = (re * 6588356LL + im * 1073721611LL) >> 30;
         re = nre;
@@ -1683,7 +1835,7 @@ static void sound_init_tables(void)
     /* 0.125 dB per step attenuation table. */
     ym_gain_tab[0] = 16384;
     for (i = 1; i < YM_ENV_QUIET; i++)
-        ym_gain_tab[i] = (ym_gain_tab[i - 1] * 64600) >> 16;
+        ym_gain_tab[i] = (uint16_t)((ym_gain_tab[i - 1] * 64600) >> 16);
 
     sound_tables_ready = 1;
 }
@@ -1724,9 +1876,11 @@ static void chip_sample(int16_t *out_l, int16_t *out_r)
     ym_get_sample(&yl, &yr);
 
     psg_acc += Z80_CLOCK;
-    while (psg_acc >= YM_SAMPLE_RATE * 16u) {
-        psg_acc -= YM_SAMPLE_RATE * 16u;
-        psg_tick();
+    if (psg_acc >= YM_SAMPLE_RATE * 16u) {
+        do {
+            psg_acc -= YM_SAMPLE_RATE * 16u;
+            psg_tick();
+        } while (psg_acc >= YM_SAMPLE_RATE * 16u);
     }
     pl = psg_sample();
 
@@ -1771,7 +1925,7 @@ static void chip_fifo_push(int16_t l, int16_t r)
     chip_fifo_count++;
 }
 
-static void next_chip_sample(int16_t *l, int16_t *r)
+static MD_ALWAYS_INLINE void next_chip_sample(int16_t *l, int16_t *r)
 {
     if (chip_fifo_count > 0) {
         *l = chip_fifo[chip_fifo_head * 2];
@@ -1838,16 +1992,8 @@ void md_sound_generate(int16_t *out, int frames)
 
         dl = (int32_t)out_next_l - (int32_t)out_prev_l;
         dr = (int32_t)out_next_r - (int32_t)out_prev_r;
-        il = (int32_t)out_prev_l + (int32_t)(((int64_t)dl * out_frac) >> 16);
-        ir = (int32_t)out_prev_r + (int32_t)(((int64_t)dr * out_frac) >> 16);
-        if (il > 32767)
-            il = 32767;
-        else if (il < -32768)
-            il = -32768;
-        if (ir > 32767)
-            ir = 32767;
-        else if (ir < -32768)
-            ir = -32768;
+        il = (int32_t)out_prev_l + ((dl * (out_frac >> 4)) >> 12);
+        ir = (int32_t)out_prev_r + ((dr * (out_frac >> 4)) >> 12);
         out[i * 2] = (int16_t)il;
         out[i * 2 + 1] = (int16_t)ir;
 
