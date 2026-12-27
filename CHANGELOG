@@ -12,6 +12,10 @@
 Based on Open PS2 Loader 1.2.0 Beta.
 
 RETRO:
+* Fixed 3 Ninjas Kick Back and Mortal Kombat 1/2 hangs by advancing the Z80 on reset release and adding VDP H/V counter reads.
+* Implemented YM2612 timer/status support and fixed Z80 banked work RAM reads, restoring Contra: Hard Corps audio.
+* Added 68000 idle/wait-loop fast paths and VDP window panel rendering to improve Gunstar Heroes and Contra: Hard Corps performance.
+* Fixed Mortal Kombat 3 PS2 framebuffer corruption by reallocating the texture when switching between 256- and 320-pixel modes.
 * Fixed 68000 immediate-to-SR/CCR semantics and supervisor/user stack pointer switching.
 * Added Super Street Fighter II mapper support and non-power-of-two ROM mapping, fixing Super Street Fighter II boot and multitasking.
 * Fixed Super Street Fighter II audio levels and PS2 performance with segment-based ROM access and Z80 hot-path optimization.

@@ -2808,6 +2808,85 @@ static int m68k_fast_jump_target(M68K *cpu, uint16_t op, uint32_t *target)
     return 0;
 }
 
+
+/* Fast-forward the common 68k "main loop waiting on a RAM flag" pattern:
+ *   loop:
+ *     MOVE.W #imm,SR
+ *     JSR    sub
+ *     BRA.S  loop
+ *   sub:
+ *     MOVE.W (addr).W,D0
+ *     BEQ    rts
+ *     ...
+ *   rts:
+ *     RTS
+ * While the word at addr is zero each iteration only reloads SR/PC/D0 and
+ * writes an unchanged return address to the stack, so N iterations can be
+ * applied at once (72 cycles each in our cycle accounting). */
+static int m68k_fast_sr_jsr_idle_loop(M68K *cpu, int max_cycles, uint32_t pc)
+{
+    uint16_t imm, opjsr, bra, br, ext_addr;
+    uint32_t new_sr, target, rts, addr, val, retpc;
+    int32_t disp;
+    int rem, n;
+
+    imm = md_read16(pc + 2);
+    new_sr = imm & 0xA71Fu;
+    opjsr = md_read16(pc + 4);
+    if (opjsr != 0x4EB9u) /* JSR abs.l */
+        return 0;
+    target = md_read32(pc + 6) & 0xFFFFFFu;
+    bra = md_read16(pc + 10);
+    if ((bra & 0xFF00u) != 0x6000u) /* BRA.S */
+        return 0;
+    if (((pc + 12 + (int32_t)(int8_t)(bra & 0xFFu)) & 0xFFFFFFu) != (pc & 0xFFFFFFu))
+        return 0;
+    if ((target >= 0x400000u) && (target < 0xE00000u))
+        return 0;                     /* only check code in ROM or work RAM */
+    if (md_read16(target) != 0x3038u) /* MOVE.W (abs.w).W,D0 */
+        return 0;
+    ext_addr = md_read16(target + 2);
+    addr = (uint32_t)(int32_t)(int16_t)ext_addr;
+    if ((addr & 0xFFFFFFu) < 0xE00000u)
+        return 0; /* require work RAM so the poll has no I/O side effects */
+    br = md_read16(target + 4);
+    if ((br & 0xFF00u) != 0x6700u) /* BEQ */
+        return 0;
+    if ((br & 0xFFu) != 0) {
+        disp = (int32_t)(int8_t)(br & 0xFFu);
+        rts = (target + 6 + (uint32_t)disp) & 0xFFFFFFu;
+    } else {
+        disp = (int32_t)(int16_t)md_read16(target + 6);
+        rts = (target + 6 + (uint32_t)disp) & 0xFFFFFFu;
+    }
+    if (md_read16(rts) != 0x4E75u) /* RTS */
+        return 0;
+    val = md_read16(addr);
+    if (val != 0)
+        return 0;
+
+    rem = max_cycles - cpu->cycles;
+    n = (rem + 71) / 72;
+    if (n <= 0)
+        return 0;
+    /* Writing the SR could make a pending interrupt deliverable; in that case
+     * let the normal loop execute this iteration and take the IRQ. */
+    if (cpu->pending_irq > (int)((new_sr >> 8) & 7u))
+        return 0;
+    /* Entering the loop's SR state (handles S-bit stack swap once). */
+    m68k_set_sr(cpu, new_sr);
+    /* JSR pushes op_pc+10, which is the BRA.S target; RTS restores A7 each
+     * iteration, so a single identical write leaves the same final memory. */
+    retpc = (pc + 10) & 0xFFFFFFu;
+    md_write32(cpu->a[7] - 4, retpc);
+    /* MOVE.W (addr).W,D0 with a zero word: low word cleared, N=Z? Z=1,V=0,C=0 */
+    cpu->d[0] &= 0xFFFF0000u;
+    set_logic_flags(cpu, 0, 1);
+    cpu->cycles += n * 72;
+    cpu->pc = pc;
+    return 1;
+}
+
 /* Fast-forward tight 68k idle loops of the form:
  *   ROL.W (addrA).L
  *   TST.W (addrB).L
@@ -2862,6 +2941,53 @@ static int m68k_fast_idle_loop(M68K *cpu, int max_cycles, uint32_t pc)
     flag_set(cpu, FLAG_V, 0);
     flag_set(cpu, FLAG_C, 0);
     cpu->pc = pc;
+    return 1;
+}
+
+/* Fast-forward tight 68k wait loops of the form:
+ *   MOVE.L (addr).W, Dn
+ *   BEQ.S  back to MOVE.L
+ * The operand is read from work RAM, which cannot change within one
+ * m68k_run() slice, so repeated iterations have identical register/flag
+ * effects and only consume 24 cycles (16 for MOVE.L abs.W, 8 for Bcc.S).
+ * This matches the generic dispatcher's instruction-boundary behaviour:
+ * if the slice ends after the MOVE.L, PC stops on the branch. */
+static int m68k_fast_move_wait_loop(M68K *cpu, int max_cycles, uint32_t pc, uint16_t op)
+{
+    uint16_t branch;
+    int reg, cc;
+    int32_t disp;
+    uint32_t addr;
+    uint32_t val;
+    int rem, q, r2, after_move;
+
+    reg = (op >> 9) & 7;
+    branch = md_read16(pc + 4);
+    if ((branch & 0xF000u) != 0x6000u)
+        return 0;
+    cc = (branch >> 8) & 0xF;
+    if ((cc == 1) || ((branch & 0xFFu) == 0))
+        return 0;
+    disp = (int8_t)(branch & 0xFFu);
+    if (((pc + 6 + (uint32_t)disp) & 0xFFFFFFu) != (pc & 0xFFFFFFu))
+        return 0;
+    addr = (uint32_t)(int32_t)(int16_t)md_read16(pc + 2);
+    if ((addr & 0xFFFFFFu) < 0xE00000u)
+        return 0;
+    val = md_read32(addr);
+    cpu->d[reg] = val;
+    set_logic_flags(cpu, val, 2);
+    if (!((cc == 0) || m68k_cond_fast(cpu, cc)))
+        return 0;
+
+    rem = max_cycles - cpu->cycles;
+    if (rem <= 0)
+        return 0;
+    q = (rem - 1) / 24;
+    r2 = (rem - 1) % 24;
+    after_move = (r2 <= 15);
+    cpu->cycles += q * 24 + (after_move ? 16 : 24);
+    cpu->pc = after_move ? (pc + 4) : pc;
     return 1;
 }
 
@@ -3007,7 +3133,11 @@ void m68k_run(int max_cycles)
                 op = md_read16(op_pc);
             }
 
+            if ((op == 0x46FCu) && m68k_fast_sr_jsr_idle_loop(cpu, max_cycles, op_pc))
+                continue;
             if ((op == 0xE7F9u) && m68k_fast_idle_loop(cpu, max_cycles, op_pc))
+                continue;
+            if (((op & 0xF1FFu) == 0x2038u) && m68k_fast_move_wait_loop(cpu, max_cycles, op_pc, op))
                 continue;
             if ((op == 0x4A38u) && m68k_fast_tst_poll_loop(cpu, max_cycles, op_pc))
                 continue;
@@ -3043,6 +3173,14 @@ void m68k_run(int max_cycles)
                         cpu->pc = md_read32(sp);
                     } else if ((op == 0x4E71u) || (op == 0x4E70u)) {
                         /* NOP / RESET */
+                    } else if (op == 0x46FCu) {
+                        /* MOVE.W #imm,SR: hot in games whose main loop enables IRQs */
+                        m68k_set_sr(cpu, fast_fetch16(cpu));
+                    } else if (op == 0x44FCu) {
+                        /* MOVE.W #imm,CCR */
+                        uint16_t v = fast_fetch16(cpu);
+
+                        cpu->sr = (cpu->sr & 0xFF00u) | (v & 0x001Fu);
                     } else if ((op & 0xFFF8u) == 0x4840u) {
                         int reg = op & 7;
                         uint32_t v = cpu->d[reg];

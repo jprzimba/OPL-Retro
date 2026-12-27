@@ -58,6 +58,7 @@ static Z80 z80;
 static uint8_t z80_parity[256];
 static uint8_t z80_szx[256];
 static int z80_tables_ready;
+static uint8_t ym_status;
 
 #define ZF_S 0x80
 #define ZF_Z 0x40
@@ -87,10 +88,12 @@ static MD_NOINLINE uint8_t z80_rd_slow(uint16_t addr)
                 return p[off & 0xFFFF];
             return md_read8(off);
         }
+        if (off >= 0xE00000u)
+            return g_md.ram[off & 0xFFFFu];
         return (off < g_md.rom_size) ? g_md.rom[off] : 0xFF;
     }
     if (addr < 0x6000)
-        return 0; /* YM2612 status: never busy, timer flags unused */
+        return ym_status;
     return 0xFF;
 }
 
@@ -2033,6 +2036,16 @@ static uint16_t ym_lfo_timer;
 static uint8_t ym_lfo_cnt, ym_lfo_am, ym_lfo_pm;
 static uint8_t ym_pm_mask;
 static uint32_t ym_am_mask;
+/* YM2612 timers. The counter clock equals the 53267 Hz native FM sample
+ * rate, while chip_sample() runs at CHIP_RATE (26633 Hz), so each chip
+ * sample advances the timers by two native ticks. */
+static uint16_t ym_ta;
+static uint32_t ym_tal;
+static int32_t ym_tac;
+static uint8_t ym_tb;
+static uint32_t ym_tbl;
+static int32_t ym_tbc;
+static uint8_t ym_timer_mode;
 /* Envelope generator tables (from MAME / PicoDrive YM2612 core). */
 #define PACK(a0, a1, a2, a3, a4, a5, a6, a7) \
     ((uint32_t)((a7) << 21 | (a6) << 18 | (a5) << 15 | (a4) << 12 | (a3) << 9 | (a2) << 6 | (a1) << 3 | (a0)))
@@ -2406,6 +2419,14 @@ static void ym_reset(void)
     ym_lfo_cnt = 0;
     ym_lfo_am = 126;
     ym_lfo_pm = 0;
+    ym_status = 0;
+    ym_timer_mode = 0x30;
+    ym_ta = 0;
+    ym_tal = 1024;
+    ym_tac = 0;
+    ym_tb = 0;
+    ym_tbl = 256u << 4;
+    ym_tbc = 0;
 
     for (c = 0; c < 6; c++) {
         YMChannel *ch = &ym.ch[c];
@@ -2687,6 +2708,30 @@ static MD_NOINLINE void ym_write_global(int reg, uint8_t val)
         }
         return;
     }
+    if (reg == 0x24) {
+        ym_ta = (uint16_t)((ym_ta & 3u) | ((uint16_t)val << 2));
+        ym_tal = 1024u - ym_ta;
+        return;
+    }
+    if (reg == 0x25) {
+        ym_ta = (uint16_t)((ym_ta & 0x3FCu) | (val & 3u));
+        ym_tal = 1024u - ym_ta;
+        return;
+    }
+    if (reg == 0x26) {
+        ym_tb = val;
+        ym_tbl = (uint32_t)(256u - val) << 4;
+        return;
+    }
+    if (reg == 0x27) {
+        if ((val & 1u) && !(ym_timer_mode & 1u))
+            ym_tac = (int32_t)ym_tal;
+        if ((val & 2u) && !(ym_timer_mode & 2u))
+            ym_tbc = (int32_t)ym_tbl;
+        ym_status &= (uint8_t)(~(val >> 4) & 3u);
+        ym_timer_mode = val;
+        return;
+    }
     if (reg == 0x28) {
         ym_write_keyon(val);
         return;
@@ -2732,7 +2777,7 @@ void md_ym2612_write_port(uint8_t port, uint8_t value)
 uint8_t md_ym2612_read_port(uint8_t port)
 {
     (void)port;
-    return ym.status;
+    return ym_status;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -2941,6 +2986,30 @@ static int chip_fifo_tail;
 static int chip_fifo_count;
 static int early_samples_this_frame;
 
+static MD_ALWAYS_INLINE void ym_advance_timers(void)
+{
+    if (ym_timer_mode & 1u) {
+        ym_tac -= 2;
+        if (ym_tac <= 0) {
+            if (ym_timer_mode & 4u)
+                ym_status |= 0x01;
+            ym_tac += (int32_t)ym_tal;
+            if (ym_tac <= 0)
+                ym_tac = (int32_t)ym_tal;
+        }
+    }
+    if (ym_timer_mode & 2u) {
+        ym_tbc -= 2;
+        if (ym_tbc <= 0) {
+            if (ym_timer_mode & 8u)
+                ym_status |= 0x02;
+            do {
+                ym_tbc += (int32_t)ym_tbl;
+            } while (ym_tbc <= 0);
+        }
+    }
+}
+
 static void chip_sample(int16_t *out_l, int16_t *out_r)
 {
     int yl, yr, pl;
@@ -2954,6 +3023,8 @@ static void chip_sample(int16_t *out_l, int16_t *out_r)
     }
     if (z80_run_this_call || z80_early_mode)
         z80_run_cycles((int)cyc);
+
+    ym_advance_timers();
 
     ym_eg_prescale += 2;
     if (ym_eg_prescale >= 3) {
