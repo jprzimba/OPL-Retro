@@ -566,8 +566,9 @@ uint8_t md_read8(uint32_t address)
     if ((addr >= 0xA10000) && (addr < 0xA10020))
         return io_read8(addr);
     if ((addr >= 0xA11100) && (addr < 0xA11300)) {
+        /* BUSREQ: bit0/bit8 = 1 while Z80 still owns the bus, 0 when 68k owns it. */
         if ((addr & 0xFFFFFFFE) == 0xA11100)
-            return g_md.z80_bus_req ? 0x01 : 0x00;
+            return (g_md.z80_bus_req ? 0x00 : 0x01);
         return 0;
     }
     if ((addr >= 0xC00000) && (addr < 0xC00020)) {
@@ -602,7 +603,7 @@ uint16_t md_read16(uint32_t address)
     }
     if ((addr >= 0xA11100) && (addr < 0xA11300)) {
         if ((addr & 0xFFFFFFFE) == 0xA11100)
-            return g_md.z80_bus_req ? 0x0101 : 0x0000;
+            return g_md.z80_bus_req ? 0x0000 : 0x0100;
         return 0;
     }
 
@@ -633,6 +634,8 @@ void md_write8(uint32_t address, uint8_t value)
     if ((addr >= 0xA11100) && (addr < 0xA11300)) {
         if ((addr & 0xFFFFFFFE) == 0xA11100)
             g_md.z80_bus_req = (value & 1) ? 1 : 0;
+        else if ((addr & 0xFFFFFFFE) == 0xA11200)
+            g_md.z80_reset = (value & 1) ? 1 : 0;
         return;
     }
     if ((addr >= 0xC00000) && (addr < 0xC00020)) {
