@@ -14,6 +14,9 @@ Review the LICENSE file for further details.
 OPL Retro (OPL) is a 100% open-source PS2 game and application loader for
 the PS2 and PS3 video game consoles.
 
+It is based on **Open PS2 Loader 1.2.0 Beta** and extends it with retro console
+support, starting with a built-in Mega Drive/Genesis emulator.
+
 It supports five categories of devices:
 
 1. USB mass storage devices;

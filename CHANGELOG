@@ -8,6 +8,21 @@
 
 === Changelog ===
 
+==== Version 1.0.0 ====
+Based on Open PS2 Loader 1.2.0 Beta.
+
+RETRO:
+* Added the RETRO tab with its own icon and updated tab strip graphics for five tabs.
+* Added a built-in Mega Drive/Genesis emulator under `core/megadrive` (no external emulator ELF required).
+* Added ROM scanning in `RETRO/megadrive` for `.bin`, `.md`, and `.smd` files.
+* Added cover art support at `ART/megadrive/<rom-name>.png`.
+* Added Mega Drive controller input and Start + Select to exit back to OPL.
+* Initial emulator core includes a 68000 CPU interpreter, VDP rendering, DMA, and controller support (audio not yet implemented).
+
+GENERAL:
+* Added `AGENTS.md` with repository and PR language guidelines.
+* Updated language strings and project version to 1.0.0.
+
 ==== Version 0.9.3 ====
 CORE:
 
