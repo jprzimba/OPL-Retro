@@ -2,8 +2,13 @@
 
 #if defined(__GNUC__)
 #define M68K_FAST_INLINE static __attribute__((always_inline)) inline
-#else
+#define M68K_NOINLINE    __attribute__((noinline))
+#elif defined(_MSC_VER)
 #define M68K_FAST_INLINE static __forceinline
+#define M68K_NOINLINE    __declspec(noinline)
+#else
+#define M68K_FAST_INLINE static inline
+#define M68K_NOINLINE
 #endif
 
 
@@ -2386,6 +2391,26 @@ tst_flags:
     return 1;
 }
 
+static M68K_NOINLINE int m68k_fast_clr(M68K *cpu, uint16_t op)
+{
+    int size = (op >> 6) & 3;
+    int mode = (op >> 3) & 7;
+    int reg = op & 7;
+    EA ea;
+
+    if (size == 3)
+        return 0;
+    if (!m68k_fast_ea_parse(cpu, mode, reg, size, &ea))
+        return 0;
+    (void)m68k_fast_ea_get(cpu, &ea, size);
+    m68k_fast_ea_put(cpu, &ea, size, 0);
+    flag_set(cpu, FLAG_N, 0);
+    flag_set(cpu, FLAG_Z, 1);
+    flag_set(cpu, FLAG_V, 0);
+    flag_set(cpu, FLAG_C, 0);
+    return 1;
+}
+
 static int m68k_fast_unary_dn(M68K *cpu, uint16_t op)
 {
     int opk = (op >> 9) & 3;
@@ -3343,7 +3368,8 @@ void m68k_run(int max_cycles)
                         if (!m68k_fast_lea(cpu, op))
                             exec_op(cpu, op, op_pc);
                     } else if ((op & 0xF900u) == 0x4000u) {
-                        if (!m68k_fast_unary_dn(cpu, op))
+                        if (!m68k_fast_unary_dn(cpu, op) &&
+                            !(((op & 0xFF00u) == 0x4200u) && m68k_fast_clr(cpu, op)))
                             exec_op(cpu, op, op_pc);
                     } else if ((op & 0xFFF8u) == 0x4880u) {
                         int reg = op & 7;
