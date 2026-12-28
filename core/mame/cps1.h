@@ -117,6 +117,7 @@ uint32_t cps1_romset_required_mask(void);
 
 /* CPS1 video */
 void cps1_video_reset(void);
+void cps1_video_decode_gfx_rom(void);
 void cps1_update_video_bases(void);
 void cps1_latch_sprites(void);
 void cps1_rebuild_palette(void);

@@ -42,6 +42,8 @@ static uint8_t cps1_fg_prio[CPS1_SCREEN_WIDTH * CPS1_SCREEN_HEIGHT];
 static uint32_t cps1_spread4[256];
 static int cps1_spread4_ready;
 static uint8_t cps1_pri_table[4][16];
+static int cps1_pri_active;
+static int cps1_pri_cleared;
 /* Per-tile blank (all pen 15) cache: 2 bits per tile code (0 unknown, 1 blank, 2 opaque data). */
 static uint8_t cps1_blank_cache_l1[0x20000 / 4];
 static uint8_t cps1_blank_cache_l2[0x08000 / 4];
@@ -60,6 +62,7 @@ typedef struct
 	uint8_t valid;
 	uint8_t opaque;
 	uint8_t pairs;
+	uint8_t fast;
 } cps1_tile_desc_t;
 
 static uint32_t cps1_base_word(int reg, uint32_t boundary) {
@@ -96,6 +99,24 @@ static void cps1_init_spread_table(void) {
 		cps1_spread4[b] = value;
 	}
 	cps1_spread4_ready = 1;
+}
+
+void cps1_video_decode_gfx_rom(void) {
+	uint32_t* words;
+	uint32_t count;
+
+	if ((g_cps1.gfx_rom == NULL) || (g_cps1.gfx_rom_size < CPS1_GFX_SIZE)) {
+		return;
+	}
+	cps1_init_spread_table();
+	words = (uint32_t*)g_cps1.gfx_rom;
+	count = g_cps1.gfx_rom_size / 4u;
+	for (uint32_t i = 0; i < count; i++) {
+		uint32_t raw = words[i];
+		uint32_t packed = cps1_spread4[raw & 0xFFu] | (cps1_spread4[(raw >> 8) & 0xFFu] << 1) | (cps1_spread4[(raw >> 16) & 0xFFu] << 2) | (cps1_spread4[(raw >> 24) & 0xFFu] << 3);
+
+		words[i] = packed;
+	}
 }
 
 void cps1_video_reset(void) {
@@ -186,7 +207,7 @@ static int cps1_tile_index(int layer, int col, int row) {
 }
 
 CPS1_FAST_INLINE uint32_t cps1_decode_group(const uint8_t* src) {
-	return (cps1_spread4[src[3]] << 3) | (cps1_spread4[src[2]] << 2) | (cps1_spread4[src[1]] << 1) | cps1_spread4[src[0]];
+	return *(const uint32_t*)src;
 }
 
 CPS1_FAST_INLINE uint32_t cps1_nibble_reverse(uint32_t value) {
@@ -224,13 +245,12 @@ static int cps1_tile_state(int layer, int code, int gfxset, uint32_t gfx_offset)
 
 	if (layer == 1) {
 		for (int y = 0; y < 8; y++) {
-			const uint8_t* p = gfx + gfx_offset + (uint32_t)y * 8u;
-			uint8_t a = (uint8_t)(p[0] & p[1] & p[2] & p[3]);
+			uint32_t p = *(const uint32_t*)(gfx + gfx_offset + (uint32_t)y * 8u);
 
-			if (a != 0xFFu) {
+			if (p != 0xFFFFFFFFu) {
 				blank = 0;
 			}
-			if (a != 0) {
+			if ((((~p) - 0x11111111u) & p & 0x88888888u) != 0) {
 				has_transparent = 1;
 			}
 			if (!blank && has_transparent) {
@@ -242,12 +262,12 @@ static int cps1_tile_state(int layer, int code, int gfxset, uint32_t gfx_offset)
 		const uint8_t* p = gfx + gfx_offset;
 
 		for (int i = 0; i < group_count; i++, p += 4) {
-			uint8_t a = (uint8_t)(p[0] & p[1] & p[2] & p[3]);
+			uint32_t v = *(const uint32_t*)p;
 
-			if (a != 0xFFu) {
+			if (v != 0xFFFFFFFFu) {
 				blank = 0;
 			}
-			if (a != 0) {
+			if ((((~v) - 0x11111111u) & v & 0x88888888u) != 0) {
 				has_transparent = 1;
 			}
 			if (!blank && has_transparent) {
@@ -302,6 +322,22 @@ CPS1_FAST_INLINE void cps1_blit_opaque_pairs(uint16_t* dst, uint8_t* pri, const 
 	}
 }
 
+CPS1_FAST_INLINE void cps1_write_opaque_pairs(uint16_t* dst, const uint16_t* palette, uint32_t packed) {
+	uint32_t* d32 = (uint32_t*)dst;
+
+	d32[0] = (uint32_t)palette[packed & 0xFu] | ((uint32_t)palette[(packed >> 4) & 0xFu] << 16);
+	d32[1] = (uint32_t)palette[(packed >> 8) & 0xFu] | ((uint32_t)palette[(packed >> 12) & 0xFu] << 16);
+	d32[2] = (uint32_t)palette[(packed >> 16) & 0xFu] | ((uint32_t)palette[(packed >> 20) & 0xFu] << 16);
+	d32[3] = (uint32_t)palette[(packed >> 24) & 0xFu] | ((uint32_t)palette[(packed >> 28) & 0xFu] << 16);
+}
+
+CPS1_FAST_INLINE void cps1_write_opaque_words(uint16_t* dst, const uint16_t* palette, uint32_t packed) {
+	for (int x = 0; x < 8; x++) {
+		dst[x] = palette[packed & 0xFu];
+		packed >>= 4;
+	}
+}
+
 CPS1_FAST_INLINE void cps1_blit_group_full(uint16_t* dst, uint8_t* pri, const uint8_t* pri_tbl, const uint16_t* palette, uint32_t packed) {
 	if (packed == 0xFFFFFFFFu) {
 		if ((pri_tbl != NULL) && (pri_tbl[15] != 0)) {
@@ -348,6 +384,63 @@ CPS1_FAST_INLINE void cps1_blit_group_partial(uint16_t* dst, uint8_t* pri, const
 			if (pen != 15u) {
 				dst[x] = palette[pen];
 			}
+		}
+	}
+}
+
+CPS1_FAST_INLINE void cps1_blit_fast_row(uint16_t* dst, const uint16_t* pal, const uint8_t* row, int groups, int hflip, int pairs) {
+	const uint32_t* src = (const uint32_t*)row;
+
+	if (groups == 4) {
+		if (pairs) {
+			if (!hflip) {
+				cps1_write_opaque_pairs(dst + 0, pal, src[0]);
+				cps1_write_opaque_pairs(dst + 8, pal, src[1]);
+				cps1_write_opaque_pairs(dst + 16, pal, src[2]);
+				cps1_write_opaque_pairs(dst + 24, pal, src[3]);
+			} else {
+				cps1_write_opaque_pairs(dst + 0, pal, cps1_nibble_reverse(src[3]));
+				cps1_write_opaque_pairs(dst + 8, pal, cps1_nibble_reverse(src[2]));
+				cps1_write_opaque_pairs(dst + 16, pal, cps1_nibble_reverse(src[1]));
+				cps1_write_opaque_pairs(dst + 24, pal, cps1_nibble_reverse(src[0]));
+			}
+		} else if (!hflip) {
+			cps1_write_opaque_words(dst + 0, pal, src[0]);
+			cps1_write_opaque_words(dst + 8, pal, src[1]);
+			cps1_write_opaque_words(dst + 16, pal, src[2]);
+			cps1_write_opaque_words(dst + 24, pal, src[3]);
+		} else {
+			cps1_write_opaque_words(dst + 0, pal, cps1_nibble_reverse(src[3]));
+			cps1_write_opaque_words(dst + 8, pal, cps1_nibble_reverse(src[2]));
+			cps1_write_opaque_words(dst + 16, pal, cps1_nibble_reverse(src[1]));
+			cps1_write_opaque_words(dst + 24, pal, cps1_nibble_reverse(src[0]));
+		}
+	} else if (groups == 2) {
+		if (pairs) {
+			if (!hflip) {
+				cps1_write_opaque_pairs(dst + 0, pal, src[0]);
+				cps1_write_opaque_pairs(dst + 8, pal, src[1]);
+			} else {
+				cps1_write_opaque_pairs(dst + 0, pal, cps1_nibble_reverse(src[1]));
+				cps1_write_opaque_pairs(dst + 8, pal, cps1_nibble_reverse(src[0]));
+			}
+		} else if (!hflip) {
+			cps1_write_opaque_words(dst + 0, pal, src[0]);
+			cps1_write_opaque_words(dst + 8, pal, src[1]);
+		} else {
+			cps1_write_opaque_words(dst + 0, pal, cps1_nibble_reverse(src[1]));
+			cps1_write_opaque_words(dst + 8, pal, cps1_nibble_reverse(src[0]));
+		}
+	} else {
+		uint32_t v = src[0];
+
+		if (hflip) {
+			v = cps1_nibble_reverse(v);
+		}
+		if (pairs) {
+			cps1_write_opaque_pairs(dst, pal, v);
+		} else {
+			cps1_write_opaque_words(dst, pal, v);
 		}
 	}
 }
@@ -422,6 +515,7 @@ static void cps1_draw_tilemap(int layer, int prepare_high, uint16_t* framebuffer
 			desc->valid = 0;
 			desc->opaque = 0;
 			desc->pairs = 0;
+			desc->fast = 0;
 			desc->pri_tbl = NULL;
 			desc->sx = (int16_t)sx;
 			desc->px0 = (int16_t)((sx < 0) ? -sx : 0);
@@ -442,6 +536,11 @@ static void cps1_draw_tilemap(int layer, int prepare_high, uint16_t* framebuffer
 					uint16_t pri_reg = g_cps1.cps_b_regs[cps1_priority_index[group]];
 
 					if (pri_reg != 0) {
+						if (!cps1_pri_cleared) {
+							memset(cps1_fg_prio, 0, sizeof(cps1_fg_prio));
+							cps1_pri_cleared = 1;
+						}
+						cps1_pri_active = 1;
 						desc->pri_tbl = cps1_pri_table[group];
 					}
 				}
@@ -475,78 +574,103 @@ static void cps1_draw_tilemap(int layer, int prepare_high, uint16_t* framebuffer
 					desc->hflip = (uint8_t)((attr & 0x20u) != 0);
 					desc->vflip = (uint8_t)((attr & 0x40u) != 0);
 					desc->pairs = (uint8_t)(pair_ok && ((sx & 1) == 0));
+					desc->fast = (uint8_t)(desc->opaque && (desc->px0 == 0) && (desc->px1 == tile_size) && (desc->pri_tbl == NULL));
 					desc->valid = 1;
 				}
 			}
 		}
 
-		for (int py = py0; py < py1; py++) {
-			int dy = sy + py;
-			uint16_t* dst_row = framebuffer + (size_t)dy * (size_t)stride;
-			uint8_t* pri_row = cps1_fg_prio + (size_t)dy * CPS1_SCREEN_WIDTH;
+		{
+			int active_count = 0;
+			uint8_t active[CPS1_TILE_DESC_MAX];
 
 			for (int tx = 0; tx < cols; tx++) {
-				const cps1_tile_desc_t* desc = &tiles[tx];
+				const cps1_tile_desc_t* d = &tiles[tx];
 
-				if (!desc->valid) {
-					if ((desc->pri_tbl != NULL) && (desc->pri_tbl[15] != 0)) {
-						memset(pri_row + desc->sx + desc->px0, 1, (size_t)(desc->px1 - desc->px0));
-					}
-					continue;
+				if (d->valid || ((d->pri_tbl != NULL) && (d->pri_tbl[15] != 0))) {
+					active[active_count++] = (uint8_t)tx;
 				}
-				{
-					int y = desc->vflip ? (tile_size - 1 - py) : py;
-					const uint8_t* gfx_row = gfx + desc->gfx_offset + (uint32_t)y * (uint32_t)row_stride;
-					int og0 = desc->px0 >> 3;
-					int og1 = (desc->px1 - 1) >> 3;
+			}
+			if (active_count == 0) {
+				continue;
+			}
 
-					for (int og = og0; og <= og1; og++) {
-						int sg = desc->hflip ? (groups - 1 - og) : og;
-						const uint8_t* src = gfx_row + sg * 4;
-						int gx = desc->sx + (og << 3);
-						int j0 = (desc->px0 > (og << 3)) ? (desc->px0 - (og << 3)) : 0;
-						int j1 = (desc->px1 < ((og << 3) + 8)) ? (desc->px1 - (og << 3)) : 8;
-						uint32_t packed;
+			for (int py = py0; py < py1; py++) {
+				int dy = sy + py;
+				uint16_t* dst_row = framebuffer + (size_t)dy * (size_t)stride;
+				uint8_t* pri_row = cps1_fg_prio + (size_t)dy * CPS1_SCREEN_WIDTH;
 
-						if (desc->opaque) {
-							packed = cps1_decode_group(src);
-							if (desc->hflip) {
-								packed = cps1_nibble_reverse(packed);
-							}
-							if ((j0 == 0) && (j1 == 8)) {
-								if (desc->pairs) {
-									cps1_blit_opaque_pairs(dst_row + gx, pri_row + gx, desc->pri_tbl, desc->palette, packed);
-								} else {
-									cps1_blit_opaque_full(dst_row + gx, pri_row + gx, desc->pri_tbl, desc->palette, packed);
+				for (int ai = 0; ai < active_count; ai++) {
+					const cps1_tile_desc_t* desc = &tiles[active[ai]];
+
+					if (!desc->valid) {
+						if ((desc->pri_tbl != NULL) && (desc->pri_tbl[15] != 0)) {
+							memset(pri_row + desc->sx + desc->px0, 1, (size_t)(desc->px1 - desc->px0));
+						}
+						continue;
+					}
+					if (desc->fast) {
+						int y = desc->vflip ? (tile_size - 1 - py) : py;
+						const uint8_t* gfx_row = gfx + desc->gfx_offset + (uint32_t)y * (uint32_t)row_stride;
+
+						cps1_blit_fast_row(dst_row + desc->sx, desc->palette, gfx_row, groups, desc->hflip, desc->pairs);
+						continue;
+					}
+					{
+						int y = desc->vflip ? (tile_size - 1 - py) : py;
+						const uint8_t* gfx_row = gfx + desc->gfx_offset + (uint32_t)y * (uint32_t)row_stride;
+						int og0 = desc->px0 >> 3;
+						int og1 = (desc->px1 - 1) >> 3;
+
+						for (int og = og0; og <= og1; og++) {
+							int sg = desc->hflip ? (groups - 1 - og) : og;
+							const uint8_t* src = gfx_row + sg * 4;
+							int gx = desc->sx + (og << 3);
+							int j0 = (desc->px0 > (og << 3)) ? (desc->px0 - (og << 3)) : 0;
+							int j1 = (desc->px1 < ((og << 3) + 8)) ? (desc->px1 - (og << 3)) : 8;
+							uint32_t packed;
+
+							if (desc->opaque) {
+								packed = cps1_decode_group(src);
+								if (desc->hflip) {
+									packed = cps1_nibble_reverse(packed);
 								}
-							} else {
-								cps1_blit_group_partial(dst_row + gx, pri_row + gx, desc->pri_tbl, desc->palette, packed, j0, j1);
-							}
-						} else {
-							uint8_t and4 = (uint8_t)(src[0] & src[1] & src[2] & src[3]);
-
-							if (and4 == 0xFFu) {
-								if ((desc->pri_tbl != NULL) && (desc->pri_tbl[15] != 0)) {
-									memset(pri_row + gx + j0, 1, (size_t)(j1 - j0));
-								}
-								continue;
-							}
-							packed = cps1_decode_group(src);
-							if (desc->hflip) {
-								packed = cps1_nibble_reverse(packed);
-							}
-							if ((j0 == 0) && (j1 == 8)) {
-								if (and4 == 0) {
+								if ((j0 == 0) && (j1 == 8)) {
 									if (desc->pairs) {
 										cps1_blit_opaque_pairs(dst_row + gx, pri_row + gx, desc->pri_tbl, desc->palette, packed);
 									} else {
 										cps1_blit_opaque_full(dst_row + gx, pri_row + gx, desc->pri_tbl, desc->palette, packed);
 									}
 								} else {
-									cps1_blit_group_full(dst_row + gx, pri_row + gx, desc->pri_tbl, desc->palette, packed);
+									cps1_blit_group_partial(dst_row + gx, pri_row + gx, desc->pri_tbl, desc->palette, packed, j0, j1);
 								}
 							} else {
-								cps1_blit_group_partial(dst_row + gx, pri_row + gx, desc->pri_tbl, desc->palette, packed, j0, j1);
+								uint32_t has_transparent;
+
+								packed = cps1_decode_group(src);
+								if (packed == 0xFFFFFFFFu) {
+									if ((desc->pri_tbl != NULL) && (desc->pri_tbl[15] != 0)) {
+										memset(pri_row + gx + j0, 1, (size_t)(j1 - j0));
+									}
+									continue;
+								}
+								has_transparent = (((~packed) - 0x11111111u) & packed & 0x88888888u) != 0;
+								if (desc->hflip) {
+									packed = cps1_nibble_reverse(packed);
+								}
+								if ((j0 == 0) && (j1 == 8)) {
+									if (!has_transparent) {
+										if (desc->pairs) {
+											cps1_blit_opaque_pairs(dst_row + gx, pri_row + gx, desc->pri_tbl, desc->palette, packed);
+										} else {
+											cps1_blit_opaque_full(dst_row + gx, pri_row + gx, desc->pri_tbl, desc->palette, packed);
+										}
+									} else {
+										cps1_blit_group_full(dst_row + gx, pri_row + gx, desc->pri_tbl, desc->palette, packed);
+									}
+								} else {
+									cps1_blit_group_partial(dst_row + gx, pri_row + gx, desc->pri_tbl, desc->palette, packed, j0, j1);
+								}
 							}
 						}
 					}
@@ -608,12 +732,23 @@ static void cps1_draw_sprite_tile(int code, int color, int flipx, int flipy, int
 				uint16_t* dst = dst_row + gx;
 				const uint8_t* pri = pri_row + gx;
 
-				for (int x = 0; x < 8; x++) {
-					uint32_t pen = packed & 0xFu;
+				if (!cps1_pri_active) {
+					for (int x = 0; x < 8; x++) {
+						uint32_t pen = packed & 0xFu;
 
-					packed >>= 4;
-					if ((pen != 15u) && (pri[x] == 0)) {
-						dst[x] = palette[pen];
+						packed >>= 4;
+						if (pen != 15u) {
+							dst[x] = palette[pen];
+						}
+					}
+				} else {
+					for (int x = 0; x < 8; x++) {
+						uint32_t pen = packed & 0xFu;
+
+						packed >>= 4;
+						if ((pen != 15u) && (pri[x] == 0)) {
+							dst[x] = palette[pen];
+						}
 					}
 				}
 			} else {
@@ -623,7 +758,7 @@ static void cps1_draw_sprite_tile(int code, int color, int flipx, int flipy, int
 				for (int x = j0; x < j1; x++) {
 					uint32_t pen = (packed >> (4 * x)) & 0xFu;
 
-					if ((pen != 15u) && (pri[x] == 0)) {
+					if ((pen != 15u) && (!cps1_pri_active || (pri[x] == 0))) {
 						dst[x] = palette[pen];
 					}
 				}
@@ -694,7 +829,8 @@ void cps1_render_frame(uint16_t* framebuffer, int stride) {
 	cps1_init_spread_table();
 	pair_ok = ((((uintptr_t)framebuffer) & 3u) == 0) && ((stride & 1) == 0);
 	cps1_update_video_bases();
-	memset(cps1_fg_prio, 0, sizeof(cps1_fg_prio));
+	cps1_pri_active = 0;
+	cps1_pri_cleared = 0;
 
 	background = g_cps1.palette_rgb[0xBFF];
 	{

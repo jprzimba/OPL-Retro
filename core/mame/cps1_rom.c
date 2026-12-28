@@ -35,6 +35,7 @@ static const cps1_rom_entry_t cps1_dino_roms[] = {
 };
 
 static uint32_t cps1_found_mask;
+static int cps1_gfx_decoded;
 
 uint32_t cps1_crc32(const uint8_t* data, uint32_t size) {
 	uint32_t crc = 0xFFFFFFFFu;
@@ -75,6 +76,7 @@ void cps1_free_roms(void) {
 
 void cps1_romset_begin(void) {
 	cps1_found_mask = 0;
+	cps1_gfx_decoded = 0;
 	if (g_cps1.main_rom != NULL) {
 		memset(g_cps1.main_rom, 0xFF, g_cps1.main_rom_size);
 	}
@@ -144,7 +146,14 @@ int cps1_romset_add(const uint8_t* data, uint32_t size) {
 }
 
 int cps1_romset_finish(void) {
-	return (cps1_found_mask == CPS1_REQUIRED_ALL) ? 0 : -1;
+	if (cps1_found_mask != CPS1_REQUIRED_ALL) {
+		return -1;
+	}
+	if (!cps1_gfx_decoded) {
+		cps1_video_decode_gfx_rom();
+		cps1_gfx_decoded = 1;
+	}
+	return 0;
 }
 
 uint32_t cps1_romset_found_mask(void) {

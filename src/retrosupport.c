@@ -232,6 +232,14 @@ static int retroUpdateItemList(item_list_t* itemList) {
 				snprintf(game->console, sizeof(game->console), "%s", console->folder);
 				memcpy(game->name, entry->d_name, nameLen);
 				game->name[nameLen] = '\0';
+				{
+					const char* displayName = NULL;
+
+					if (strcmp(console->folder, "mame") == 0) {
+						displayName = mame_get_game_title(game->name);
+					}
+					snprintf(game->displayName, sizeof(game->displayName), "%s", (displayName != NULL) ? displayName : game->name);
+				}
 				snprintf(game->startup, sizeof(game->startup), "%s/%s", game->console, game->name);
 				snprintf(game->path, sizeof(game->path), "%s/%s", dirPath, entry->d_name);
 				snprintf(game->extension, sizeof(game->extension), "%s", &extension[1]);
@@ -270,7 +278,7 @@ static char* retroGetItemName(item_list_t* itemList, int id) {
 	if (retroSelectedConsole < 0) {
 		return (char*)retroConsoles[id].folder;
 	}
-	return retroGames[id].name;
+	return retroGames[id].displayName;
 }
 
 static int retroGetItemNameLength(item_list_t* itemList, int id) {
@@ -406,7 +414,7 @@ static config_set_t* retroGetConfig(item_list_t* itemList, int id) {
 	configRead(config);
 
 	configSetStr(config, CONFIG_ITEM_NAME, game->name);
-	configSetStr(config, CONFIG_ITEM_LONGNAME, game->name);
+	configSetStr(config, CONFIG_ITEM_LONGNAME, game->displayName);
 	configSetStr(config, CONFIG_ITEM_STARTUP, game->startup);
 	configSetStr(config, CONFIG_ITEM_MEDIA, "APP");
 	configSetStr(config, CONFIG_ITEM_FORMAT, "RETRO");

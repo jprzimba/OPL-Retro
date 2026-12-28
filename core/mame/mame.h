@@ -7,4 +7,7 @@ int mame_run(const char* rom_path);
 /* Returns a human-readable description of the last load/init error. */
 const char* mame_get_error(void);
 
+/* Returns the display title for a supported MAME ROM set name, or NULL. */
+const char* mame_get_game_title(const char* rom_name);
+
 #endif

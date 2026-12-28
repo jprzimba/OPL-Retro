@@ -141,6 +141,13 @@ M68K_FAST_INLINE void cpu_write32(uint32_t address, uint32_t value) {
 #define md_write32 cpu_write32
 
 static uint8_t m68k_cond_lut[16][32];
+static uint32_t m68k_sched_loop_pc;
+
+static inline int m68k_workram_range(uint32_t addr, uint32_t length) {
+	uint32_t a = addr & 0xFFFFFFu;
+
+	return (a >= 0xFF0000u) && (((a & 0xFFFFu) + length) <= 0x10000u);
+}
 
 enum {
 	EA_DN = 0,
@@ -1848,6 +1855,7 @@ void cps1_m68k_reset(void) {
 		}
 		cond_ready = 1;
 	}
+	m68k_sched_loop_pc = 0;
 	for (int i = 0; i < 8; i++) {
 		cpu->d[i] = 0;
 		cpu->a[i] = 0;
@@ -1991,6 +1999,87 @@ static M68K_NOINLINE int m68k_fast_move(M68K* cpu, uint16_t op) {
 		return 1;
 	}
 
+	if (dmode == 1) {
+		if (smode <= 1) {
+			val = ((smode == 0) ? cpu->d[sreg] : cpu->a[sreg]) & mask;
+		} else if ((smode >= 2) && (smode <= 5)) {
+			if (smode == 2) {
+				addr = cpu->a[sreg];
+			} else if (smode == 3) {
+				step = 1 << size;
+				if ((size == 0) && (sreg == 7)) {
+					step = 2;
+				}
+				addr = cpu->a[sreg];
+				cpu->a[sreg] += (uint32_t)step;
+			} else if (smode == 4) {
+				step = 1 << size;
+				if ((size == 0) && (sreg == 7)) {
+					step = 2;
+				}
+				cpu->a[sreg] -= (uint32_t)step;
+				addr = cpu->a[sreg];
+			} else {
+				addr = cpu->a[sreg] + (int32_t)(int16_t)fast_fetch16(cpu);
+			}
+			cpu->cycles += 4;
+			if (size == 0) {
+				val = md_read8(addr);
+			} else if (size == 1) {
+				val = md_read16(addr);
+			} else {
+				val = md_read32(addr);
+			}
+		} else {
+			val = 0;
+			goto generic_move;
+		}
+		val &= mask;
+		cpu->a[dreg] = (size == 1) ? (uint32_t)(int32_t)(int16_t)val : val;
+		return 1;
+	}
+
+	if ((smode == 7) && (sreg == 4) && (dmode >= 2) && (dmode <= 5)) {
+		if (size == 0) {
+			val = fast_fetch16(cpu) & 0xFFu;
+		} else if (size == 1) {
+			val = fast_fetch16(cpu);
+		} else {
+			val = fast_fetch32(cpu);
+		}
+		val &= mask;
+		if (dmode == 2) {
+			addr = cpu->a[dreg];
+		} else if (dmode == 3) {
+			step = 1 << size;
+			if ((size == 0) && (dreg == 7)) {
+				step = 2;
+			}
+			addr = cpu->a[dreg];
+			cpu->a[dreg] += (uint32_t)step;
+		} else if (dmode == 4) {
+			step = 1 << size;
+			if ((size == 0) && (dreg == 7)) {
+				step = 2;
+			}
+			cpu->a[dreg] -= (uint32_t)step;
+			addr = cpu->a[dreg];
+		} else {
+			addr = cpu->a[dreg] + (int32_t)(int16_t)fast_fetch16(cpu);
+		}
+		cpu->cycles += 4;
+		if (size == 0) {
+			md_write8(addr, (uint8_t)val);
+		} else if (size == 1) {
+			md_write16(addr, (uint16_t)val);
+		} else {
+			md_write32(addr, val);
+		}
+		set_logic_flags(cpu, val, size);
+		return 1;
+	}
+
+generic_move:
 	switch (smode) {
 		case 0:
 			val = cpu->d[sreg];
@@ -2664,11 +2753,65 @@ static M68K_NOINLINE int m68k_fast_alu(M68K* cpu, uint16_t op) {
 	if ((line == 8) || (line == 0xC)) {
 		int is_and = (line == 0xC);
 
-		if (is_and && (((op & 0xF1F8u) == 0xC140u) || ((op & 0xF1F8u) == 0xC148u) || ((op & 0xF1F8u) == 0xC188u))) {
-			return 0;
+		if (is_and) {
+			int rx = (op >> 9) & 7;
+			int ry = op & 7;
+
+			if ((op & 0xF1F8u) == 0xC140u) {
+				uint32_t t = cpu->d[rx];
+
+				cpu->d[rx] = cpu->d[ry];
+				cpu->d[ry] = t;
+				return 1;
+			}
+			if ((op & 0xF1F8u) == 0xC148u) {
+				uint32_t t = cpu->a[rx];
+
+				cpu->a[rx] = cpu->a[ry];
+				cpu->a[ry] = t;
+				return 1;
+			}
+			if ((op & 0xF1F8u) == 0xC188u) {
+				uint32_t t = cpu->d[rx];
+
+				cpu->d[rx] = cpu->a[ry];
+				cpu->a[ry] = t;
+				return 1;
+			}
 		}
 		if ((opmode == 3) || (opmode == 7)) {
-			return 0;
+			if (!is_and) {
+				return 0;
+			}
+			{
+				uint32_t src;
+
+				if (mode == 0) {
+					src = cpu->d[sreg] & 0xFFFFu;
+				} else if ((mode == 7) && (sreg == 4)) {
+					src = fast_fetch16(cpu);
+				} else {
+					return 0;
+				}
+				if (opmode == 7) {
+					res = (uint32_t)((int32_t)(int16_t)cpu->d[reg] * (int32_t)(int16_t)src);
+				} else {
+					res = (uint32_t)((uint32_t)(uint16_t)cpu->d[reg] * (uint32_t)(uint16_t)src);
+				}
+				cpu->d[reg] = res;
+				{
+					uint32_t sr = cpu->sr & ~(FLAG_N | FLAG_Z | FLAG_V | FLAG_C);
+
+					if ((res & 0x80000000u) != 0) {
+						sr |= FLAG_N;
+					}
+					if (res == 0) {
+						sr |= FLAG_Z;
+					}
+					cpu->sr = sr;
+				}
+				return 1;
+			}
 		}
 		if (opmode < 4) {
 			size = opmode;
@@ -3149,6 +3292,618 @@ static int m68k_fast_jump_target(M68K* cpu, uint16_t op, uint32_t* target) {
 /* Fast-forward MOVE.W (An)+,Dm / MOVE.W Dm,(abs.L) / DBRA loops used to
  * stream VDP data. 12 + 20 + 12 = 44 cycles per iteration. */
 
+static int m68k_matches_sched_loop(uint32_t pc) {
+	static const uint8_t pattern[104] = {
+		0x46, 0xFC, 0x26, 0x00, 0x4A, 0x2D, 0x81, 0x52,
+		0x66, 0xEA, 0x12, 0x28, 0x00, 0x00, 0x0C, 0x01,
+		0x00, 0x04, 0x64, 0x00, 0x00, 0x10, 0x46, 0xFC,
+		0x20, 0x00, 0x41, 0xE8, 0x00, 0x10, 0x51, 0xC8,
+		0xFF, 0xE0, 0x60, 0xD0, 0x48, 0x7A, 0xFF, 0xF0,
+		0x3F, 0x00, 0x2F, 0x08, 0x2B, 0x4F, 0x81, 0x54,
+		0x2B, 0x48, 0x81, 0x58, 0x48, 0x81, 0x22, 0x7B,
+		0x10, 0x00, 0x4E, 0xD1, 0x00, 0x00, 0x08, 0xA2,
+		0x00, 0x00, 0x08, 0xA8, 0x00, 0x00, 0x08, 0xB8,
+		0x2E, 0x6D, 0x81, 0x54, 0x20, 0x5F, 0x30, 0x1F,
+		0x4E, 0x75, 0x11, 0x7C, 0x00, 0x08, 0x00, 0x00,
+		0x2F, 0x28, 0x00, 0x04, 0x3F, 0x28, 0x00, 0x02,
+		0x22, 0x68, 0x00, 0x08, 0x4E, 0x61, 0x4E, 0x73
+	};
+	const uint8_t* p;
+
+	if ((g_cps1.main_rom == NULL) || ((pc + sizeof(pattern)) > g_cps1.main_rom_size)) {
+		return 0;
+	}
+	p = g_cps1.main_rom + pc;
+	for (int i = 0; i < (int)sizeof(pattern); i++) {
+		if (p[i] != pattern[i]) {
+			return 0;
+		}
+	}
+	if (pc >= 12u) {
+		static const uint8_t pre[12] = {
+			0x42, 0x2D, 0x81, 0x52, 0x41, 0xED, 0x80, 0x52,
+			0x30, 0x3C, 0x00, 0x0F
+		};
+		const uint8_t* q = p - 12;
+
+		for (int i = 0; i < 12; i++) {
+			if (q[i] != pre[i]) {
+				return 0;
+			}
+		}
+	}
+	return 1;
+}
+
+static M68K_NOINLINE void m68k_movem_store_stack(M68K* cpu) {
+	uint32_t sp = cpu->a[7];
+	uint8_t* p = g_cps1.workram + ((sp - 60u) & 0xFFFFu);
+
+	for (int i = 0; i < 8; i++) {
+		uint32_t v = cpu->d[i];
+
+		p[0] = (uint8_t)(v >> 24);
+		p[1] = (uint8_t)(v >> 16);
+		p[2] = (uint8_t)(v >> 8);
+		p[3] = (uint8_t)v;
+		p += 4;
+	}
+	for (int i = 0; i < 7; i++) {
+		uint32_t v = cpu->a[i];
+
+		p[0] = (uint8_t)(v >> 24);
+		p[1] = (uint8_t)(v >> 16);
+		p[2] = (uint8_t)(v >> 8);
+		p[3] = (uint8_t)v;
+		p += 4;
+	}
+	cpu->a[7] = sp - 60u;
+}
+
+static M68K_NOINLINE void m68k_movem_load_stack(M68K* cpu) {
+	uint32_t sp = cpu->a[7];
+	const uint8_t* p = g_cps1.workram + (sp & 0xFFFFu);
+
+	for (int i = 0; i < 8; i++) {
+		cpu->d[i] = ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | (uint32_t)p[3];
+		p += 4;
+	}
+	for (int i = 0; i < 7; i++) {
+		cpu->a[i] = ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | (uint32_t)p[3];
+		p += 4;
+	}
+	cpu->a[7] = sp + 60u;
+}
+
+/* Batches whole idle task-slot iterations and the common state-4 resume path
+ * when execution reaches the scheduler loop head. */
+static int m68k_try_sched_bulk(M68K* cpu, int max_cycles) {
+	uint32_t a0;
+	uint32_t flag_addr;
+	uint32_t d0;
+	int max_whole;
+	int count;
+	int progress = 0;
+	uint8_t last_state = 0;
+
+	if ((m68k_sched_loop_pc == 0) || (cpu->pc != m68k_sched_loop_pc) || ((cpu->sr & SR_S) == 0)) {
+		return 0;
+	}
+	flag_addr = (cpu->a[5] + (uint32_t)(int32_t)(int16_t)0x8152) & 0xFFFFFFu;
+	if (flag_addr < 0xFF0000u) {
+		return 0;
+	}
+	if (g_cps1.workram[flag_addr & 0xFFFFu] != 0) {
+		return 0;
+	}
+	a0 = cpu->a[0];
+	d0 = cpu->d[0] & 0xFFFFu;
+	max_whole = (max_cycles - cpu->cycles) / 112;
+	if (max_whole > (int)d0) {
+		max_whole = (int)d0;
+	}
+	count = 0;
+	while (count < max_whole) {
+		uint32_t addr = (a0 + (uint32_t)count * 16u) & 0xFFFFFFu;
+		uint8_t state;
+
+		if (addr < 0xFF0000u) {
+			break;
+		}
+		state = g_cps1.workram[addr & 0xFFFFu];
+		if (state >= 4u) {
+			break;
+		}
+		last_state = state;
+		count++;
+	}
+	if (count > 0) {
+		cpu->d[1] = (cpu->d[1] & 0xFFFFFF00u) | (uint32_t)last_state;
+		cpu->a[0] = a0 + (uint32_t)count * 16u;
+		cpu->d[0] = (cpu->d[0] & 0xFFFF0000u) | (uint16_t)(d0 - (uint32_t)count);
+		cpu->sr = 0x2000u;
+		cpu->cycles += count * 112;
+		progress = 1;
+	}
+
+	if (cpu->cycles < max_cycles) {
+		uint32_t next_addr = a0 + (uint32_t)count * 16u;
+		uint32_t next24 = next_addr & 0xFFFFFFu;
+
+		if (next24 >= 0xFF0000u) {
+			uint8_t state = g_cps1.workram[next24 & 0xFFFFu];
+
+			if ((state < 4u) || (state == 4u)) {
+				uint32_t base_pc = m68k_sched_loop_pc;
+
+				/* Execute the exact instruction prefix up to the slice boundary. */
+				cpu->cycles += 12;
+				cpu->sr = 0x2600u;
+				cpu->pc = base_pc + 4u;
+				progress = 1;
+				if (cpu->cycles >= max_cycles) {
+					return progress;
+				}
+				cpu->cycles += 16;
+				cpu->sr = 0x2604u;
+				cpu->pc = base_pc + 8u;
+				if (cpu->cycles >= max_cycles) {
+					return progress;
+				}
+				cpu->cycles += 8;
+				cpu->pc = base_pc + 10u;
+				if (cpu->cycles >= max_cycles) {
+					return progress;
+				}
+				cpu->cycles += 16;
+				cpu->d[1] = (cpu->d[1] & 0xFFFFFF00u) | (uint32_t)state;
+				cpu->sr = 0x2600u | ((state == 0) ? FLAG_Z : 0u) | (((state & 0x80u) != 0) ? FLAG_N : 0u);
+				cpu->pc = base_pc + 14u;
+				if (cpu->cycles >= max_cycles) {
+					return progress;
+				}
+				cpu->cycles += 12;
+				cpu->sr = (state == 4u) ? (0x2600u | FLAG_Z) : (0x2600u | FLAG_N | FLAG_C);
+				cpu->pc = base_pc + 18u;
+				if (cpu->cycles >= max_cycles) {
+					return progress;
+				}
+				cpu->cycles += 12;
+				cpu->pc = (state == 4u) ? (base_pc + 0x24u) : (base_pc + 22u);
+				if (cpu->cycles >= max_cycles) {
+					return progress;
+				}
+
+				if (state == 4u) {
+					/* PEA 0x866(PC); MOVE.W D0,-(A7); MOVE.L A0,-(A7); save scheduler state. */
+					uint32_t sp = cpu->a[7] - 4u;
+
+					cpu->cycles += 12;
+					cpu->a[7] = sp;
+					md_write32(sp, base_pc + 0x16u);
+					cpu->pc = base_pc + 0x28u;
+					if (cpu->cycles >= max_cycles) {
+						return progress;
+					}
+					{
+						uint32_t val = cpu->d[0] & 0xFFFFu;
+
+						cpu->cycles += 12;
+						sp = cpu->a[7] - 2u;
+						cpu->a[7] = sp;
+						md_write16(sp, (uint16_t)val);
+						set_logic_flags(cpu, val, 1);
+						cpu->pc = base_pc + 0x2Au;
+					}
+					if (cpu->cycles >= max_cycles) {
+						return progress;
+					}
+					{
+						uint32_t val = cpu->a[0];
+
+						cpu->cycles += 12;
+						sp = cpu->a[7] - 4u;
+						cpu->a[7] = sp;
+						md_write32(sp, val);
+						set_logic_flags(cpu, val, 2);
+						cpu->pc = base_pc + 0x2Cu;
+					}
+					if (cpu->cycles >= max_cycles) {
+						return progress;
+					}
+					{
+						uint32_t addr = cpu->a[5] + (uint32_t)(int32_t)(int16_t)0x8154;
+						uint32_t val = cpu->a[7];
+
+						cpu->cycles += 16;
+						md_write32(addr, val);
+						set_logic_flags(cpu, val, 2);
+						cpu->pc = base_pc + 0x30u;
+					}
+					if (cpu->cycles >= max_cycles) {
+						return progress;
+					}
+					{
+						uint32_t addr = cpu->a[5] + (uint32_t)(int32_t)(int16_t)0x8158;
+						uint32_t val = cpu->a[0];
+
+						cpu->cycles += 16;
+						md_write32(addr, val);
+						set_logic_flags(cpu, val, 2);
+						cpu->pc = base_pc + 0x34u;
+					}
+					if (cpu->cycles >= max_cycles) {
+						return progress;
+					}
+					{
+						uint32_t v = (uint32_t)(int32_t)(int8_t)cpu->d[1];
+
+						cpu->cycles += 8;
+						set_dreg(cpu, 1, 1, v);
+						set_logic_flags(cpu, v, 1);
+						cpu->pc = base_pc + 0x36u;
+					}
+					if (cpu->cycles >= max_cycles) {
+						return progress;
+					}
+					{
+						uint32_t base = base_pc + 0x38u;
+						int32_t idx = (int16_t)(cpu->d[1] & 0xFFFFu);
+						uint32_t addr = base + (uint32_t)idx;
+
+						cpu->cycles += 16;
+						cpu->a[1] = md_read32(addr);
+						cpu->pc = base_pc + 0x3Au;
+					}
+					if (cpu->cycles >= max_cycles) {
+						return progress;
+					}
+					cpu->cycles += 8;
+					cpu->pc = cpu->a[1];
+					if (cpu->cycles >= max_cycles) {
+						return progress;
+					}
+					if (cpu->pc != (base_pc + 0x52u)) {
+						return progress;
+					}
+					/* Task resume handler at 0x8A2. */
+					cpu->cycles += 20;
+					md_write8(cpu->a[0], 8);
+					set_logic_flags(cpu, 8, 0);
+					cpu->pc = base_pc + 0x58u;
+					if (cpu->cycles >= max_cycles) {
+						return progress;
+					}
+					{
+						uint32_t val = md_read32(cpu->a[0] + 4u);
+						uint32_t sp = cpu->a[7] - 4u;
+
+						cpu->cycles += 20;
+						cpu->a[7] = sp;
+						md_write32(sp, val);
+						set_logic_flags(cpu, val, 2);
+						cpu->pc = base_pc + 0x5Cu;
+					}
+					if (cpu->cycles >= max_cycles) {
+						return progress;
+					}
+					{
+						uint32_t val = md_read16(cpu->a[0] + 2u);
+						uint32_t sp = cpu->a[7] - 2u;
+
+						cpu->cycles += 20;
+						cpu->a[7] = sp;
+						md_write16(sp, (uint16_t)val);
+						set_logic_flags(cpu, val, 1);
+						cpu->pc = base_pc + 0x60u;
+					}
+					if (cpu->cycles >= max_cycles) {
+						return progress;
+					}
+					cpu->cycles += 16;
+					cpu->a[1] = md_read32(cpu->a[0] + 8u);
+					cpu->pc = base_pc + 0x64u;
+					if (cpu->cycles >= max_cycles) {
+						return progress;
+					}
+					cpu->cycles += 8;
+					cpu->usp = cpu->a[1];
+					cpu->pc = base_pc + 0x66u;
+					if (cpu->cycles >= max_cycles) {
+						return progress;
+					}
+					cpu->cycles += 8;
+					m68k_rte(cpu);
+					return progress;
+				}
+
+				cpu->cycles += 12;
+				cpu->sr = 0x2000u;
+				cpu->pc = base_pc + 26u;
+				if (cpu->cycles >= max_cycles) {
+					return progress;
+				}
+				cpu->cycles += 12;
+				cpu->a[0] = next_addr + 16u;
+				cpu->pc = base_pc + 30u;
+				if (cpu->cycles >= max_cycles) {
+					return progress;
+				}
+				{
+					uint16_t val = (uint16_t)(cpu->d[0] - 1u);
+
+					cpu->d[0] = (cpu->d[0] & 0xFFFF0000u) | val;
+					cpu->cycles += 12;
+					cpu->pc = (val != 0xFFFFu) ? base_pc : (base_pc + 0x22u);
+				}
+				return progress;
+			}
+		}
+	}
+	if (count > 0) {
+		cpu->pc = m68k_sched_loop_pc;
+	}
+	return progress;
+}
+
+/* Executes the verified CPS1 task scheduler/context-switch code directly
+ * while preserving instruction boundaries, cycle accounting and stack state.
+ * Stops when the sequence branches outside the verified region or when the
+ * current m68k_run() slice budget is reached. */
+static int m68k_fast_sched_run(M68K* cpu, int max_cycles) {
+	uint32_t base = m68k_sched_loop_pc;
+	int progressed = 0;
+
+	if (base == 0) {
+		return 0;
+	}
+	while (cpu->cycles < max_cycles) {
+		int32_t off;
+		uint32_t sp;
+		uint32_t val;
+
+		{
+			int32_t soff = (int32_t)cpu->pc - (int32_t)base;
+
+			if ((soff < -0x0C) || (soff >= 0x68)) {
+				break;
+			}
+			off = soff;
+		}
+		if (off == 0) {
+			if (m68k_try_sched_bulk(cpu, max_cycles)) {
+				progressed = 1;
+				continue;
+			}
+		}
+		switch (off) {
+			case -0x0C: { /* CLR.B -$7eae(A5) */
+				uint32_t addr = cpu->a[5] + (uint32_t)(int32_t)(int16_t)0x8152;
+
+				(void)md_read8(addr);
+				md_write8(addr, 0);
+				cpu->sr = (cpu->sr & ~(FLAG_N | FLAG_Z | FLAG_V | FLAG_C)) | FLAG_Z;
+				cpu->cycles += 20;
+				cpu->pc = base - 0x08u;
+				break;
+			}
+			case -0x08: /* LEA -$7fae(A5),A0 */
+				cpu->a[0] = cpu->a[5] + (uint32_t)(int32_t)(int16_t)0x8052;
+				cpu->cycles += 12;
+				cpu->pc = base - 0x04u;
+				break;
+			case -0x04: /* MOVE.W #$F,D0 */
+				cpu->d[0] = (cpu->d[0] & 0xFFFF0000u) | 0x000Fu;
+				set_logic_flags(cpu, 0x0Fu, 1);
+				cpu->cycles += 12;
+				cpu->pc = base;
+				break;
+			case 0x00: /* MOVE.W #$2600,SR */
+				if (((cpu->sr ^ 0x2600u) & SR_S) != 0) {
+					m68k_swap_stacks(cpu);
+				}
+				cpu->sr = 0x2600u;
+				cpu->cycles += 12;
+				cpu->pc = base + 0x04u;
+				break;
+			case 0x04: { /* TST.B -$7eae(A5) */
+				uint8_t b = md_read8(cpu->a[5] + (uint32_t)(int32_t)(int16_t)0x8152);
+				uint32_t sr = cpu->sr & ~(FLAG_N | FLAG_Z | FLAG_V | FLAG_C);
+
+				if ((b & 0x80u) != 0) {
+					sr |= FLAG_N;
+				}
+				if (b == 0) {
+					sr |= FLAG_Z;
+				}
+				cpu->sr = sr;
+				cpu->cycles += 16;
+				cpu->pc = base + 0x08u;
+				break;
+			}
+			case 0x08: /* BNE.S $844 */
+				cpu->cycles += 8;
+				if (m68k_cond_fast(cpu, 6)) {
+					cpu->pc = base - 0x0Cu;
+				} else {
+					cpu->pc = base + 0x0Au;
+				}
+				break;
+			case 0x0A: /* MOVE.B (A0),D1 */
+				val = md_read8(cpu->a[0]);
+				cpu->d[1] = (cpu->d[1] & 0xFFFFFF00u) | (val & 0xFFu);
+				set_logic_flags(cpu, val, 0);
+				cpu->cycles += 16;
+				cpu->pc = base + 0x0Eu;
+				break;
+			case 0x0E: /* CMPI.B #$4,D1 */
+				cmp_flags(cpu, cpu->d[1] & 0xFFu, 4, 0);
+				cpu->cycles += 12;
+				cpu->pc = base + 0x12u;
+				break;
+			case 0x12: /* BCC.W $874 */
+				cpu->cycles += 12;
+				if (m68k_cond_fast(cpu, 4)) {
+					cpu->pc = base + 0x24u;
+				} else {
+					cpu->pc = base + 0x16u;
+				}
+				break;
+			case 0x16: /* MOVE.W #$2000,SR */
+				if (((cpu->sr ^ 0x2000u) & SR_S) != 0) {
+					m68k_swap_stacks(cpu);
+				}
+				cpu->sr = 0x2000u;
+				cpu->cycles += 12;
+				cpu->pc = base + 0x1Au;
+				break;
+			case 0x1A: /* LEA $10(A0),A0 */
+				cpu->a[0] += 16u;
+				cpu->cycles += 12;
+				cpu->pc = base + 0x1Eu;
+				break;
+			case 0x1E: { /* DBRA D0,$850 */
+				uint16_t d0v = (uint16_t)(cpu->d[0] - 1u);
+
+				cpu->d[0] = (cpu->d[0] & 0xFFFF0000u) | d0v;
+				cpu->cycles += 12;
+				cpu->pc = (d0v != 0xFFFFu) ? base : (base + 0x22u);
+				break;
+			}
+			case 0x22: /* BRA.S $844 */
+				cpu->cycles += 8;
+				cpu->pc = base - 0x0Cu;
+				break;
+			case 0x24: { /* PEA $866(PC) */
+				sp = cpu->a[7] - 4u;
+				cpu->a[7] = sp;
+				md_write32(sp, base + 0x16u);
+				cpu->cycles += 12;
+				cpu->pc = base + 0x28u;
+				break;
+			}
+			case 0x28: /* MOVE.W D0,-(A7) */
+				val = cpu->d[0] & 0xFFFFu;
+				sp = cpu->a[7] - 2u;
+				cpu->a[7] = sp;
+				md_write16(sp, (uint16_t)val);
+				set_logic_flags(cpu, val, 1);
+				cpu->cycles += 12;
+				cpu->pc = base + 0x2Au;
+				break;
+			case 0x2A: /* MOVE.L A0,-(A7) */
+				val = cpu->a[0];
+				sp = cpu->a[7] - 4u;
+				cpu->a[7] = sp;
+				md_write32(sp, val);
+				set_logic_flags(cpu, val, 2);
+				cpu->cycles += 12;
+				cpu->pc = base + 0x2Cu;
+				break;
+			case 0x2C: /* MOVE.L A7,-$7eac(A5) */
+				val = cpu->a[7];
+				md_write32(cpu->a[5] + (uint32_t)(int32_t)(int16_t)0x8154, val);
+				set_logic_flags(cpu, val, 2);
+				cpu->cycles += 16;
+				cpu->pc = base + 0x30u;
+				break;
+			case 0x30: /* MOVE.L A0,-$7ea8(A5) */
+				val = cpu->a[0];
+				md_write32(cpu->a[5] + (uint32_t)(int32_t)(int16_t)0x8158, val);
+				set_logic_flags(cpu, val, 2);
+				cpu->cycles += 16;
+				cpu->pc = base + 0x34u;
+				break;
+			case 0x34: /* EXT.W D1 */
+				val = (uint32_t)(int32_t)(int8_t)cpu->d[1];
+				set_dreg(cpu, 1, 1, val);
+				set_logic_flags(cpu, val, 1);
+				cpu->cycles += 8;
+				cpu->pc = base + 0x36u;
+				break;
+			case 0x36: /* MOVEA.L $888(PC,D1.W),A1 */
+				cpu->a[1] = md_read32((base + 0x38u) + (uint32_t)(int32_t)(int16_t)(cpu->d[1] & 0xFFFFu));
+				cpu->cycles += 16;
+				cpu->pc = base + 0x3Au;
+				break;
+			case 0x3A: /* JMP (A1) */
+				cpu->pc = cpu->a[1];
+				cpu->cycles += 8;
+				break;
+			case 0x52: /* MOVE.B #$8,(A0) */
+				md_write8(cpu->a[0], 8);
+				set_logic_flags(cpu, 8, 0);
+				cpu->cycles += 20;
+				cpu->pc = base + 0x58u;
+				break;
+			case 0x58: /* MOVE.L $4(A0),-(A7) */
+				val = md_read32(cpu->a[0] + 4u);
+				sp = cpu->a[7] - 4u;
+				cpu->a[7] = sp;
+				md_write32(sp, val);
+				set_logic_flags(cpu, val, 2);
+				cpu->cycles += 20;
+				cpu->pc = base + 0x5Cu;
+				break;
+			case 0x5C: /* MOVE.W $2(A0),-(A7) */
+				val = md_read16(cpu->a[0] + 2u);
+				sp = cpu->a[7] - 2u;
+				cpu->a[7] = sp;
+				md_write16(sp, (uint16_t)val);
+				set_logic_flags(cpu, val, 1);
+				cpu->cycles += 20;
+				cpu->pc = base + 0x60u;
+				break;
+			case 0x60: /* MOVEA.L $8(A0),A1 */
+				cpu->a[1] = md_read32(cpu->a[0] + 8u);
+				cpu->cycles += 16;
+				cpu->pc = base + 0x64u;
+				break;
+			case 0x64: /* MOVE A1,USP */
+				cpu->usp = cpu->a[1];
+				cpu->cycles += 8;
+				cpu->pc = base + 0x66u;
+				break;
+			case 0x48: /* MOVEA.L -$7eac(A5),A7 */
+				cpu->a[7] = md_read32(cpu->a[5] + (uint32_t)(int32_t)(int16_t)0x8154);
+				cpu->cycles += 16;
+				cpu->pc = base + 0x4Cu;
+				break;
+			case 0x4C: /* MOVEA.L (A7)+,A0 */
+				val = md_read32(cpu->a[7]);
+				cpu->a[7] += 4u;
+				cpu->a[0] = val;
+				cpu->cycles += 12;
+				cpu->pc = base + 0x4Eu;
+				break;
+			case 0x4E: /* MOVE.W (A7)+,D0 */
+				val = md_read16(cpu->a[7]);
+				cpu->a[7] += 2u;
+				set_dreg(cpu, 0, 1, val);
+				set_logic_flags(cpu, val, 1);
+				cpu->cycles += 12;
+				cpu->pc = base + 0x50u;
+				break;
+			case 0x50: { /* RTS */
+				uint32_t spv = cpu->a[7];
+
+				cpu->a[7] = spv + 4u;
+				cpu->pc = md_read32(spv);
+				cpu->cycles += 8;
+				break;
+			}
+			case 0x66: /* RTE */
+				cpu->cycles += 8;
+				m68k_rte(cpu);
+				break;
+			default:
+				return progressed;
+		}
+		progressed = 1;
+	}
+	return progressed;
+}
+
 /* Fast-forward the compact sprite-list builder loop at the common
  * MOVE.L (A5)+,D6 / ADD.W D5,D6 / MOVE.W D6,(A2) / ADDQ.W #6,A2 /
  * SWAP D6 / ADD.W D4,D6 / MOVE.W D6,(A2)+ / DBRA D7,loop sequence. */
@@ -3214,6 +3969,15 @@ void cps1_m68k_run(int max_cycles) {
 				cpu->cycles = max_cycles;
 				break;
 			}
+			if ((pending_irq == 0) && (m68k_sched_loop_pc != 0)) {
+				int32_t sched_off = (int32_t)cpu->pc - (int32_t)m68k_sched_loop_pc;
+
+				if ((sched_off >= -0x0C) && (sched_off < 0x68)) {
+					if (m68k_fast_sched_run(cpu, max_cycles)) {
+						continue;
+					}
+				}
+			}
 			{
 				uint32_t op_pc = cpu->pc;
 				uint32_t faddr = op_pc & 0xFFFFFFu;
@@ -3264,6 +4028,9 @@ void cps1_m68k_run(int max_cycles) {
 						cpu->pc += 2;
 						if (op == 0x46FCu) {
 							/* MOVE.W #imm,SR: hot in games whose main loop enables IRQs */
+							if ((m68k_sched_loop_pc == 0) && m68k_matches_sched_loop(op_pc)) {
+								m68k_sched_loop_pc = op_pc;
+							}
 							m68k_set_sr(cpu, fast_fetch16(cpu));
 						} else if ((op & 0xFFF8u) == 0x4A28u) {
 							/* TST.B d16(An) */
@@ -3290,6 +4057,46 @@ void cps1_m68k_run(int max_cycles) {
 
 							cpu->a[7] = sp + 4;
 							cpu->pc = md_read32(sp);
+						} else if (op == 0x4E73u) {
+							m68k_rte(cpu);
+						} else if ((op & 0xFFF0u) == 0x4E40u) {
+							m68k_exception(cpu, 32 + (int)(op & 0xFu));
+						} else if ((op & 0xFFF0u) == 0x4E60u) {
+							if ((op & 8u) != 0) {
+								cpu->a[op & 7] = cpu->usp;
+							} else {
+								cpu->usp = cpu->a[op & 7];
+							}
+						} else if (op == 0x4EB9u) {
+							uint32_t target = fast_fetch32(cpu);
+							uint32_t sp = cpu->a[7] - 4;
+
+							cpu->a[7] = sp;
+							md_write32(sp, cpu->pc);
+							cpu->pc = target;
+						} else if (op == 0x4EBAu) {
+							uint32_t base = cpu->pc;
+							int16_t disp = (int16_t)fast_fetch16(cpu);
+							uint32_t sp = cpu->a[7] - 4;
+
+							cpu->a[7] = sp;
+							md_write32(sp, cpu->pc);
+							cpu->pc = base + (int32_t)disp;
+						} else if ((op & 0xFFF8u) == 0x4ED0u) {
+							cpu->pc = cpu->a[op & 7];
+						} else if ((op == 0x48E7u) && (md_read16(cpu->pc) == 0xFFFEu) && m68k_workram_range(cpu->a[7] - 60u, 60u)) {
+							(void)fast_fetch16(cpu);
+							m68k_movem_store_stack(cpu);
+						} else if ((op == 0x4CDFu) && (md_read16(cpu->pc) == 0x7FFFu) && m68k_workram_range(cpu->a[7], 60u)) {
+							(void)fast_fetch16(cpu);
+							m68k_movem_load_stack(cpu);
+						} else if (op == 0x487Au) {
+							uint32_t base = cpu->pc;
+							int16_t disp = (int16_t)fast_fetch16(cpu);
+							uint32_t sp = cpu->a[7] - 4;
+
+							cpu->a[7] = sp;
+							md_write32(sp, base + (int32_t)disp);
 						} else if ((op & 0xF1F8u) == 0x41E8u) {
 							/* LEA d16(An),Am */
 							int an = (op >> 9) & 7;

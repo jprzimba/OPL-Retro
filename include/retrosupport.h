@@ -15,6 +15,7 @@ typedef struct
 	char rootPrefix[48];
 	char console[RETRO_CONSOLE_NAME_MAX + 1];
 	char name[RETRO_GAME_NAME_MAX + 1];
+	char displayName[RETRO_GAME_NAME_MAX + 1];
 	char startup[RETRO_GAME_STARTUP_MAX + 1];
 	char path[RETRO_GAME_PATH_MAX + 1];
 	char extension[8];
