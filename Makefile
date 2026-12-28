@@ -1,5 +1,5 @@
 VERSION = 1
-SUBVERSION = 0
+SUBVERSION = 1
 PATCHLEVEL = 0
 EXTRAVERSION =
 
@@ -73,7 +73,7 @@ endif
 
 FRONTEND_OBJS = pad.o xparam.o fntsys.o renderman.o menusys.o OSDHistory.o system.o lang.o lang_internal.o config.o hdd.o dialogs.o \
 		dia.o ioman.o texcache.o themes.o supportbase.o bdmsupport.o ethsupport.o hddsupport.o zso.o lz4.o \
-		appsupport.o retrosupport.o retro_md.o retro_md_sound.o retro_m68k.o retro_md_ps2.o gui.o guigame.o vmc_groups.o textures.o opl.o atlas.o nbns.o httpclient.o gsm.o cheatman.o cheatconfig.o sound.o ps2cnf.o
+		appsupport.o retrosupport.o retro_md.o retro_md_sound.o retro_m68k.o retro_md_ps2.o retro_mame_ps2.o retro_cps1.o retro_cps1_video.o retro_cps1_m68k.o gui.o guigame.o vmc_groups.o textures.o opl.o atlas.o nbns.o httpclient.o gsm.o cheatman.o cheatconfig.o sound.o ps2cnf.o
 
 IOP_OBJS =	iomanx.o filexio.o ps2fs.o usbd.o bdmevent.o \
 		bdm.o bdmfs_fatfs.o usbmass_bd.o iLinkman.o IEEE1394_bd.o mx4sio_bd.o \
@@ -779,6 +779,18 @@ $(EE_OBJS_DIR)retro_m68k.o: core/megadrive/m68k.c | $(EE_OBJS_DIR)
 	$(EE_CC) $(EE_CFLAGS) -Os -fomit-frame-pointer -fno-strict-aliasing $(EE_INCS) -c $< -o $@
 
 $(EE_OBJS_DIR)retro_md_ps2.o: core/megadrive/md_ps2.c | $(EE_OBJS_DIR)
+	$(EE_CC) $(EE_CFLAGS) -O3 -fomit-frame-pointer $(EE_INCS) -c $< -o $@
+
+$(EE_OBJS_DIR)retro_cps1.o: core/mame/cps1.c core/mame/cps1.h | $(EE_OBJS_DIR)
+	$(EE_CC) $(EE_CFLAGS) -O2 -fomit-frame-pointer -fno-strict-aliasing $(EE_INCS) -c $< -o $@
+
+$(EE_OBJS_DIR)retro_cps1_video.o: core/mame/cps1_video.c core/mame/cps1.h | $(EE_OBJS_DIR)
+	$(EE_CC) $(EE_CFLAGS) -O2 -fomit-frame-pointer -fno-strict-aliasing $(EE_INCS) -c $< -o $@
+
+$(EE_OBJS_DIR)retro_cps1_m68k.o: core/mame/cps1_m68k.c core/mame/cps1.h | $(EE_OBJS_DIR)
+	$(EE_CC) $(EE_CFLAGS) -Os -fomit-frame-pointer -fno-strict-aliasing $(EE_INCS) -c $< -o $@
+
+$(EE_OBJS_DIR)retro_mame_ps2.o: core/mame/mame_ps2.c core/mame/mame.h core/mame/cps1.h | $(EE_OBJS_DIR)
 	$(EE_CC) $(EE_CFLAGS) -O3 -fomit-frame-pointer $(EE_INCS) -c $< -o $@
 
 $(EE_OBJS_DIR)%.o: $(EE_ASM_DIR)%.c | $(EE_OBJS_DIR)

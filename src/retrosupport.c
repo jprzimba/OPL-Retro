@@ -7,6 +7,7 @@
 #include "include/util.h"
 #include "include/ioman.h"
 #include "core/megadrive/megadrive.h"
+#include "core/mame/mame.h"
 
 #include <strings.h>
 #include <sys/stat.h>
@@ -21,6 +22,7 @@ typedef struct
 
 static const retro_console_t retroConsoles[] = {
 	{ "megadrive", { ".bin", ".md", ".smd", ".zip", ".rar", ".7z", NULL } },
+	{ "mame", { ".zip", ".rar", ".7z", NULL } },
 };
 
 #define RETRO_CONSOLE_COUNT (sizeof(retroConsoles) / sizeof(retroConsoles[0]))
@@ -342,6 +344,22 @@ static void retroLaunchItem(item_list_t* itemList, int id, config_set_t* configS
 
 	snprintf(romPath, sizeof(romPath), "%s", retroGames[id].path);
 	snprintf(lastPlayedBuf, sizeof(lastPlayedBuf), "%s", retroGames[id].startup);
+
+	if (strcmp(retroGames[id].console, "mame") == 0) {
+		const char* error;
+
+		LOG("RETROSUPPORT Launching built-in MAME emulator with ROM '%s'\n", romPath);
+		if (gRememberLastPlayed) {
+			configSetStr(configGetByType(CONFIG_LAST), "last_played", lastPlayedBuf);
+			saveConfig(CONFIG_LAST, 0);
+		}
+		result = mame_run(romPath);
+		error = mame_get_error();
+		if (result < 0) {
+			guiMsgBox((error != NULL && error[0] != '\0') ? error : _l(_STR_RETRO_ROM_ERROR), 0, NULL);
+		}
+		return;
+	}
 
 	LOG("RETROSUPPORT Launching built-in Mega Drive emulator with ROM '%s'\n", romPath);
 

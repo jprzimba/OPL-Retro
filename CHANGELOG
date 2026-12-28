@@ -8,6 +8,13 @@
 
 === Changelog ===
 
+==== Version 1.1.0 ====
+Based on Open PS2 Loader 1.2.0 Beta.
+
+RETRO:
+* Added a new MAME emulator core with initial video-only CPS1 support, starting with Cadillacs and Dinosaurs (dino).
+* Added MAME controls for six buttons, Start, coin/Select, and an R2-toggled diagnostics overlay with FPS, CPU and CPS1 video state.
+
 ==== Version 1.0.0 ====
 Based on Open PS2 Loader 1.2.0 Beta.
 
