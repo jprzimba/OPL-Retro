@@ -7,6 +7,7 @@
 #include "include/util.h"
 #include "include/ioman.h"
 #include "core/megadrive/megadrive.h"
+#include "core/mame/mame.h"
 
 #include <strings.h>
 #include <sys/stat.h>
@@ -21,6 +22,7 @@ typedef struct
 
 static const retro_console_t retroConsoles[] = {
 	{ "megadrive", { ".bin", ".md", ".smd", ".zip", ".rar", ".7z", NULL } },
+	{ "mame", { ".zip", ".rar", ".7z", NULL } },
 };
 
 #define RETRO_CONSOLE_COUNT (sizeof(retroConsoles) / sizeof(retroConsoles[0]))
@@ -233,6 +235,17 @@ static int retroUpdateItemList(item_list_t* itemList) {
 				snprintf(game->startup, sizeof(game->startup), "%s/%s", game->console, game->name);
 				snprintf(game->path, sizeof(game->path), "%s/%s", dirPath, entry->d_name);
 				snprintf(game->extension, sizeof(game->extension), "%s", &extension[1]);
+				{
+					const char* displayName = NULL;
+
+					if (strcmp(console->folder, "mame") == 0) {
+						displayName = mame_get_game_title(game->name);
+						if (displayName == NULL) {
+							displayName = mame_get_archive_title(game->path);
+						}
+					}
+					snprintf(game->displayName, sizeof(game->displayName), "%s", (displayName != NULL) ? displayName : game->name);
+				}
 
 				count++;
 			}
@@ -268,7 +281,7 @@ static char* retroGetItemName(item_list_t* itemList, int id) {
 	if (retroSelectedConsole < 0) {
 		return (char*)retroConsoles[id].folder;
 	}
-	return retroGames[id].name;
+	return retroGames[id].displayName;
 }
 
 static int retroGetItemNameLength(item_list_t* itemList, int id) {
@@ -343,6 +356,22 @@ static void retroLaunchItem(item_list_t* itemList, int id, config_set_t* configS
 	snprintf(romPath, sizeof(romPath), "%s", retroGames[id].path);
 	snprintf(lastPlayedBuf, sizeof(lastPlayedBuf), "%s", retroGames[id].startup);
 
+	if (strcmp(retroGames[id].console, "mame") == 0) {
+		const char* error;
+
+		LOG("RETROSUPPORT Launching built-in MAME emulator with ROM '%s'\n", romPath);
+		if (gRememberLastPlayed) {
+			configSetStr(configGetByType(CONFIG_LAST), "last_played", lastPlayedBuf);
+			saveConfig(CONFIG_LAST, 0);
+		}
+		result = mame_run(romPath);
+		error = mame_get_error();
+		if (result < 0) {
+			guiMsgBox((error != NULL && error[0] != '\0') ? error : _l(_STR_RETRO_ROM_ERROR), 0, NULL);
+		}
+		return;
+	}
+
 	LOG("RETROSUPPORT Launching built-in Mega Drive emulator with ROM '%s'\n", romPath);
 
 	if (gRememberLastPlayed) {
@@ -388,7 +417,7 @@ static config_set_t* retroGetConfig(item_list_t* itemList, int id) {
 	configRead(config);
 
 	configSetStr(config, CONFIG_ITEM_NAME, game->name);
-	configSetStr(config, CONFIG_ITEM_LONGNAME, game->name);
+	configSetStr(config, CONFIG_ITEM_LONGNAME, game->displayName);
 	configSetStr(config, CONFIG_ITEM_STARTUP, game->startup);
 	configSetStr(config, CONFIG_ITEM_MEDIA, "APP");
 	configSetStr(config, CONFIG_ITEM_FORMAT, "RETRO");

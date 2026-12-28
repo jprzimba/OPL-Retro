@@ -1,0 +1,189 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- MAME game titles extracted from MAME Arcade 0.174 DAT (libretro-database). -->
+<machines>
+	<machine name="1941" description="1941: Counter Attack (World 900227)"/>
+	<machine name="1941j" description="1941: Counter Attack (Japan)"/>
+	<machine name="1941r1" description="1941: Counter Attack (World)"/>
+	<machine name="1941u" description="1941: Counter Attack (USA 900227)"/>
+	<machine name="3wonders" description="Three Wonders (World 910520)"/>
+	<machine name="3wondersb" description="Three Wonders (bootleg)"/>
+	<machine name="3wondersh" description="Three Wonders (hack)"/>
+	<machine name="3wondersr1" description="Three Wonders (World 910513)"/>
+	<machine name="3wondersu" description="Three Wonders (USA 910520)"/>
+	<machine name="area88" description="Area 88 (Japan)"/>
+	<machine name="area88r" description="Area 88 (Japan Resale Ver.)"/>
+	<machine name="captcomm" description="Captain Commando (World 911202)"/>
+	<machine name="captcommb" description="Captain Commando (bootleg)"/>
+	<machine name="captcommj" description="Captain Commando (Japan 911202)"/>
+	<machine name="captcommjr1" description="Captain Commando (Japan 910928)"/>
+	<machine name="captcommr1" description="Captain Commando (World 911014)"/>
+	<machine name="captcommu" description="Captain Commando (USA 910928)"/>
+	<machine name="cawing" description="Carrier Air Wing (World 901012)"/>
+	<machine name="cawingj" description="U.S. Navy (Japan 901012)"/>
+	<machine name="cawingr1" description="Carrier Air Wing (World 901009)"/>
+	<machine name="cawingu" description="Carrier Air Wing (USA 901012)"/>
+	<machine name="chikij" description="Chiki Chiki Boys (Japan 900619)"/>
+	<machine name="cworld2j" description="Adventure Quiz Capcom World 2 (Japan 920611)"/>
+	<machine name="cworld2ja" description="Adventure Quiz Capcom World 2 (Japan 920611, B-Board 90629B-3, no battery)"/>
+	<machine name="cworld2jb" description="Adventure Quiz Capcom World 2 (Japan 920611, B-Board 91634B-2)"/>
+	<machine name="daimakai" description="Daimakaimura (Japan)"/>
+	<machine name="daimakair" description="Daimakaimura (Japan Resale Ver.)"/>
+	<machine name="dino" description="Cadillacs and Dinosaurs (World 930201)"/>
+	<machine name="dinohunt" description="Dinosaur Hunter (Chinese bootleg of Cadillacs and Dinosaurs)"/>
+	<machine name="dinoj" description="Cadillacs: Kyouryuu Shin Seiki (Japan 930201)"/>
+	<machine name="dinou" description="Cadillacs and Dinosaurs (USA 930201)"/>
+	<machine name="dynwar" description="Dynasty Wars (USA, B-Board 89624B-?)"/>
+	<machine name="dynwara" description="Dynasty Wars (USA, B-Board 88622B-3)"/>
+	<machine name="dynwarj" description="Tenchi wo Kurau (Japan)"/>
+	<machine name="dynwarjr" description="Tenchi wo Kurau (Japan Resale Ver.)"/>
+	<machine name="ffight" description="Final Fight (World, set 1)"/>
+	<machine name="ffighta" description="Final Fight (World, set 2)"/>
+	<machine name="ffightj" description="Final Fight (Japan)"/>
+	<machine name="ffightj1" description="Final Fight (Japan 900112)"/>
+	<machine name="ffightj2" description="Final Fight (Japan 900305)"/>
+	<machine name="ffightj3" description="Final Fight (Japan 900613)"/>
+	<machine name="ffightjh" description="Street Smart / Final Fight (Japan, hack)"/>
+	<machine name="ffightu" description="Final Fight (USA, set 1)"/>
+	<machine name="ffightu1" description="Final Fight (USA, set 2)"/>
+	<machine name="ffightua" description="Final Fight (USA 900112)"/>
+	<machine name="ffightub" description="Final Fight (USA 900424)"/>
+	<machine name="ffightuc" description="Final Fight (USA 900613)"/>
+	<machine name="forgottn" description="Forgotten Worlds (World, newer)"/>
+	<machine name="forgottna" description="Forgotten Worlds (World)"/>
+	<machine name="forgottnu" description="Forgotten Worlds (USA, B-Board 88621B-2, Rev. C)"/>
+	<machine name="forgottnu1" description="Forgotten Worlds (USA, B-Board 88618B-2, Rev. C)"/>
+	<machine name="forgottnua" description="Forgotten Worlds (USA, B-Board 88618B-2, Rev. A)"/>
+	<machine name="forgottnuaa" description="Forgotten Worlds (USA, B-Board 88618B-2, Rev. AA)"/>
+	<machine name="ganbare" description="Ganbare! Marine Kun (Japan 2K0411)"/>
+	<machine name="ghouls" description="Ghouls'n Ghosts (World)"/>
+	<machine name="ghoulsu" description="Ghouls'n Ghosts (USA)"/>
+	<machine name="knights" description="Knights of the Round (World 911127)"/>
+	<machine name="knightsj" description="Knights of the Round (Japan 911127, B-Board 91634B-2)"/>
+	<machine name="knightsja" description="Knights of the Round (Japan 911127, B-Board 89625B-1)"/>
+	<machine name="knightsu" description="Knights of the Round (USA 911127)"/>
+	<machine name="kod" description="The King of Dragons (World 910805)"/>
+	<machine name="kodj" description="The King of Dragons (Japan 910805, B-Board 90629B-3)"/>
+	<machine name="kodja" description="The King of Dragons (Japan 910805, B-Board 89625B-1)"/>
+	<machine name="kodr1" description="The King of Dragons (World 910711)"/>
+	<machine name="kodu" description="The King of Dragons (USA 910910)"/>
+	<machine name="lostwrld" description="Lost Worlds (Japan)"/>
+	<machine name="lostwrldo" description="Lost Worlds (Japan Old Ver.)"/>
+	<machine name="mbomberj" description="Muscle Bomber: The Body Explosion (Japan 930713)"/>
+	<machine name="mbombrd" description="Muscle Bomber Duo: Ultimate Team Battle (World 931206)"/>
+	<machine name="mbombrdj" description="Muscle Bomber Duo: Heat Up Warriors (Japan 931206)"/>
+	<machine name="megaman" description="Mega Man: The Power Battle (CPS1, USA 951006)"/>
+	<machine name="megamana" description="Mega Man: The Power Battle (CPS1, Asia 951006)"/>
+	<machine name="mercs" description="Mercs (World 900302)"/>
+	<machine name="mercsj" description="Senjou no Ookami II (Japan 900302)"/>
+	<machine name="mercsu" description="Mercs (USA 900608)"/>
+	<machine name="mercsur1" description="Mercs (USA 900302)"/>
+	<machine name="msword" description="Magic Sword: Heroic Fantasy (World 900725)"/>
+	<machine name="mswordj" description="Magic Sword: Heroic Fantasy (Japan 900623)"/>
+	<machine name="mswordr1" description="Magic Sword: Heroic Fantasy (World 900623)"/>
+	<machine name="mswordu" description="Magic Sword: Heroic Fantasy (USA 900725)"/>
+	<machine name="mtwins" description="Mega Twins (World 900619)"/>
+	<machine name="nemo" description="Nemo (World 901130)"/>
+	<machine name="nemoj" description="Nemo (Japan 901120)"/>
+	<machine name="nemor1" description="Nemo (World 901109)"/>
+	<machine name="pang3" description="Pang! 3 (Euro 950601)"/>
+	<machine name="pang3b" description="Pang! 3 (bootleg)"/>
+	<machine name="pang3j" description="Pang! 3: Kaitou Tachi no Karei na Gogo (Japan 950511)"/>
+	<machine name="pang3r1" description="Pang! 3 (Euro 950511)"/>
+	<machine name="pnickj" description="Pnickies (Japan 940608)"/>
+	<machine name="pokonyan" description="Pokonyan! Balloon (Japan 940322)"/>
+	<machine name="punisher" description="The Punisher (World 930422)"/>
+	<machine name="punisherbz" description="Biaofeng Zhanjing (Chinese bootleg of The Punisher)"/>
+	<machine name="punisherh" description="The Punisher (Hispanic 930422)"/>
+	<machine name="punisherj" description="The Punisher (Japan 930422)"/>
+	<machine name="punisheru" description="The Punisher (USA 930422)"/>
+	<machine name="qad" description="Quiz &amp; Dragons: Capcom Quiz Game (USA 920701)"/>
+	<machine name="qadjr" description="Quiz &amp; Dragons: Capcom Quiz Game (Japan Resale Ver. 940921)"/>
+	<machine name="qtono2j" description="Quiz Tonosama no Yabou 2: Zenkoku-ban (Japan 950123)"/>
+	<machine name="rockmanj" description="Rockman: The Power Battle (CPS1, Japan 950922)"/>
+	<machine name="sf2" description="Street Fighter II: The World Warrior (World 910522)"/>
+	<machine name="sf2acc" description="Street Fighter II': Champion Edition (Accelerator!, bootleg, set 1)"/>
+	<machine name="sf2acca" description="Street Fighter II': Champion Edition (Accelerator!, bootleg, set 2)"/>
+	<machine name="sf2accp2" description="Street Fighter II': Champion Edition (Accelerator Pt.II, bootleg)"/>
+	<machine name="sf2amf" description="Street Fighter II': Champion Edition (Alpha Magic-F, bootleg)"/>
+	<machine name="sf2amf2" description="Street Fighter II': Champion Edition (L735 Test Rom, bootleg)"/>
+	<machine name="sf2bhh" description="Street Fighter II': Champion Edition (Hung Hsi, bootleg)"/>
+	<machine name="sf2ce" description="Street Fighter II': Champion Edition (World 920513)"/>
+	<machine name="sf2ceblp" description="Street Fighter II': Champion Edition (protected bootleg on non-dash board)"/>
+	<machine name="sf2cebltw" description="Street Fighter II': Champion Edition ('Taiwan' bootleg with PAL)"/>
+	<machine name="sf2ceea" description="Street Fighter II': Champion Edition (World 920313)"/>
+	<machine name="sf2ceja" description="Street Fighter II': Champion Edition (Japan 920322)"/>
+	<machine name="sf2cejb" description="Street Fighter II': Champion Edition (Japan 920513)"/>
+	<machine name="sf2cejc" description="Street Fighter II': Champion Edition (Japan 920803)"/>
+	<machine name="sf2ceua" description="Street Fighter II': Champion Edition (USA 920313)"/>
+	<machine name="sf2ceub" description="Street Fighter II': Champion Edition (USA 920513)"/>
+	<machine name="sf2ceuc" description="Street Fighter II': Champion Edition (USA 920803)"/>
+	<machine name="sf2dkot2" description="Street Fighter II': Champion Edition (Double K.O. Turbo II, bootleg)"/>
+	<machine name="sf2dongb" description="Street Fighter II': Champion Edition (Dongfang Bubai protection, bootleg)"/>
+	<machine name="sf2eb" description="Street Fighter II: The World Warrior (World 910214)"/>
+	<machine name="sf2ebbl" description="Street Fighter II: The World Warrior (TAB Austria, bootleg, set 1)"/>
+	<machine name="sf2ebbl2" description="Street Fighter II: The World Warrior (TAB Austria, bootleg, set 3)"/>
+	<machine name="sf2ebbl3" description="Street Fighter II: The World Warrior (TAB Austria, bootleg, set 4)"/>
+	<machine name="sf2ed" description="Street Fighter II: The World Warrior (World 910318)"/>
+	<machine name="sf2ee" description="Street Fighter II: The World Warrior (World 910228)"/>
+	<machine name="sf2hf" description="Street Fighter II': Hyper Fighting (World 921209)"/>
+	<machine name="sf2hfj" description="Street Fighter II' Turbo: Hyper Fighting (Japan 921209)"/>
+	<machine name="sf2hfu" description="Street Fighter II': Hyper Fighting (USA 921209)"/>
+	<machine name="sf2j" description="Street Fighter II: The World Warrior (Japan 911210)"/>
+	<machine name="sf2ja" description="Street Fighter II: The World Warrior (Japan 910214)"/>
+	<machine name="sf2jc" description="Street Fighter II: The World Warrior (Japan 910306)"/>
+	<machine name="sf2jf" description="Street Fighter II: The World Warrior (Japan 910411)"/>
+	<machine name="sf2jh" description="Street Fighter II: The World Warrior (Japan 910522)"/>
+	<machine name="sf2jl" description="Street Fighter II: The World Warrior (Japan 920312)"/>
+	<machine name="sf2koryu" description="Street Fighter II': Champion Edition (Xiang Long, Chinese bootleg)"/>
+	<machine name="sf2m10" description="Street Fighter II': Champion Edition (M10, bootleg)"/>
+	<machine name="sf2m2" description="Street Fighter II': Champion Edition (M2, bootleg)"/>
+	<machine name="sf2m3" description="Street Fighter II': Champion Edition (M3, bootleg)"/>
+	<machine name="sf2m4" description="Street Fighter II': Champion Edition (M4, bootleg)"/>
+	<machine name="sf2m5" description="Street Fighter II': Champion Edition (M5, bootleg)"/>
+	<machine name="sf2m6" description="Street Fighter II': Champion Edition (M6, bootleg)"/>
+	<machine name="sf2m7" description="Street Fighter II': Champion Edition (M7, bootleg)"/>
+	<machine name="sf2m8" description="Street Fighter II': Champion Edition (M8, bootleg)"/>
+	<machine name="sf2qp1" description="Street Fighter II: The World Warrior (Quicken Pt-I, bootleg)"/>
+	<machine name="sf2rb" description="Street Fighter II': Champion Edition (Rainbow, bootleg, set 1)"/>
+	<machine name="sf2rb2" description="Street Fighter II': Champion Edition (Rainbow, bootleg, set 2)"/>
+	<machine name="sf2rb3" description="Street Fighter II': Champion Edition (Rainbow, bootleg, set 3)"/>
+	<machine name="sf2red" description="Street Fighter II': Champion Edition (Red Wave, bootleg)"/>
+	<machine name="sf2rk" description="Street Fighter II: The World Warrior (RK, bootleg)"/>
+	<machine name="sf2stt" description="Street Fighter II: The World Warrior (TAB Austria, bootleg, set 2)"/>
+	<machine name="sf2thndr" description="Street Fighter II: The World Warrior (Thunder Edition, bootleg)"/>
+	<machine name="sf2ua" description="Street Fighter II: The World Warrior (USA 910206)"/>
+	<machine name="sf2ub" description="Street Fighter II: The World Warrior (USA 910214)"/>
+	<machine name="sf2uc" description="Street Fighter II: The World Warrior (USA 910306)"/>
+	<machine name="sf2ud" description="Street Fighter II: The World Warrior (USA 910318)"/>
+	<machine name="sf2ue" description="Street Fighter II: The World Warrior (USA 910228)"/>
+	<machine name="sf2uf" description="Street Fighter II: The World Warrior (USA 910411)"/>
+	<machine name="sf2ug" description="Street Fighter II: The World Warrior (USA 910522, Rev. G)"/>
+	<machine name="sf2ui" description="Street Fighter II: The World Warrior (USA 910522, Rev. I)"/>
+	<machine name="sf2uk" description="Street Fighter II: The World Warrior (USA 911101)"/>
+	<machine name="sf2v004" description="Street Fighter II': Champion Edition (V004, bootleg)"/>
+	<machine name="sf2yyc" description="Street Fighter II': Champion Edition (YYC, bootleg)"/>
+	<machine name="slammast" description="Saturday Night Slam Masters (World 930713)"/>
+	<machine name="slammastu" description="Saturday Night Slam Masters (USA 930713)"/>
+	<machine name="strider" description="Strider (USA, B-Board 89624B-2)"/>
+	<machine name="striderj" description="Strider Hiryu (Japan)"/>
+	<machine name="striderjr" description="Strider Hiryu (Japan Resale Ver.)"/>
+	<machine name="striderua" description="Strider (USA, B-Board 89624B-3)"/>
+	<machine name="strideruc" description="Strider (USA, B-Board 90629B-3, buggy Street Fighter II conversion)"/>
+	<machine name="unsquad" description="U.N. Squadron (USA)"/>
+	<machine name="varth" description="Varth: Operation Thunderstorm (World 920714)"/>
+	<machine name="varthj" description="Varth: Operation Thunderstorm (Japan 920714)"/>
+	<machine name="varthjr" description="Varth: Operation Thunderstorm (Japan Resale Ver. 920714)"/>
+	<machine name="varthr1" description="Varth: Operation Thunderstorm (World 920612)"/>
+	<machine name="varthu" description="Varth: Operation Thunderstorm (USA 920612)"/>
+	<machine name="willow" description="Willow (World)"/>
+	<machine name="willowj" description="Willow (Japan)"/>
+	<machine name="willowu" description="Willow (USA)"/>
+	<machine name="willowuo" description="Willow (USA Old Ver.)"/>
+	<machine name="wof" description="Warriors of Fate (World 921031)"/>
+	<machine name="wofa" description="Sangokushi II (Asia 921005)"/>
+	<machine name="wofhfh" description="Huo Feng Huang (Chinese bootleg of Sangokushi II)"/>
+	<machine name="wofj" description="Tenchi wo Kurau II: Sekiheki no Tatakai (Japan 921031)"/>
+	<machine name="wofr1" description="Warriors of Fate (World 921002)"/>
+	<machine name="wofu" description="Warriors of Fate (USA 921031)"/>
+	<machine name="wonder3" description="Wonder 3 (Japan 910520)"/>
+</machines>
