@@ -1676,7 +1676,7 @@ static void exec_op(M68K* cpu, uint16_t op, uint32_t op_pc) {
 	(void)op_pc;
 }
 
-void m68k_reset(void) {
+void cps1_m68k_reset(void) {
 	M68K* cpu = &g_cps1.cpu;
 	for (int i = 0; i < 8; i++) {
 		cpu->d[i] = 0;
@@ -1696,7 +1696,7 @@ void m68k_reset(void) {
 	cpu->fault_opcode = 0;
 }
 
-void m68k_set_irq(int level) {
+void cps1_m68k_set_irq(int level) {
 	M68K* cpu = &g_cps1.cpu;
 	if (level > cpu->pending_irq) {
 		cpu->pending_irq = level;
@@ -2919,7 +2919,7 @@ static int m68k_fast_jump_target(M68K* cpu, uint16_t op, uint32_t* target) {
  * and runs ~60 68k instructions per emitted record. The code sequence is
  * matched against a signature before use, so this is safe for other code. */
 
-void m68k_run(int max_cycles) {
+void cps1_m68k_run(int max_cycles) {
 	M68K* cpu = &g_cps1.cpu;
 	cpu->cycles = 0;
 

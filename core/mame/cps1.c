@@ -381,7 +381,7 @@ void cps1_reset(void) {
 	g_cps1.fault = 0;
 
 	cps1_video_reset();
-	m68k_reset();
+	cps1_m68k_reset();
 }
 
 void cps1_run_frame(void) {
@@ -389,9 +389,9 @@ void cps1_run_frame(void) {
 		if (line == CPS1_VBLANK_LINE) {
 			cps1_update_video_bases();
 			cps1_latch_sprites();
-			m68k_set_irq(2);
+			cps1_m68k_set_irq(2);
 		}
-		m68k_run(CPS1_CPU_CYCLES_PER_LINE);
+		cps1_m68k_run(CPS1_CPU_CYCLES_PER_LINE);
 		if (g_cps1.cpu.fault) {
 			g_cps1.fault = 1;
 			break;

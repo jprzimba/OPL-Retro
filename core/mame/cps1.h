@@ -103,9 +103,9 @@ void cps1_write8(uint32_t address, uint8_t value);
 void cps1_write16(uint32_t address, uint16_t value);
 void cps1_write32(uint32_t address, uint32_t value);
 
-void m68k_reset(void);
-void m68k_set_irq(int level);
-void m68k_run(int max_cycles);
+void cps1_m68k_reset(void);
+void cps1_m68k_set_irq(int level);
+void cps1_m68k_run(int max_cycles);
 
 /* ROM set loading (currently the CPS1 QSound dino set) */
 uint32_t cps1_crc32(const uint8_t* data, uint32_t size);
