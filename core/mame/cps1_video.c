@@ -42,8 +42,6 @@ static uint8_t cps1_fg_prio[CPS1_SCREEN_WIDTH * CPS1_SCREEN_HEIGHT];
 static uint32_t cps1_spread4[256];
 static int cps1_spread4_ready;
 static uint8_t cps1_pri_table[4][16];
-static int cps1_pri_active;
-static int cps1_pri_cleared;
 /* Per-tile blank (all pen 15) cache: 2 bits per tile code (0 unknown, 1 blank, 2 opaque data). */
 static uint8_t cps1_blank_cache_l1[0x20000 / 4];
 static uint8_t cps1_blank_cache_l2[0x08000 / 4];
@@ -536,11 +534,6 @@ static void cps1_draw_tilemap(int layer, int prepare_high, uint16_t* framebuffer
 					uint16_t pri_reg = g_cps1.cps_b_regs[cps1_priority_index[group]];
 
 					if (pri_reg != 0) {
-						if (!cps1_pri_cleared) {
-							memset(cps1_fg_prio, 0, sizeof(cps1_fg_prio));
-							cps1_pri_cleared = 1;
-						}
-						cps1_pri_active = 1;
 						desc->pri_tbl = cps1_pri_table[group];
 					}
 				}
@@ -711,7 +704,7 @@ static void cps1_draw_sprite_tile(int code, int color, int flipx, int flipy, int
 		int dy = sy + py;
 		const uint8_t* gfx_row = gfx + (uint32_t)code * 128u + (uint32_t)y * 8u;
 		uint16_t* dst_row = framebuffer + (size_t)dy * (size_t)stride;
-		const uint8_t* pri_row = cps1_fg_prio + (size_t)dy * CPS1_SCREEN_WIDTH;
+		uint8_t* pri_row = cps1_fg_prio + (size_t)dy * CPS1_SCREEN_WIDTH;
 		int og0 = px0 >> 3;
 		int og1 = (px1 - 1) >> 3;
 
@@ -730,36 +723,31 @@ static void cps1_draw_sprite_tile(int code, int color, int flipx, int flipy, int
 			}
 			if ((j0 == 0) && (j1 == 8)) {
 				uint16_t* dst = dst_row + gx;
-				const uint8_t* pri = pri_row + gx;
+				uint8_t* pri = pri_row + gx;
 
-				if (!cps1_pri_active) {
-					for (int x = 0; x < 8; x++) {
-						uint32_t pen = packed & 0xFu;
+				for (int x = 0; x < 8; x++) {
+					uint32_t pen = packed & 0xFu;
 
-						packed >>= 4;
-						if (pen != 15u) {
+					packed >>= 4;
+					if (pen != 15u) {
+						if (pri[x] == 0) {
 							dst[x] = palette[pen];
 						}
-					}
-				} else {
-					for (int x = 0; x < 8; x++) {
-						uint32_t pen = packed & 0xFu;
-
-						packed >>= 4;
-						if ((pen != 15u) && (pri[x] == 0)) {
-							dst[x] = palette[pen];
-						}
+						pri[x] = 31;
 					}
 				}
 			} else {
 				uint16_t* dst = dst_row + gx;
-				const uint8_t* pri = pri_row + gx;
+				uint8_t* pri = pri_row + gx;
 
 				for (int x = j0; x < j1; x++) {
 					uint32_t pen = (packed >> (4 * x)) & 0xFu;
 
-					if ((pen != 15u) && (!cps1_pri_active || (pri[x] == 0))) {
-						dst[x] = palette[pen];
+					if (pen != 15u) {
+						if (pri[x] == 0) {
+							dst[x] = palette[pen];
+						}
+						pri[x] = 31;
 					}
 				}
 			}
@@ -829,8 +817,7 @@ void cps1_render_frame(uint16_t* framebuffer, int stride) {
 	cps1_init_spread_table();
 	pair_ok = ((((uintptr_t)framebuffer) & 3u) == 0) && ((stride & 1) == 0);
 	cps1_update_video_bases();
-	cps1_pri_active = 0;
-	cps1_pri_cleared = 0;
+	memset(cps1_fg_prio, 0, sizeof(cps1_fg_prio));
 
 	background = g_cps1.palette_rgb[0xBFF];
 	{

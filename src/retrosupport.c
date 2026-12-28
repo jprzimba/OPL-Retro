@@ -236,7 +236,10 @@ static int retroUpdateItemList(item_list_t* itemList) {
 					const char* displayName = NULL;
 
 					if (strcmp(console->folder, "mame") == 0) {
-						displayName = mame_get_game_title(game->name);
+						displayName = mame_get_archive_title(game->path);
+						if (displayName == NULL) {
+							displayName = mame_get_game_title(game->name);
+						}
 					}
 					snprintf(game->displayName, sizeof(game->displayName), "%s", (displayName != NULL) ? displayName : game->name);
 				}

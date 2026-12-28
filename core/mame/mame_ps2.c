@@ -222,6 +222,107 @@ static struct archive* mame_archive_open(const char* path, mame_archive_io_t* io
 	return a;
 }
 
+static int mame_archive_entry_has_stem(const char* entry_name, const char* stem) {
+	const char* base = entry_name;
+	const char* p;
+	size_t i;
+
+	if (entry_name == NULL) {
+		return 0;
+	}
+	for (p = entry_name; *p != '\0'; p++) {
+		if ((*p == '/') || (*p == '\\')) {
+			base = p + 1;
+		}
+	}
+	for (i = 0; stem[i] != '\0'; i++) {
+		char c = base[i];
+
+		if (c == '\0') {
+			return 0;
+		}
+		if ((c >= 'A') && (c <= 'Z')) {
+			c = (char)(c - 'A' + 'a');
+		}
+		if (c != stem[i]) {
+			return 0;
+		}
+	}
+	return (base[i] == '\0') || (base[i] == '.');
+}
+
+const char* mame_get_archive_title(const char* archive_path) {
+	struct archive* a;
+	struct archive_entry* entry;
+	mame_archive_io_t* io = &mame_archive_io;
+	unsigned int seen = 0;
+	int result;
+
+	if (archive_path == NULL) {
+		return NULL;
+	}
+	a = mame_archive_open(archive_path, io);
+	if (a == NULL) {
+		return NULL;
+	}
+	while (1) {
+		result = archive_read_next_header(a, &entry);
+		if ((result != ARCHIVE_OK) && (result != ARCHIVE_WARN)) {
+			break;
+		}
+		if (archive_entry_filetype(entry) == AE_IFDIR) {
+			continue;
+		}
+		{
+			const char* name = archive_entry_pathname(entry);
+
+			if (mame_archive_entry_has_stem(name, "cde_21a")) {
+				seen |= 1u << 0;
+			} else if (mame_archive_entry_has_stem(name, "cde_22a")) {
+				seen |= 1u << 1;
+			} else if (mame_archive_entry_has_stem(name, "cde_23a")) {
+				seen |= 1u << 2;
+			} else if (mame_archive_entry_has_stem(name, "cdu_21a")) {
+				seen |= 1u << 3;
+			} else if (mame_archive_entry_has_stem(name, "cdu_22a")) {
+				seen |= 1u << 4;
+			} else if (mame_archive_entry_has_stem(name, "cdu_23a")) {
+				seen |= 1u << 5;
+			} else if (mame_archive_entry_has_stem(name, "cdt_21")) {
+				seen |= 1u << 6;
+			} else if (mame_archive_entry_has_stem(name, "cdt_22")) {
+				seen |= 1u << 7;
+			} else if (mame_archive_entry_has_stem(name, "cdt_23")) {
+				seen |= 1u << 8;
+			} else if (mame_archive_entry_has_stem(name, "cdj_21a")) {
+				seen |= 1u << 9;
+			} else if (mame_archive_entry_has_stem(name, "cdj_22a")) {
+				seen |= 1u << 10;
+			} else if (mame_archive_entry_has_stem(name, "cdj_23a")) {
+				seen |= 1u << 11;
+			}
+		}
+		if ((seen & 0x007u) == 0x007u) {
+			mame_archive_release(a, io);
+			return mame_get_game_title("dino");
+		}
+		if ((seen & 0x038u) == 0x038u) {
+			mame_archive_release(a, io);
+			return mame_get_game_title("dinou");
+		}
+		if ((seen & 0x1C0u) == 0x1C0u) {
+			mame_archive_release(a, io);
+			return mame_get_game_title("dinoa");
+		}
+		if ((seen & 0xE00u) == 0xE00u) {
+			mame_archive_release(a, io);
+			return mame_get_game_title("dinoj");
+		}
+	}
+	mame_archive_release(a, io);
+	return NULL;
+}
+
 static int mame_load_romset(const char* path) {
 	struct archive* a;
 	struct archive_entry* entry;

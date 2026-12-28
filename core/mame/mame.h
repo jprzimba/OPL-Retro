@@ -10,4 +10,7 @@ const char* mame_get_error(void);
 /* Returns the display title for a supported MAME ROM set name, or NULL. */
 const char* mame_get_game_title(const char* rom_name);
 
+/* Identifies a supported MAME ROM set from the archive contents and returns its display title, or NULL. */
+const char* mame_get_archive_title(const char* archive_path);
+
 #endif
