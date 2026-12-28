@@ -34,51 +34,8 @@ static mame_archive_io_t mame_archive_io;
 static uint16_t mame_framebuffer[MAME_FB_TEX_WIDTH * MAME_FB_TEX_HEIGHT] __attribute__((aligned(64)));
 static char mame_last_error[256];
 
-typedef struct
-{
-	const char* set;
-	const char* title;
-} mame_title_entry_t;
-
-static const mame_title_entry_t mame_titles[] = {
-	{ "dino", "Cadillacs and Dinosaurs (World 930201)" },
-	{ "dinou", "Cadillacs and Dinosaurs (USA 930201)" },
-	{ "dinoa", "Cadillacs and Dinosaurs (Asia TW 930223)" },
-	{ "dinoj", "Cadillacs: Kyouryuu Shin Seiki (Japan 930201)" },
-	{ "dinohunt", "Dinosaur Hunter (Chinese bootleg of Cadillacs and Dinosaurs)" },
-};
-
 const char* mame_get_error(void) {
 	return mame_last_error;
-}
-
-const char* mame_get_game_title(const char* rom_name) {
-	if (rom_name == NULL) {
-		return NULL;
-	}
-	for (size_t i = 0; i < (sizeof(mame_titles) / sizeof(mame_titles[0])); i++) {
-		const char* a = rom_name;
-		const char* b = mame_titles[i].set;
-
-		while ((*a != '\0') && (*b != '\0')) {
-			char ca = *a++;
-			char cb = *b++;
-
-			if ((ca >= 'A') && (ca <= 'Z')) {
-				ca = (char)(ca - 'A' + 'a');
-			}
-			if ((cb >= 'A') && (cb <= 'Z')) {
-				cb = (char)(cb - 'A' + 'a');
-			}
-			if (ca != cb) {
-				break;
-			}
-		}
-		if ((*a == '\0') && (*b == '\0')) {
-			return mame_titles[i].title;
-		}
-	}
-	return NULL;
 }
 
 static int mame_path_ends_with_ci(const char* path, const char* suffix) {

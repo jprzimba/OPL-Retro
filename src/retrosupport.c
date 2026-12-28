@@ -232,20 +232,20 @@ static int retroUpdateItemList(item_list_t* itemList) {
 				snprintf(game->console, sizeof(game->console), "%s", console->folder);
 				memcpy(game->name, entry->d_name, nameLen);
 				game->name[nameLen] = '\0';
+				snprintf(game->startup, sizeof(game->startup), "%s/%s", game->console, game->name);
+				snprintf(game->path, sizeof(game->path), "%s/%s", dirPath, entry->d_name);
+				snprintf(game->extension, sizeof(game->extension), "%s", &extension[1]);
 				{
 					const char* displayName = NULL;
 
 					if (strcmp(console->folder, "mame") == 0) {
-						displayName = mame_get_archive_title(game->path);
+						displayName = mame_get_game_title(game->name);
 						if (displayName == NULL) {
-							displayName = mame_get_game_title(game->name);
+							displayName = mame_get_archive_title(game->path);
 						}
 					}
 					snprintf(game->displayName, sizeof(game->displayName), "%s", (displayName != NULL) ? displayName : game->name);
 				}
-				snprintf(game->startup, sizeof(game->startup), "%s/%s", game->console, game->name);
-				snprintf(game->path, sizeof(game->path), "%s/%s", dirPath, entry->d_name);
-				snprintf(game->extension, sizeof(game->extension), "%s", &extension[1]);
 
 				count++;
 			}

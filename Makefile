@@ -73,7 +73,7 @@ endif
 
 FRONTEND_OBJS = pad.o xparam.o fntsys.o renderman.o menusys.o OSDHistory.o system.o lang.o lang_internal.o config.o hdd.o dialogs.o \
 		dia.o ioman.o texcache.o themes.o supportbase.o bdmsupport.o ethsupport.o hddsupport.o zso.o lz4.o \
-		appsupport.o retrosupport.o retro_md.o retro_md_sound.o retro_m68k.o retro_md_ps2.o retro_mame_ps2.o retro_cps1.o retro_cps1_rom.o retro_cps1_video.o retro_cps1_m68k.o gui.o guigame.o vmc_groups.o textures.o opl.o atlas.o nbns.o httpclient.o gsm.o cheatman.o cheatconfig.o sound.o ps2cnf.o
+		appsupport.o retrosupport.o retro_md.o retro_md_sound.o retro_m68k.o retro_md_ps2.o retro_mame_ps2.o retro_mame_titles.o mame_xml.o retro_cps1.o retro_cps1_rom.o retro_cps1_video.o retro_cps1_m68k.o gui.o guigame.o vmc_groups.o textures.o opl.o atlas.o nbns.o httpclient.o gsm.o cheatman.o cheatconfig.o sound.o ps2cnf.o
 
 IOP_OBJS =	iomanx.o filexio.o ps2fs.o usbd.o bdmevent.o \
 		bdm.o bdmfs_fatfs.o usbmass_bd.o iLinkman.o IEEE1394_bd.o mx4sio_bd.o \
@@ -724,6 +724,9 @@ $(EE_ASM_DIR)icon_sys_C.c: misc/icon_C.sys | $(EE_ASM_DIR)
 $(EE_ASM_DIR)conf_theme_OPL.c: misc/conf_theme_OPL.cfg | $(EE_ASM_DIR)
 	$(BIN2C) $< $@ $(*F)_cfg
 
+$(EE_ASM_DIR)mame_xml.c: core/mame/mame.xml | $(EE_ASM_DIR)
+	$(BIN2C) $< $@ mame_xml
+
 $(EE_ASM_DIR)boot.c: audio/boot.adp | $(EE_ASM_DIR)
 	$(BIN2C) $< $@ $(*F)_adp
 
@@ -795,6 +798,9 @@ $(EE_OBJS_DIR)retro_cps1_m68k.o: core/mame/cps1_m68k.c core/mame/cps1.h | $(EE_O
 
 $(EE_OBJS_DIR)retro_mame_ps2.o: core/mame/mame_ps2.c core/mame/mame.h core/mame/cps1.h | $(EE_OBJS_DIR)
 	$(EE_CC) $(EE_CFLAGS) -O3 -fomit-frame-pointer $(EE_INCS) -c $< -o $@
+
+$(EE_OBJS_DIR)retro_mame_titles.o: core/mame/mame_titles.c core/mame/mame.h | $(EE_OBJS_DIR)
+	$(EE_CC) $(EE_CFLAGS) -O2 -fomit-frame-pointer $(EE_INCS) -c $< -o $@
 
 $(EE_OBJS_DIR)%.o: $(EE_ASM_DIR)%.c | $(EE_OBJS_DIR)
 	$(EE_CC) $(EE_CFLAGS) $(EE_INCS) -c $< -o $@

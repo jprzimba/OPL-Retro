@@ -15,6 +15,8 @@ Source files:
 - `core/mame/cps1_video.c` - CPS-A/CPS-B, palette, tilemaps, sprites and RGB555 output
 - `core/mame/cps1_rom.c` - archived ROM matching and loading
 - `core/mame/mame_ps2.c` - PS2 integration (archive loading and video output)
+- `core/mame/mame_titles.c` - MAME game title lookup from the bundled XML database
+- `core/mame/mame.xml` - CPS1 game title database extracted from the MAME Arcade XML database
 - `core/mame/cps1.h` - CPS1 machine state and internal APIs
 - `core/mame/mame.h` - API used by the RETRO tab
 

@@ -14,7 +14,7 @@ Based on Open PS2 Loader 1.2.0 Beta.
 - Added MAME controls for six buttons, Start, coin/Select, and an R2-toggled diagnostics overlay with FPS, CPU and CPS1 video state.
 - Fixed CPS1 visible-area cropping and graphics bitplane decoding, and optimized CPS1 tilemap/sprite rendering and 68000 CPU fast paths for PS2 performance.
 - Fixed CPS1 sprite ordering and CPS-B foreground tile priority masks so barrels, doors, walls and building fronts correctly occlude characters.
-- MAME game list now identifies supported ROM sets from the archive contents and shows game titles instead of ROM archive filenames.
+- MAME game list now resolves titles from the bundled MAME XML database and from archive contents, fixing ROM names not appearing for renamed archives.
 
 ## Version 1.0.0
 
