@@ -573,6 +573,7 @@ static const int16_t adpcm_step_table[16] = {
 
 static int16_t qsound_dsp_rom[QSOUND_DSP_ROM_WORDS];
 static int qsound_tables_ready;
+static const uint8_t qsound_silence_byte;
 
 static QS_INLINE int32_t qsound_clamp32(int32_t v, int32_t low, int32_t high) {
 	return (v > high) ? high : ((v < low) ? low : v);
@@ -629,6 +630,15 @@ static void qsound_build_tables(void) {
 
 static QS_INLINE int16_t qsound_read_dsp_rom(uint16_t addr) {
 	return qsound_dsp_rom[addr & (QSOUND_DSP_ROM_WORDS - 1u)];
+}
+
+static QS_NOINLINE void qsound_update_pan(QSound* q, int index) {
+	uint16_t pan_index = q->voice_pan[index];
+
+	q->pan_dry_l[index] = qsound_read_dsp_rom((uint16_t)(pan_index + QS_PAN_DRY));
+	q->pan_wet_l[index] = qsound_read_dsp_rom((uint16_t)(pan_index + QS_PAN_WET));
+	q->pan_dry_r[index] = qsound_read_dsp_rom((uint16_t)(pan_index + (QSOUND_PAN_TABLE_SIZE * 2) + QS_PAN_DRY));
+	q->pan_wet_r[index] = qsound_read_dsp_rom((uint16_t)(pan_index + (QSOUND_PAN_TABLE_SIZE * 2) + QS_PAN_WET));
 }
 
 static QS_INLINE int16_t qsound_read_sample(QSound* q, uint16_t bank, uint16_t address) {
@@ -723,6 +733,11 @@ void qsound_write(QSound* q, uint8_t offset, uint8_t data) {
 			if (destination != NULL) {
 				*destination = q->data_latch;
 			}
+			if ((data >= 0x80u) && (data < 0x90u)) {
+				qsound_update_pan(q, (int)(data - 0x80u));
+			} else if ((data >= 0x90u) && (data < 0x93u)) {
+				qsound_update_pan(q, 16 + (int)(data - 0x90u));
+			}
 			if (q->ready_flag) {
 				q->ready_flag = 0;
 			}
@@ -732,13 +747,15 @@ void qsound_write(QSound* q, uint8_t offset, uint8_t data) {
 	}
 }
 
-static QS_INLINE int16_t qsound_voice_update(QSound* q, QSoundVoice* v, int32_t* echo_out) {
+static QS_INLINE int16_t qsound_voice_update(QSound* q, const uint8_t* rom_data, uint32_t rom_mask, QSoundVoice* v, int32_t* echo_out) {
 	int16_t output = 0;
 	int32_t new_phase;
 
 	if (v->volume != 0) {
-		int16_t sample = qsound_read_sample(q, v->bank, (uint16_t)v->addr);
+		uint32_t rom_addr = (((uint32_t)(v->bank & 0x7FFFu) << 16) | (uint16_t)v->addr) & rom_mask;
+		int16_t sample = (int16_t)((uint16_t)rom_data[rom_addr] << 8);
 
+		(void)q;
 		output = (int16_t)(((int32_t)v->volume * (int32_t)sample) >> 14);
 		if ((output != 0) && (v->echo != 0)) {
 			*echo_out += ((int32_t)output * (int32_t)v->echo) << 2;
@@ -748,7 +765,11 @@ static QS_INLINE int16_t qsound_voice_update(QSound* q, QSoundVoice* v, int32_t*
 	if ((new_phase >> 12) >= (int32_t)v->end_addr) {
 		new_phase -= (int32_t)v->loop_len * 4096;
 	}
-	new_phase = qsound_clamp32(new_phase, -0x8000000, 0x7FFFFFF);
+	if (new_phase < -0x8000000) {
+		new_phase = -0x8000000;
+	} else if (new_phase > 0x7FFFFFF) {
+		new_phase = 0x7FFFFFF;
+	}
 	v->addr = (int16_t)(new_phase >> 12);
 	v->phase = (uint16_t)(((uint32_t)new_phase << 4) & 0xFFFFu);
 	return output;
@@ -814,8 +835,22 @@ static QS_INLINE int32_t qsound_fir_apply(QSoundFir* fir, int16_t input) {
 		return 0;
 	}
 	delay = fir->delay_line + pos;
-	for (tap = 0; tap < count; tap++) {
-		output -= (uint32_t)taps[tap] * (uint32_t)(int32_t)delay[tap];
+	{
+		uint32_t o0 = 0;
+		uint32_t o1 = 0;
+		uint32_t o2 = 0;
+		uint32_t o3 = 0;
+
+		for (tap = 0; (tap + 3) < count; tap += 4) {
+			o0 -= (uint32_t)taps[tap] * (uint32_t)(int32_t)delay[tap];
+			o1 -= (uint32_t)taps[tap + 1] * (uint32_t)(int32_t)delay[tap + 1];
+			o2 -= (uint32_t)taps[tap + 2] * (uint32_t)(int32_t)delay[tap + 2];
+			o3 -= (uint32_t)taps[tap + 3] * (uint32_t)(int32_t)delay[tap + 3];
+		}
+		output = o0 + o1 + o2 + o3;
+		for (; tap < count; tap++) {
+			output -= (uint32_t)taps[tap] * (uint32_t)(int32_t)delay[tap];
+		}
 	}
 	output -= (uint32_t)taps[count] * (uint32_t)(int32_t)input;
 	fir->delay_line[pos] = input;
@@ -828,37 +863,61 @@ static QS_INLINE int32_t qsound_fir_apply(QSoundFir* fir, int16_t input) {
 	return (int32_t)output;
 }
 
-/* Mode 1 always uses the fixed 95-tap filter. Four accumulators hide the
- * EE integer-multiply latency and halve the loop/branch overhead. */
-static QS_NOINLINE int32_t qsound_fir95(QSoundFir* fir, int16_t input) {
-	const int32_t* taps = fir->taps;
-	const int16_t* delay;
-	uint32_t o0 = 0;
-	uint32_t o1 = 0;
-	uint32_t o2 = 0;
-	uint32_t o3 = 0;
-	uint32_t output;
-	int pos = fir->delay_pos;
+/* Mode 1 always uses the fixed 95-tap filter on both channels. Process the
+ * pair together so the tap loop, delay pointers and branch overhead are shared. */
+static QS_NOINLINE void qsound_fir95_pair(QSoundFir* fir0, QSoundFir* fir1, int16_t in0, int16_t in1, int32_t* out0, int32_t* out1) {
+	const int32_t* taps0 = fir0->taps;
+	const int32_t* taps1 = fir1->taps;
+	int pos0 = fir0->delay_pos;
+	int pos1 = fir1->delay_pos;
+	const int16_t* d0 = fir0->delay_line + pos0;
+	const int16_t* d1 = fir1->delay_line + pos1;
+	uint32_t a0 = 0, a1 = 0, a2 = 0, a3 = 0;
+	uint32_t b0 = 0, b1 = 0, b2 = 0, b3 = 0;
+	uint32_t oa, ob;
 
-	delay = fir->delay_line + pos;
-	for (int tap = 0; tap < 92; tap += 4) {
-		o0 -= (uint32_t)taps[tap] * (uint32_t)(int32_t)delay[tap];
-		o1 -= (uint32_t)taps[tap + 1] * (uint32_t)(int32_t)delay[tap + 1];
-		o2 -= (uint32_t)taps[tap + 2] * (uint32_t)(int32_t)delay[tap + 2];
-		o3 -= (uint32_t)taps[tap + 3] * (uint32_t)(int32_t)delay[tap + 3];
+	for (int tap = 0; tap < 88; tap += 8) {
+		a0 -= (uint32_t)taps0[tap] * (uint32_t)(int32_t)d0[tap];
+		b0 -= (uint32_t)taps1[tap] * (uint32_t)(int32_t)d1[tap];
+		a1 -= (uint32_t)taps0[tap + 1] * (uint32_t)(int32_t)d0[tap + 1];
+		b1 -= (uint32_t)taps1[tap + 1] * (uint32_t)(int32_t)d1[tap + 1];
+		a2 -= (uint32_t)taps0[tap + 2] * (uint32_t)(int32_t)d0[tap + 2];
+		b2 -= (uint32_t)taps1[tap + 2] * (uint32_t)(int32_t)d1[tap + 2];
+		a3 -= (uint32_t)taps0[tap + 3] * (uint32_t)(int32_t)d0[tap + 3];
+		b3 -= (uint32_t)taps1[tap + 3] * (uint32_t)(int32_t)d1[tap + 3];
+		a0 -= (uint32_t)taps0[tap + 4] * (uint32_t)(int32_t)d0[tap + 4];
+		b0 -= (uint32_t)taps1[tap + 4] * (uint32_t)(int32_t)d1[tap + 4];
+		a1 -= (uint32_t)taps0[tap + 5] * (uint32_t)(int32_t)d0[tap + 5];
+		b1 -= (uint32_t)taps1[tap + 5] * (uint32_t)(int32_t)d1[tap + 5];
+		a2 -= (uint32_t)taps0[tap + 6] * (uint32_t)(int32_t)d0[tap + 6];
+		b2 -= (uint32_t)taps1[tap + 6] * (uint32_t)(int32_t)d1[tap + 6];
+		a3 -= (uint32_t)taps0[tap + 7] * (uint32_t)(int32_t)d0[tap + 7];
+		b3 -= (uint32_t)taps1[tap + 7] * (uint32_t)(int32_t)d1[tap + 7];
 	}
-	output = o0 + o1 + o2 + o3;
-	output -= (uint32_t)taps[92] * (uint32_t)(int32_t)delay[92];
-	output -= (uint32_t)taps[93] * (uint32_t)(int32_t)delay[93];
-	output -= (uint32_t)taps[94] * (uint32_t)(int32_t)input;
-	fir->delay_line[pos] = input;
-	fir->delay_line[pos + 94] = input;
-	pos++;
-	if (pos >= 94) {
-		pos = 0;
+	oa = a0 + a1 + a2 + a3;
+	ob = b0 + b1 + b2 + b3;
+	for (int tap = 88; tap < 94; tap++) {
+		oa -= (uint32_t)taps0[tap] * (uint32_t)(int32_t)d0[tap];
+		ob -= (uint32_t)taps1[tap] * (uint32_t)(int32_t)d1[tap];
 	}
-	fir->delay_pos = pos;
-	return (int32_t)output;
+	oa -= (uint32_t)taps0[94] * (uint32_t)(int32_t)in0;
+	ob -= (uint32_t)taps1[94] * (uint32_t)(int32_t)in1;
+	*out0 = (int32_t)oa;
+	*out1 = (int32_t)ob;
+	fir0->delay_line[pos0] = in0;
+	fir0->delay_line[pos0 + 94] = in0;
+	pos0++;
+	if (pos0 >= 94) {
+		pos0 = 0;
+	}
+	fir0->delay_pos = pos0;
+	fir1->delay_line[pos1] = in1;
+	fir1->delay_line[pos1 + 94] = in1;
+	pos1++;
+	if (pos1 >= 94) {
+		pos1 = 0;
+	}
+	fir1->delay_pos = pos1;
 }
 
 static QS_INLINE int32_t qsound_delay_apply(QSoundDelay* delay, int32_t input) {
@@ -935,6 +994,7 @@ static void qsound_state_init(QSound* q) {
 	for (int i = 0; i < 19; i++) {
 		q->voice_pan[i] = QSOUND_PAN_BASE + 0x10;
 		q->voice_output[i] = 0;
+		qsound_update_pan(q, i);
 	}
 	for (int i = 0; i < 16; i++) {
 		q->voice[i].bank = 0x8000;
@@ -977,22 +1037,33 @@ static void qsound_state_init(QSound* q) {
 static void qsound_state_normal1(QSound* q) {
 	int32_t echo_input = 0;
 	int16_t echo_output;
-	uint8_t active[19];
-	int active_count = 0;
-	int32_t dry_l, wet_l, dry_r, wet_r;
-	int32_t out_l, out_r;
+	int32_t dry_l = 0;
+	int32_t wet_l = 0;
+	int32_t dry_r = 0;
+	int32_t wet_r = 0;
+	int32_t out_l;
+	int32_t out_r;
+	const uint8_t* rom_data = q->rom_data;
+	uint32_t rom_mask = q->rom_mask;
 
+	if (rom_data == NULL) {
+		rom_data = &qsound_silence_byte;
+		rom_mask = 0;
+	}
 	if (!q->ready_flag) {
 		q->ready_flag = 0x80;
 	}
 	q->echo.length = (int16_t)(q->echo.end_pos - QSOUND_ECHO_BASE);
 	q->echo.length = (int16_t)qsound_clamp32(q->echo.length, 0, 1024);
 	for (int i = 0; i < 16; i++) {
-		int16_t voice_out = qsound_voice_update(q, &q->voice[i], &echo_input);
+		int16_t voice_out = qsound_voice_update(q, rom_data, rom_mask, &q->voice[i], &echo_input);
+		int32_t v = (int32_t)voice_out;
 
-		q->voice_output[i] = voice_out;
-		if (voice_out != 0) {
-			active[active_count++] = (uint8_t)i;
+		if (v != 0) {
+			dry_l -= v * (int32_t)q->pan_dry_l[i];
+			wet_l -= v * (int32_t)q->pan_wet_l[i];
+			dry_r -= v * (int32_t)q->pan_dry_r[i];
+			wet_r -= v * (int32_t)q->pan_wet_r[i];
 		}
 	}
 	{
@@ -1006,31 +1077,23 @@ static void qsound_state_normal1(QSound* q) {
 		}
 	}
 	for (int i = 16; i < 19; i++) {
-		if (q->voice_output[i] != 0) {
-			active[active_count++] = (uint8_t)i;
+		int32_t v = (int32_t)q->voice_output[i];
+
+		if (v != 0) {
+			dry_l -= v * (int32_t)q->pan_dry_l[i];
+			wet_l -= v * (int32_t)q->pan_wet_l[i];
+			dry_r -= v * (int32_t)q->pan_dry_r[i];
+			wet_r -= v * (int32_t)q->pan_wet_r[i];
 		}
 	}
 	echo_output = qsound_echo_apply(&q->echo, echo_input);
-	dry_l = (int32_t)echo_output << 14;
-	wet_l = 0;
-	dry_r = 0;
-	wet_r = (int32_t)echo_output << 14;
-	for (int k = 0; k < active_count; k++) {
-		int i = active[k];
-		int16_t voice_out = q->voice_output[i];
-		uint16_t pan_index = q->voice_pan[i];
-
-		dry_l -= (int32_t)voice_out * (int32_t)qsound_read_dsp_rom((uint16_t)(pan_index + QS_PAN_DRY));
-		wet_l -= (int32_t)voice_out * (int32_t)qsound_read_dsp_rom((uint16_t)(pan_index + QS_PAN_WET));
-		dry_r -= (int32_t)voice_out * (int32_t)qsound_read_dsp_rom((uint16_t)(pan_index + (QSOUND_PAN_TABLE_SIZE * 2) + QS_PAN_DRY));
-		wet_r -= (int32_t)voice_out * (int32_t)qsound_read_dsp_rom((uint16_t)(pan_index + (QSOUND_PAN_TABLE_SIZE * 2) + QS_PAN_WET));
-	}
+	dry_l += (int32_t)echo_output << 14;
+	wet_r += (int32_t)echo_output << 14;
 	dry_l = qsound_clamp32(dry_l, -0x1fffffff, 0x1fffffff) * 4;
 	wet_l = qsound_clamp32(wet_l, -0x1fffffff, 0x1fffffff) * 4;
 	dry_r = qsound_clamp32(dry_r, -0x1fffffff, 0x1fffffff) * 4;
 	wet_r = qsound_clamp32(wet_r, -0x1fffffff, 0x1fffffff) * 4;
-	wet_l = qsound_fir95(&q->filter[0], (int16_t)(wet_l >> 16));
-	wet_r = qsound_fir95(&q->filter[1], (int16_t)(wet_r >> 16));
+	qsound_fir95_pair(&q->filter[0], &q->filter[1], (int16_t)(wet_l >> 16), (int16_t)(wet_r >> 16), &wet_l, &wet_r);
 	out_l = qsound_delay_apply(&q->wet[0], wet_l) + qsound_delay_apply(&q->dry[0], dry_l);
 	out_r = qsound_delay_apply(&q->wet[1], wet_r) + qsound_delay_apply(&q->dry[1], dry_r);
 	out_l = (out_l + 0x2000) & ~0x3fff;
@@ -1054,10 +1117,18 @@ static void qsound_state_normal1(QSound* q) {
 static void qsound_state_normal(QSound* q) {
 	int32_t echo_input = 0;
 	int16_t echo_output;
-	uint8_t active[19];
-	int active_count = 0;
+	int32_t dry_l = 0;
+	int32_t wet_l = 0;
+	int32_t dry_r = 0;
+	int32_t wet_r = 0;
 	int mode2;
+	const uint8_t* rom_data = q->rom_data;
+	uint32_t rom_mask = q->rom_mask;
 
+	if (rom_data == NULL) {
+		rom_data = &qsound_silence_byte;
+		rom_mask = 0;
+	}
 	if (!q->ready_flag) {
 		q->ready_flag = 0x80;
 	}
@@ -1069,11 +1140,14 @@ static void qsound_state_normal(QSound* q) {
 	}
 	q->echo.length = (int16_t)qsound_clamp32(q->echo.length, 0, 1024);
 	for (int i = 0; i < 16; i++) {
-		int16_t voice_out = qsound_voice_update(q, &q->voice[i], &echo_input);
+		int16_t voice_out = qsound_voice_update(q, rom_data, rom_mask, &q->voice[i], &echo_input);
+		int32_t v = (int32_t)voice_out;
 
-		q->voice_output[i] = voice_out;
-		if (voice_out != 0) {
-			active[active_count++] = (uint8_t)i;
+		if (v != 0) {
+			dry_l -= v * (int32_t)q->pan_dry_l[i];
+			wet_l -= v * (int32_t)q->pan_wet_l[i];
+			dry_r -= v * (int32_t)q->pan_dry_r[i];
+			wet_r -= v * (int32_t)q->pan_wet_r[i];
 		}
 	}
 	{
@@ -1087,24 +1161,23 @@ static void qsound_state_normal(QSound* q) {
 		}
 	}
 	for (int i = 16; i < 19; i++) {
-		if (q->voice_output[i] != 0) {
-			active[active_count++] = (uint8_t)i;
+		int32_t v = (int32_t)q->voice_output[i];
+
+		if (v != 0) {
+			dry_l -= v * (int32_t)q->pan_dry_l[i];
+			wet_l -= v * (int32_t)q->pan_wet_l[i];
+			dry_r -= v * (int32_t)q->pan_dry_r[i];
+			wet_r -= v * (int32_t)q->pan_wet_r[i];
 		}
 	}
 	echo_output = qsound_echo_apply(&q->echo, echo_input);
+	dry_l += (int32_t)echo_output << 14;
+	wet_r += (int32_t)echo_output << 14;
 	for (int ch = 0; ch < 2; ch++) {
-		int32_t wet = (ch == 1) ? ((int32_t)echo_output << 14) : 0;
-		int32_t dry = (ch == 0) ? ((int32_t)echo_output << 14) : 0;
+		int32_t dry = (ch == 0) ? dry_l : dry_r;
+		int32_t wet = (ch == 0) ? wet_l : wet_r;
 		int32_t output;
 
-		for (int k = 0; k < active_count; k++) {
-			int i = active[k];
-			int16_t voice_out = q->voice_output[i];
-			uint16_t pan_index = (uint16_t)(q->voice_pan[i] + (uint16_t)(ch * (QSOUND_PAN_TABLE_SIZE * 2)));
-
-			dry -= (int32_t)voice_out * (int32_t)qsound_read_dsp_rom((uint16_t)(pan_index + QS_PAN_DRY));
-			wet -= (int32_t)voice_out * (int32_t)qsound_read_dsp_rom((uint16_t)(pan_index + QS_PAN_WET));
-		}
 		dry = qsound_clamp32(dry, -0x1fffffff, 0x1fffffff) * 4;
 		wet = qsound_clamp32(wet, -0x1fffffff, 0x1fffffff) * 4;
 		wet = qsound_fir_apply(&q->filter[ch], (int16_t)(wet >> 16));

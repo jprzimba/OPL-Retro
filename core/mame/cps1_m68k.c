@@ -11,17 +11,17 @@
 	#define M68K_NOINLINE
 #endif
 
-M68K_FAST_INLINE uint8_t cpu_read8(uint32_t address) {
+static M68K_NOINLINE uint8_t cpu_read8(uint32_t address) {
 	uint32_t addr = address & 0xFFFFFFu;
 
 	if (addr < CPS1_MAIN_ROM_SIZE) {
 		if ((g_cps1.main_rom != NULL) && (addr < g_cps1.main_rom_size)) {
-			return g_cps1.main_rom[addr];
+			return g_cps1.main_rom[addr ^ 1u];
 		}
 		return 0xFF;
 	}
 	if (addr >= 0xFF0000u) {
-		return g_cps1.workram[addr & 0xFFFFu];
+		return g_cps1.workram[(addr ^ 1u) & 0xFFFFu];
 	}
 	if ((addr >= 0x900000u) && (addr <= 0x92FFFFu)) {
 		uint16_t word = g_cps1.gfxram[(addr - 0x900000u) >> 1];
@@ -31,19 +31,25 @@ M68K_FAST_INLINE uint8_t cpu_read8(uint32_t address) {
 	return cps1_read8(addr);
 }
 
-M68K_FAST_INLINE uint16_t cpu_read16(uint32_t address) {
+static M68K_NOINLINE uint16_t cpu_read16(uint32_t address) {
 	uint32_t addr = address & 0xFFFFFFu;
 
 	if (addr < CPS1_MAIN_ROM_SIZE) {
 		if ((g_cps1.main_rom != NULL) && ((addr + 1u) < g_cps1.main_rom_size)) {
-			return (uint16_t)(((uint16_t)g_cps1.main_rom[addr] << 8) | g_cps1.main_rom[addr + 1u]);
+			if ((addr & 1u) == 0u) {
+				return *(const uint16_t*)(const void*)(g_cps1.main_rom + addr);
+			}
+			return (uint16_t)(((uint16_t)g_cps1.main_rom[addr ^ 1u] << 8) | g_cps1.main_rom[(addr + 1u) ^ 1u]);
 		}
 		return 0xFFFF;
 	}
 	if (addr >= 0xFF0000u) {
 		uint32_t i = addr & 0xFFFFu;
 
-		return (uint16_t)(((uint16_t)g_cps1.workram[i] << 8) | g_cps1.workram[(i + 1u) & 0xFFFFu]);
+		if ((i & 1u) == 0u) {
+			return *(const uint16_t*)(const void*)(g_cps1.workram + i);
+		}
+		return (uint16_t)(((uint16_t)g_cps1.workram[(i ^ 1u) & 0xFFFFu] << 8) | g_cps1.workram[((i + 1u) ^ 1u) & 0xFFFFu]);
 	}
 	if ((addr >= 0x900000u) && (addr <= 0x92FFFFu)) {
 		return g_cps1.gfxram[(addr - 0x900000u) >> 1];
@@ -51,18 +57,26 @@ M68K_FAST_INLINE uint16_t cpu_read16(uint32_t address) {
 	return cps1_read16(addr);
 }
 
-M68K_FAST_INLINE uint32_t cpu_read32(uint32_t address) {
+static M68K_NOINLINE uint32_t cpu_read32(uint32_t address) {
 	uint32_t addr = address & 0xFFFFFFu;
 
 	if ((addr < CPS1_MAIN_ROM_SIZE) && (g_cps1.main_rom != NULL) && ((addr + 3u) < g_cps1.main_rom_size)) {
-		const uint8_t* p = g_cps1.main_rom + addr;
+		if ((addr & 1u) == 0u) {
+			const uint16_t* p = (const uint16_t*)(const void*)(g_cps1.main_rom + addr);
 
-		return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | (uint32_t)p[3];
+			return ((uint32_t)p[0] << 16) | (uint32_t)p[1];
+		}
+		return ((uint32_t)cpu_read16(addr) << 16) | cpu_read16(addr + 2u);
 	}
 	if ((addr >= 0xFF0000u) && ((addr & 0xFFFFu) <= 0xFFFCu)) {
-		const uint8_t* p = g_cps1.workram + (addr & 0xFFFFu);
+		uint32_t i = addr & 0xFFFFu;
 
-		return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | (uint32_t)p[3];
+		if ((i & 1u) == 0u) {
+			const uint16_t* p = (const uint16_t*)(const void*)(g_cps1.workram + i);
+
+			return ((uint32_t)p[0] << 16) | (uint32_t)p[1];
+		}
+		return ((uint32_t)cpu_read16(addr) << 16) | cpu_read16(addr + 2u);
 	}
 	if ((addr >= 0x900000u) && (addr <= 0x92FFFCu)) {
 		uint32_t i = (addr - 0x900000u) >> 1;
@@ -72,11 +86,11 @@ M68K_FAST_INLINE uint32_t cpu_read32(uint32_t address) {
 	return cps1_read32(addr);
 }
 
-M68K_FAST_INLINE void cpu_write8(uint32_t address, uint8_t value) {
+static M68K_NOINLINE void cpu_write8(uint32_t address, uint8_t value) {
 	uint32_t addr = address & 0xFFFFFFu;
 
 	if (addr >= 0xFF0000u) {
-		g_cps1.workram[addr & 0xFFFFu] = value;
+		g_cps1.workram[(addr ^ 1u) & 0xFFFFu] = value;
 		return;
 	}
 	if ((addr >= 0x900000u) && (addr <= 0x92FFFFu)) {
@@ -94,14 +108,18 @@ M68K_FAST_INLINE void cpu_write8(uint32_t address, uint8_t value) {
 	cps1_write8(addr, value);
 }
 
-M68K_FAST_INLINE void cpu_write16(uint32_t address, uint16_t value) {
+static M68K_NOINLINE void cpu_write16(uint32_t address, uint16_t value) {
 	uint32_t addr = address & 0xFFFFFFu;
 
 	if (addr >= 0xFF0000u) {
 		uint32_t i = addr & 0xFFFFu;
 
-		g_cps1.workram[i] = (uint8_t)(value >> 8);
-		g_cps1.workram[(i + 1u) & 0xFFFFu] = (uint8_t)value;
+		if ((i & 1u) == 0u) {
+			*(uint16_t*)(void*)(g_cps1.workram + i) = value;
+			return;
+		}
+		g_cps1.workram[(i ^ 1u) & 0xFFFFu] = (uint8_t)(value >> 8);
+		g_cps1.workram[((i + 1u) ^ 1u) & 0xFFFFu] = (uint8_t)value;
 		return;
 	}
 	if ((addr >= 0x900000u) && (addr <= 0x92FFFFu)) {
@@ -111,16 +129,21 @@ M68K_FAST_INLINE void cpu_write16(uint32_t address, uint16_t value) {
 	cps1_write16(addr, value);
 }
 
-M68K_FAST_INLINE void cpu_write32(uint32_t address, uint32_t value) {
+static M68K_NOINLINE void cpu_write32(uint32_t address, uint32_t value) {
 	uint32_t addr = address & 0xFFFFFFu;
 
 	if (addr >= 0xFF0000u) {
 		uint32_t i = addr & 0xFFFFu;
 
-		g_cps1.workram[i] = (uint8_t)(value >> 24);
-		g_cps1.workram[(i + 1u) & 0xFFFFu] = (uint8_t)(value >> 16);
-		g_cps1.workram[(i + 2u) & 0xFFFFu] = (uint8_t)(value >> 8);
-		g_cps1.workram[(i + 3u) & 0xFFFFu] = (uint8_t)value;
+		if ((i & 1u) == 0u) {
+			uint16_t* p = (uint16_t*)(void*)(g_cps1.workram + i);
+
+			p[0] = (uint16_t)(value >> 16);
+			p[1] = (uint16_t)value;
+			return;
+		}
+		cpu_write16(addr, (uint16_t)(value >> 16));
+		cpu_write16(addr + 2u, (uint16_t)value);
 		return;
 	}
 	if ((addr >= 0x900000u) && (addr <= 0x92FFFEu)) {
@@ -141,7 +164,15 @@ M68K_FAST_INLINE void cpu_write32(uint32_t address, uint32_t value) {
 #define md_write32 cpu_write32
 
 static uint8_t m68k_cond_lut[16][32];
+static const uint8_t* m68k_fast_rom;
+static uint32_t m68k_fast_rom_limit;
+static uint8_t m68k_tst_flags8[256];
 static uint32_t m68k_sched_loop_pc;
+static uint32_t m68k_fill_loop_pc;
+static uint32_t m68k_test_loop_pcs[4];
+static int m68k_test_loop_count;
+static uint32_t m68k_trap4_handler_pc;
+static uint32_t m68k_trap4_handler_next_pc;
 
 static inline int m68k_workram_range(uint32_t addr, uint32_t length) {
 	uint32_t a = addr & 0xFFFFFFu;
@@ -436,14 +467,11 @@ M68K_FAST_INLINE void set_nz(M68K* cpu, uint32_t value, int size) {
 
 M68K_FAST_INLINE void set_logic_flags(M68K* cpu, uint32_t value, int size) {
 	uint32_t v = value & size_mask(size);
+	uint32_t sign = size_sign(size);
 	uint32_t sr = cpu->sr & ~(FLAG_N | FLAG_Z | FLAG_V | FLAG_C);
 
-	if ((v & size_sign(size)) != 0) {
-		sr |= FLAG_N;
-	}
-	if (v == 0) {
-		sr |= FLAG_Z;
-	}
+	sr |= ((uint32_t)0 - (uint32_t)((v & sign) != 0)) & FLAG_N;
+	sr |= ((uint32_t)0 - (uint32_t)(v == 0)) & FLAG_Z;
 	cpu->sr = sr;
 }
 
@@ -1787,9 +1815,213 @@ static void exec_op(M68K* cpu, uint16_t op, uint32_t op_pc) {
 	(void)op_pc;
 }
 
+static void m68k_find_hot_patterns(void) {
+	m68k_fill_loop_pc = 0;
+	m68k_test_loop_count = 0;
+	m68k_trap4_handler_pc = 0;
+	m68k_trap4_handler_next_pc = 0;
+	if ((g_cps1.main_rom == NULL) || (g_cps1.main_rom_size < 64u)) {
+		return;
+	}
+	{
+		const uint16_t* w = (const uint16_t*)(const void*)g_cps1.main_rom;
+		uint32_t words = g_cps1.main_rom_size >> 1;
+
+		for (uint32_t i = 0; (i + 15u) < words; i++) {
+			uint16_t v = w[i];
+
+			if ((v == 0x30C0u) && (m68k_fill_loop_pc == 0u) && (w[i + 1u] == 0x30C1u) && (w[i + 2u] == 0xB1C9u) && (w[i + 3u] == 0x6DF8u)) {
+				m68k_fill_loop_pc = i * 2u;
+
+			} else if ((v == 0x2410u) && (m68k_test_loop_count < 4) && (w[i + 1u] == 0x3080u) && (w[i + 2u] == 0x3140u) && (w[i + 3u] == 0x0002u) && (w[i + 4u] == 0xB090u) && (w[i + 5u] == 0x6600u) && (w[i + 7u] == 0x20C2u) && (w[i + 8u] == 0xB3C8u) && (w[i + 9u] == 0x66ECu)) {
+				m68k_test_loop_pcs[m68k_test_loop_count++] = i * 2u;
+			} else if ((v == 0x206Du) && (m68k_trap4_handler_pc == 0u) && (w[i + 1u] == 0x8158u) && (w[i + 2u] == 0x117Cu) && (w[i + 3u] == 0x0004u) && (w[i + 4u] == 0x0000u) && (w[i + 5u] == 0x4E69u) && (w[i + 6u] == 0x2149u) && (w[i + 7u] == 0x0008u) && (w[i + 8u] == 0x315Fu) && (w[i + 9u] == 0x0002u) && (w[i + 10u] == 0x215Fu) && (w[i + 11u] == 0x0004u) && (w[i + 12u] == 0x6000u)) {
+				uint32_t pc = i * 2u;
+
+				m68k_trap4_handler_pc = pc;
+				m68k_trap4_handler_next_pc = pc + 26u + (uint32_t)(int32_t)(int16_t)w[i + 13u];
+			}
+			if ((m68k_fill_loop_pc != 0u) && (m68k_test_loop_count >= 2) && (m68k_trap4_handler_pc != 0u)) {
+				break;
+			}
+		}
+		if ((m68k_trap4_handler_pc != 0u) && (md_read32(36u * 4u) != m68k_trap4_handler_pc)) {
+			m68k_trap4_handler_pc = 0;
+			m68k_trap4_handler_next_pc = 0;
+		}
+	}
+}
+
+static M68K_NOINLINE int m68k_fast_fill_loop(M68K* cpu, int max_cycles) {
+	uint32_t pc = cpu->pc;
+	uint32_t a0 = cpu->a[0];
+	uint32_t a1 = cpu->a[1];
+	int region;
+	uint32_t diff;
+	uint32_t iters;
+	int budget;
+	int n;
+	uint16_t v0;
+	uint16_t v1;
+
+	if ((a1 <= a0) || ((a0 & 1u) != 0u) || ((a1 & 1u) != 0u)) {
+		return 0;
+	}
+	if ((a0 >= 0x900000u) && (a1 <= 0x930000u)) {
+		region = 1;
+
+	} else if ((a0 >= 0xFF0000u) && (a1 <= 0x1000000u)) {
+		region = 2;
+
+	} else {
+		return 0;
+	}
+	diff = a1 - a0;
+	iters = (diff + 3u) >> 2;
+	if (iters > 0x40000u) {
+		return 0;
+	}
+	if (region == 1) {
+		if ((a0 - 0x900000u) + iters * 4u > 0x30000u) {
+			return 0;
+		}
+
+	} else if (((a0 - 0xFF0000u) + iters * 4u) > 0x10000u) {
+		return 0;
+	}
+	budget = max_cycles - cpu->cycles;
+	if (budget < 40) {
+		return 0;
+	}
+	n = budget / 40;
+	if ((uint32_t)n > iters) {
+		n = (int)iters;
+	}
+	if (n <= 0) {
+		return 0;
+	}
+	v0 = (uint16_t)cpu->d[0];
+	v1 = (uint16_t)cpu->d[1];
+	if (region == 1) {
+		uint32_t index = (a0 - 0x900000u) >> 1;
+		uint16_t* dst = &g_cps1.gfxram[index];
+
+		if ((((uintptr_t)dst) & 3u) == 0u) {
+			uint32_t pair = (uint32_t)v0 | ((uint32_t)v1 << 16);
+			uint32_t* d32 = (uint32_t*)(void*)dst;
+
+			for (int k = 0; k < n; k++) {
+				d32[k] = pair;
+			}
+
+		} else {
+			for (int k = 0; k < n; k++) {
+				dst[k * 2] = v0;
+				dst[k * 2 + 1] = v1;
+			}
+		}
+
+	} else {
+		uint16_t* dst = (uint16_t*)(void*)(g_cps1.workram + (a0 - 0xFF0000u));
+
+		if ((((uintptr_t)dst) & 3u) == 0u) {
+			uint32_t pair = (uint32_t)v0 | ((uint32_t)v1 << 16);
+			uint32_t* d32 = (uint32_t*)(void*)dst;
+
+			for (int k = 0; k < n; k++) {
+				d32[k] = pair;
+			}
+
+		} else {
+			for (int k = 0; k < n; k++) {
+				dst[k * 2] = v0;
+				dst[k * 2 + 1] = v1;
+			}
+		}
+	}
+	cpu->a[0] = a0 + (uint32_t)n * 4u;
+	cpu->cycles += n * 40;
+	cmp_flags(cpu, cpu->a[0], a1, 2);
+	if ((int32_t)(cpu->a[0] - a1) >= 0) {
+		cpu->pc = pc + 8u;
+	}
+	return 1;
+}
+
+static M68K_NOINLINE int m68k_fast_test_loop(M68K* cpu, int max_cycles) {
+	uint32_t pc = cpu->pc;
+	uint32_t a0 = cpu->a[0];
+	uint32_t a1 = cpu->a[1];
+	uint32_t d0 = cpu->d[0];
+	uint32_t diff;
+	uint32_t iters;
+	int budget;
+	int n;
+
+	if ((a1 <= a0) || ((diff = a1 - a0) & 3u) != 0u) {
+		return 0;
+	}
+	if ((d0 & 0xFFFFu) != (d0 >> 16)) {
+		return 0;
+	}
+	if ((a0 >= 0x900000u) && (a1 <= 0x930000u)) {
+		;
+
+	} else if ((a0 >= 0xFF0000u) && (a1 <= 0x1000000u)) {
+		;
+
+	} else {
+		return 0;
+	}
+	iters = diff >> 2;
+	budget = max_cycles - cpu->cycles;
+	if (budget < 92) {
+		return 0;
+	}
+	n = budget / 92;
+	if ((uint32_t)n > iters) {
+		n = (int)iters;
+	}
+	if (n <= 0) {
+		return 0;
+	}
+	cpu->a[0] = a0 + (uint32_t)n * 4u;
+	cpu->d[2] = md_read32(cpu->a[0] - 4u);
+	cpu->cycles += n * 92;
+	cmp_flags(cpu, a1, cpu->a[0], 2);
+	if (cpu->a[0] == a1) {
+		cpu->pc = pc + 20u;
+	}
+	return 1;
+}
+
+static M68K_NOINLINE void m68k_fast_trap4_handler(M68K* cpu) {
+	uint32_t a0 = md_read32(cpu->a[5] + (uint32_t)(int32_t)(int16_t)0x8158);
+	uint32_t a1;
+	uint32_t sr_val;
+	uint32_t pc_val;
+
+	md_write8(a0, 4);
+	a1 = cpu->usp;
+	md_write32(a0 + 8u, a1);
+	sr_val = pop16(cpu);
+	md_write16(a0 + 2u, (uint16_t)sr_val);
+	pc_val = pop32(cpu);
+	md_write32(a0 + 4u, pc_val);
+	cpu->a[0] = a0;
+	cpu->a[1] = a1;
+	set_logic_flags(cpu, pc_val, 2);
+	cpu->pc = m68k_trap4_handler_next_pc;
+	cpu->cycles += 108;
+}
+
 void cps1_m68k_reset(void) {
 	M68K* cpu = &g_cps1.cpu;
 	static int cond_ready;
+
+	m68k_fast_rom = g_cps1.main_rom;
+	m68k_fast_rom_limit = ((g_cps1.main_rom != NULL) && (g_cps1.main_rom_size > 1u)) ? (g_cps1.main_rom_size - 1u) : 0u;
+	m68k_find_hot_patterns();
 
 	if (!cond_ready) {
 		for (int cc = 0; cc < 16; cc++) {
@@ -1853,6 +2085,9 @@ void cps1_m68k_reset(void) {
 				m68k_cond_lut[cc][f] = (uint8_t)result;
 			}
 		}
+		for (int i = 0; i < 256; i++) {
+			m68k_tst_flags8[i] = (uint8_t)(((i & 0x80) ? FLAG_N : 0) | ((i == 0) ? FLAG_Z : 0));
+		}
 		cond_ready = 1;
 	}
 	m68k_sched_loop_pc = 0;
@@ -1882,9 +2117,15 @@ void cps1_m68k_set_irq(int level) {
 }
 
 M68K_FAST_INLINE uint16_t fast_fetch16(M68K* cpu) {
-	uint16_t value = md_read16(cpu->pc);
+	uint32_t pc = cpu->pc;
+	uint16_t value;
 
-	cpu->pc += 2;
+	if ((pc < m68k_fast_rom_limit) && ((pc & 1u) == 0u)) {
+		value = *(const uint16_t*)(const void*)(m68k_fast_rom + pc);
+	} else {
+		value = md_read16(pc);
+	}
+	cpu->pc = pc + 2u;
 	cpu->cycles += 4;
 	return value;
 }
@@ -1896,7 +2137,186 @@ M68K_FAST_INLINE uint32_t fast_fetch32(M68K* cpu) {
 	return (hi << 16) | lo;
 }
 
+static M68K_NOINLINE int m68k_fast_move_slow(M68K* cpu, uint16_t op);
+
 static M68K_NOINLINE int m68k_fast_move(M68K* cpu, uint16_t op) {
+	int line = (op >> 12) & 0xF;
+	int size = (line == 1) ? 0 : ((line == 2) ? 2 : 1);
+	int smode = (op >> 3) & 7;
+	int sreg = op & 7;
+	int dmode = (op >> 6) & 7;
+	int dreg = (op >> 9) & 7;
+	uint32_t mask = size_mask(size);
+	uint32_t val = 0;
+	uint32_t addr = 0;
+	int step;
+
+	/* Hot MOVE specializations: keep common data paths compact instead of
+	   weaving through the full addressing-mode decision tree. */
+	if (smode <= 1) {
+		uint32_t v = ((smode == 0) ? cpu->d[sreg] : cpu->a[sreg]) & mask;
+
+		if ((dmode == 2) || (dmode == 3) || (dmode == 5)) {
+			addr = cpu->a[dreg];
+			if (dmode == 3) {
+				uint32_t inc = (uint32_t)(1u << size);
+
+				if ((size == 0) && (dreg == 7)) {
+					inc = 2u;
+				}
+				cpu->a[dreg] = addr + inc;
+			} else if (dmode == 5) {
+				addr += (uint32_t)(int32_t)(int16_t)fast_fetch16(cpu);
+			}
+			cpu->cycles += 4;
+			if (size == 0) {
+				md_write8(addr, (uint8_t)v);
+			} else if (size == 1) {
+				md_write16(addr, (uint16_t)v);
+			} else {
+				md_write32(addr, v);
+			}
+			set_logic_flags(cpu, v, size);
+			return 1;
+		}
+		if (dmode == 0) {
+			if (size == 0) {
+				cpu->d[dreg] = (cpu->d[dreg] & 0xFFFFFF00u) | v;
+			} else if (size == 1) {
+				cpu->d[dreg] = (cpu->d[dreg] & 0xFFFF0000u) | v;
+			} else {
+				cpu->d[dreg] = v;
+			}
+			set_logic_flags(cpu, v, size);
+			return 1;
+		}
+		if ((dmode == 1) && (size != 0)) {
+			cpu->a[dreg] = (size == 1) ? (uint32_t)(int32_t)(int16_t)v : v;
+			return 1;
+		}
+	}
+	if ((dmode == 0) && ((smode == 2) || (smode == 3) || (smode == 5))) {
+		addr = cpu->a[sreg];
+		if (smode == 3) {
+			uint32_t inc = (uint32_t)(1u << size);
+
+			if ((size == 0) && (sreg == 7)) {
+				inc = 2u;
+			}
+			cpu->a[sreg] = addr + inc;
+		} else if (smode == 5) {
+			addr += (uint32_t)(int32_t)(int16_t)fast_fetch16(cpu);
+		}
+		cpu->cycles += 4;
+		if (size == 0) {
+			val = md_read8(addr);
+		} else if (size == 1) {
+			val = md_read16(addr);
+		} else {
+			val = md_read32(addr);
+		}
+		val &= mask;
+		if (size == 0) {
+			cpu->d[dreg] = (cpu->d[dreg] & 0xFFFFFF00u) | val;
+		} else if (size == 1) {
+			cpu->d[dreg] = (cpu->d[dreg] & 0xFFFF0000u) | val;
+		} else {
+			cpu->d[dreg] = val;
+		}
+		set_logic_flags(cpu, val, size);
+		return 1;
+	}
+	if ((dmode == 5) && (smode == 7) && (sreg == 4)) {
+		if (size == 0) {
+			val = fast_fetch16(cpu) & 0xFFu;
+		} else if (size == 1) {
+			val = fast_fetch16(cpu);
+		} else {
+			val = fast_fetch32(cpu);
+		}
+		addr = cpu->a[dreg] + (uint32_t)(int32_t)(int16_t)fast_fetch16(cpu);
+		cpu->cycles += 4;
+		if (size == 0) {
+			md_write8(addr, (uint8_t)val);
+		} else if (size == 1) {
+			md_write16(addr, (uint16_t)val);
+		} else {
+			md_write32(addr, val);
+		}
+		set_logic_flags(cpu, val, size);
+		return 1;
+	}
+	if ((dmode == 5) && (smode >= 2) && (smode <= 5)) {
+		uint32_t src_addr = cpu->a[sreg];
+
+		if ((smode == 3) || (smode == 4)) {
+			uint32_t inc = (uint32_t)(1u << size);
+
+			if ((size == 0) && (sreg == 7)) {
+				inc = 2u;
+			}
+			if (smode == 3) {
+				cpu->a[sreg] = src_addr + inc;
+			} else {
+				src_addr -= inc;
+				cpu->a[sreg] = src_addr;
+			}
+		} else if (smode == 5) {
+			src_addr += (uint32_t)(int32_t)(int16_t)fast_fetch16(cpu);
+		}
+		cpu->cycles += 4;
+		if (size == 0) {
+			val = md_read8(src_addr);
+		} else if (size == 1) {
+			val = md_read16(src_addr);
+		} else {
+			val = md_read32(src_addr);
+		}
+		val &= mask;
+		addr = cpu->a[dreg] + (uint32_t)(int32_t)(int16_t)fast_fetch16(cpu);
+		cpu->cycles += 4;
+		if (size == 0) {
+			md_write8(addr, (uint8_t)val);
+		} else if (size == 1) {
+			md_write16(addr, (uint16_t)val);
+		} else {
+			md_write32(addr, val);
+		}
+		set_logic_flags(cpu, val, size);
+		return 1;
+	}
+	if ((dmode == 1) && (size != 0) && (smode >= 2) && (smode <= 5)) {
+		addr = cpu->a[sreg];
+		if ((smode == 3) || (smode == 4)) {
+			uint32_t inc = (uint32_t)(1u << size);
+
+			if ((size == 0) && (sreg == 7)) {
+				inc = 2u;
+			}
+			if (smode == 3) {
+				cpu->a[sreg] = addr + inc;
+			} else {
+				addr -= inc;
+				cpu->a[sreg] = addr;
+			}
+		} else if (smode == 5) {
+			addr += (uint32_t)(int32_t)(int16_t)fast_fetch16(cpu);
+		}
+		cpu->cycles += 4;
+		if (size == 1) {
+			val = md_read16(addr) & 0xFFFFu;
+			cpu->a[dreg] = (uint32_t)(int32_t)(int16_t)val;
+		} else {
+			val = md_read32(addr);
+			cpu->a[dreg] = val;
+		}
+		return 1;
+	}
+
+	return m68k_fast_move_slow(cpu, op);
+}
+
+static M68K_NOINLINE int m68k_fast_move_slow(M68K* cpu, uint16_t op) {
 	int line = (op >> 12) & 0xF;
 	int size = (line == 1) ? 0 : ((line == 2) ? 2 : 1);
 	int smode = (op >> 3) & 7;
@@ -2411,7 +2831,7 @@ static void m68k_fast_ea_put(M68K* cpu, const EA* ea, int size, uint32_t value) 
 	}
 }
 
-static int m68k_fast_lea(M68K* cpu, uint16_t op) {
+static M68K_NOINLINE int m68k_fast_lea(M68K* cpu, uint16_t op) {
 	int an = (op >> 9) & 7;
 	int mode = (op >> 3) & 7;
 	int reg = op & 7;
@@ -2484,7 +2904,7 @@ static int m68k_fast_lea(M68K* cpu, uint16_t op) {
 	}
 }
 
-static int m68k_fast_imm(M68K* cpu, uint16_t op) {
+static M68K_NOINLINE int m68k_fast_imm(M68K* cpu, uint16_t op) {
 	int group = (op >> 9) & 7;
 	int size = (op >> 6) & 3;
 	int dn = op & 7;
@@ -2587,7 +3007,7 @@ static int m68k_fast_imm(M68K* cpu, uint16_t op) {
 	return 1;
 }
 
-static int m68k_fast_tst(M68K* cpu, uint16_t op) {
+static M68K_NOINLINE int m68k_fast_tst(M68K* cpu, uint16_t op) {
 	int size = (op >> 6) & 3;
 	int mode = (op >> 3) & 7;
 	int reg = op & 7;
@@ -2700,7 +3120,7 @@ static M68K_NOINLINE int m68k_fast_clr(M68K* cpu, uint16_t op) {
 	return 1;
 }
 
-static int m68k_fast_unary_dn(M68K* cpu, uint16_t op) {
+static M68K_NOINLINE int m68k_fast_unary_dn(M68K* cpu, uint16_t op) {
 	int opk = (op >> 9) & 3;
 	int size = (op >> 6) & 3;
 	int reg = op & 7;
@@ -2737,6 +3157,8 @@ static int m68k_fast_unary_dn(M68K* cpu, uint16_t op) {
 	return 1;
 }
 
+static M68K_NOINLINE int m68k_fast_alu_slow(M68K* cpu, uint16_t op);
+
 static M68K_NOINLINE int m68k_fast_alu(M68K* cpu, uint16_t op) {
 	int line = (op >> 12) & 0xF;
 	int reg = (op >> 9) & 7;
@@ -2747,6 +3169,122 @@ static M68K_NOINLINE int m68k_fast_alu(M68K* cpu, uint16_t op) {
 	uint32_t src;
 	uint32_t dst;
 	uint32_t res;
+	uint32_t addr;
+	int size;
+	EA ea;
+
+	/* Hot register/memory forms of ADD/SUB/CMP/CMPA. */
+	if ((line == 0x9) || (line == 0xD)) {
+		int is_sub = (line == 0x9);
+
+		if ((opmode <= 2) && (mode == 0)) {
+			size = opmode;
+			mask = size_mask(size);
+			dst = cpu->d[reg] & mask;
+			src = cpu->d[sreg] & mask;
+			res = is_sub ? sub_flags(cpu, dst, src, 0, size, 0) : add_flags(cpu, dst, src, 0, size, 0);
+			if (size == 0) {
+				cpu->d[reg] = (cpu->d[reg] & 0xFFFFFF00u) | (res & 0xFFu);
+			} else if (size == 1) {
+				cpu->d[reg] = (cpu->d[reg] & 0xFFFF0000u) | (res & 0xFFFFu);
+			} else {
+				cpu->d[reg] = res;
+			}
+			return 1;
+		}
+		if ((opmode >= 4) && (opmode <= 6) && ((mode == 2) || (mode == 3) || (mode == 5))) {
+			size = opmode - 4;
+			mask = size_mask(size);
+			addr = cpu->a[sreg];
+			if (mode == 3) {
+				uint32_t inc = (uint32_t)(1u << size);
+
+				if ((size == 0) && (sreg == 7)) {
+					inc = 2u;
+				}
+				cpu->a[sreg] = addr + inc;
+			} else if (mode == 5) {
+				addr += (uint32_t)(int32_t)(int16_t)fast_fetch16(cpu);
+			}
+			cpu->cycles += 4;
+			if (size == 0) {
+				dst = md_read8(addr) & mask;
+			} else if (size == 1) {
+				dst = md_read16(addr) & mask;
+			} else {
+				dst = md_read32(addr);
+			}
+			src = cpu->d[reg] & mask;
+			res = is_sub ? sub_flags(cpu, dst, src, 0, size, 0) : add_flags(cpu, dst, src, 0, size, 0);
+			cpu->cycles += 4;
+			if (size == 0) {
+				md_write8(addr, (uint8_t)res);
+			} else if (size == 1) {
+				md_write16(addr, (uint16_t)res);
+			} else {
+				md_write32(addr, res);
+			}
+			return 1;
+		}
+	}
+	if ((line == 0xB) && ((opmode == 3) || (opmode == 7))) {
+		if (mode == 0) {
+			src = cpu->d[sreg];
+		} else if (mode == 1) {
+			src = cpu->a[sreg];
+		} else {
+			src = 0;
+		}
+		if ((mode == 0) || (mode == 1)) {
+			size = (opmode == 3) ? 1 : 2;
+			mask = size_mask(size);
+			src &= mask;
+			if (size == 1) {
+				src = (uint32_t)(int32_t)(int16_t)src;
+			}
+			cmp_flags(cpu, cpu->a[reg], src, 2);
+			return 1;
+		}
+	}
+	if ((line == 0xB) && (opmode <= 2) && ((mode == 2) || (mode == 3) || (mode == 5))) {
+		size = opmode;
+		mask = size_mask(size);
+		addr = cpu->a[sreg];
+		if (mode == 3) {
+			uint32_t inc = (uint32_t)(1u << size);
+
+			if ((size == 0) && (sreg == 7)) {
+				inc = 2u;
+			}
+			cpu->a[sreg] = addr + inc;
+		} else if (mode == 5) {
+			addr += (uint32_t)(int32_t)(int16_t)fast_fetch16(cpu);
+		}
+		cpu->cycles += 4;
+		if (size == 0) {
+			src = md_read8(addr) & mask;
+		} else if (size == 1) {
+			src = md_read16(addr) & mask;
+		} else {
+			src = md_read32(addr);
+		}
+		cmp_flags(cpu, cpu->d[reg] & mask, src, size);
+		return 1;
+	}
+	return m68k_fast_alu_slow(cpu, op);
+}
+
+static M68K_NOINLINE int m68k_fast_alu_slow(M68K* cpu, uint16_t op) {
+	int line = (op >> 12) & 0xF;
+	int reg = (op >> 9) & 7;
+	int opmode = (op >> 6) & 7;
+	int mode = (op >> 3) & 7;
+	int sreg = op & 7;
+	uint32_t mask;
+	uint32_t src;
+	uint32_t dst;
+	uint32_t res;
+	uint32_t addr;
 	int size;
 	EA ea;
 
@@ -3043,7 +3581,7 @@ static int m68k_fast_bit(M68K* cpu, uint16_t op, int dynamic) {
 	return 1;
 }
 
-static int m68k_fast_addq(M68K* cpu, uint16_t op) {
+static M68K_NOINLINE int m68k_fast_addq(M68K* cpu, uint16_t op) {
 	int size = (op >> 6) & 3;
 	int data = (op >> 9) & 7;
 	int sub = (op >> 8) & 1;
@@ -3085,7 +3623,7 @@ static int m68k_fast_addq(M68K* cpu, uint16_t op) {
 	return 1;
 }
 
-static int m68k_fast_scc(M68K* cpu, uint16_t op) {
+static M68K_NOINLINE int m68k_fast_scc(M68K* cpu, uint16_t op) {
 	int cc = (op >> 8) & 0xF;
 	int mode = (op >> 3) & 7;
 	int reg = op & 7;
@@ -3111,7 +3649,7 @@ static int m68k_fast_scc(M68K* cpu, uint16_t op) {
 	return 1;
 }
 
-static int m68k_fast_shift_dn(M68K* cpu, uint16_t op) {
+static M68K_NOINLINE int m68k_fast_shift_dn(M68K* cpu, uint16_t op) {
 	int count_field;
 	int dir;
 	int size;
@@ -3292,7 +3830,7 @@ static int m68k_fast_jump_target(M68K* cpu, uint16_t op, uint32_t* target) {
 /* Fast-forward MOVE.W (An)+,Dm / MOVE.W Dm,(abs.L) / DBRA loops used to
  * stream VDP data. 12 + 20 + 12 = 44 cycles per iteration. */
 
-static int m68k_matches_sched_loop(uint32_t pc) {
+static M68K_NOINLINE int m68k_matches_sched_loop(uint32_t pc) {
 	static const uint8_t pattern[104] = {
 		0x46, 0xFC, 0x26, 0x00, 0x4A, 0x2D, 0x81, 0x52,
 		0x66, 0xEA, 0x12, 0x28, 0x00, 0x00, 0x0C, 0x01,
@@ -3313,9 +3851,9 @@ static int m68k_matches_sched_loop(uint32_t pc) {
 	if ((g_cps1.main_rom == NULL) || ((pc + sizeof(pattern)) > g_cps1.main_rom_size)) {
 		return 0;
 	}
-	p = g_cps1.main_rom + pc;
+	p = g_cps1.main_rom;
 	for (int i = 0; i < (int)sizeof(pattern); i++) {
-		if (p[i] != pattern[i]) {
+		if (p[(pc + (uint32_t)i) ^ 1u] != pattern[i]) {
 			return 0;
 		}
 	}
@@ -3324,10 +3862,9 @@ static int m68k_matches_sched_loop(uint32_t pc) {
 			0x42, 0x2D, 0x81, 0x52, 0x41, 0xED, 0x80, 0x52,
 			0x30, 0x3C, 0x00, 0x0F
 		};
-		const uint8_t* q = p - 12;
 
 		for (int i = 0; i < 12; i++) {
-			if (q[i] != pre[i]) {
+			if (p[(pc - 12u + (uint32_t)i) ^ 1u] != pre[i]) {
 				return 0;
 			}
 		}
@@ -3337,47 +3874,163 @@ static int m68k_matches_sched_loop(uint32_t pc) {
 
 static M68K_NOINLINE void m68k_movem_store_stack(M68K* cpu) {
 	uint32_t sp = cpu->a[7];
-	uint8_t* p = g_cps1.workram + ((sp - 60u) & 0xFFFFu);
+	uint32_t off = (sp - 60u) & 0xFFFFu;
 
-	for (int i = 0; i < 8; i++) {
-		uint32_t v = cpu->d[i];
+	if (((off & 1u) == 0u) && ((off + 60u) <= 0x10000u)) {
+		uint16_t* dst = (uint16_t*)(void*)(g_cps1.workram + off);
 
-		p[0] = (uint8_t)(v >> 24);
-		p[1] = (uint8_t)(v >> 16);
-		p[2] = (uint8_t)(v >> 8);
-		p[3] = (uint8_t)v;
-		p += 4;
-	}
-	for (int i = 0; i < 7; i++) {
-		uint32_t v = cpu->a[i];
+		for (int i = 0; i < 8; i++) {
+			uint32_t v = cpu->d[i];
 
-		p[0] = (uint8_t)(v >> 24);
-		p[1] = (uint8_t)(v >> 16);
-		p[2] = (uint8_t)(v >> 8);
-		p[3] = (uint8_t)v;
-		p += 4;
+			*dst++ = (uint16_t)(v >> 16);
+			*dst++ = (uint16_t)v;
+		}
+		for (int i = 0; i < 7; i++) {
+			uint32_t v = cpu->a[i];
+
+			*dst++ = (uint16_t)(v >> 16);
+			*dst++ = (uint16_t)v;
+		}
+	} else if ((off & 1u) == 0u) {
+		uint16_t* dst = (uint16_t*)(void*)(g_cps1.workram + off);
+
+		for (int i = 0; i < 8; i++) {
+			uint32_t v = cpu->d[i];
+
+			if (off == 0xFFFEu) {
+				*(uint16_t*)(void*)(g_cps1.workram + off) = (uint16_t)(v >> 16);
+				off = 0;
+				*(uint16_t*)(void*)(g_cps1.workram + off) = (uint16_t)v;
+				off += 2;
+				dst = (uint16_t*)(void*)(g_cps1.workram + off);
+			} else {
+				*dst++ = (uint16_t)(v >> 16);
+				*dst++ = (uint16_t)v;
+				off = (off + 4u) & 0xFFFFu;
+			}
+		}
+		for (int i = 0; i < 7; i++) {
+			uint32_t v = cpu->a[i];
+
+			if (off == 0xFFFEu) {
+				*(uint16_t*)(void*)(g_cps1.workram + off) = (uint16_t)(v >> 16);
+				off = 0;
+				*(uint16_t*)(void*)(g_cps1.workram + off) = (uint16_t)v;
+				off += 2;
+				dst = (uint16_t*)(void*)(g_cps1.workram + off);
+			} else {
+				*dst++ = (uint16_t)(v >> 16);
+				*dst++ = (uint16_t)v;
+				off = (off + 4u) & 0xFFFFu;
+			}
+		}
+	} else {
+		uint32_t o = off;
+
+		for (int i = 0; i < 8; i++) {
+			uint32_t v = cpu->d[i];
+
+			for (int k = 0; k < 4; k++) {
+				g_cps1.workram[(o ^ 1u) & 0xFFFFu] = (uint8_t)(v >> (24 - k * 8));
+				o = (o + 1u) & 0xFFFFu;
+			}
+		}
+		for (int i = 0; i < 7; i++) {
+			uint32_t v = cpu->a[i];
+
+			for (int k = 0; k < 4; k++) {
+				g_cps1.workram[(o ^ 1u) & 0xFFFFu] = (uint8_t)(v >> (24 - k * 8));
+				o = (o + 1u) & 0xFFFFu;
+			}
+		}
 	}
 	cpu->a[7] = sp - 60u;
 }
 
 static M68K_NOINLINE void m68k_movem_load_stack(M68K* cpu) {
 	uint32_t sp = cpu->a[7];
-	const uint8_t* p = g_cps1.workram + (sp & 0xFFFFu);
+	uint32_t off = sp & 0xFFFFu;
 
-	for (int i = 0; i < 8; i++) {
-		cpu->d[i] = ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | (uint32_t)p[3];
-		p += 4;
-	}
-	for (int i = 0; i < 7; i++) {
-		cpu->a[i] = ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | (uint32_t)p[3];
-		p += 4;
+	if (((off & 1u) == 0u) && ((off + 60u) <= 0x10000u)) {
+		const uint16_t* src = (const uint16_t*)(const void*)(g_cps1.workram + off);
+
+		for (int i = 0; i < 8; i++) {
+			uint32_t hi = *src++;
+			uint32_t lo = *src++;
+
+			cpu->d[i] = (hi << 16) | lo;
+		}
+		for (int i = 0; i < 7; i++) {
+			uint32_t hi = *src++;
+			uint32_t lo = *src++;
+
+			cpu->a[i] = (hi << 16) | lo;
+		}
+	} else if ((off & 1u) == 0u) {
+		const uint16_t* src = (const uint16_t*)(const void*)(g_cps1.workram + off);
+
+		for (int i = 0; i < 8; i++) {
+			uint32_t hi;
+			uint32_t lo;
+
+			if (off == 0xFFFEu) {
+				hi = *(const uint16_t*)(const void*)(g_cps1.workram + off);
+				off = 0;
+				lo = *(const uint16_t*)(const void*)(g_cps1.workram + off);
+				off += 2;
+				src = (const uint16_t*)(const void*)(g_cps1.workram + off);
+			} else {
+				hi = *src++;
+				lo = *src++;
+				off = (off + 4u) & 0xFFFFu;
+			}
+			cpu->d[i] = (hi << 16) | lo;
+		}
+		for (int i = 0; i < 7; i++) {
+			uint32_t hi;
+			uint32_t lo;
+
+			if (off == 0xFFFEu) {
+				hi = *(const uint16_t*)(const void*)(g_cps1.workram + off);
+				off = 0;
+				lo = *(const uint16_t*)(const void*)(g_cps1.workram + off);
+				off += 2;
+				src = (const uint16_t*)(const void*)(g_cps1.workram + off);
+			} else {
+				hi = *src++;
+				lo = *src++;
+				off = (off + 4u) & 0xFFFFu;
+			}
+			cpu->a[i] = (hi << 16) | lo;
+		}
+	} else {
+		uint32_t o = off;
+
+		for (int i = 0; i < 8; i++) {
+			uint32_t v = 0;
+
+			for (int k = 0; k < 4; k++) {
+				v = (v << 8) | g_cps1.workram[(o ^ 1u) & 0xFFFFu];
+				o = (o + 1u) & 0xFFFFu;
+			}
+			cpu->d[i] = v;
+		}
+		for (int i = 0; i < 7; i++) {
+			uint32_t v = 0;
+
+			for (int k = 0; k < 4; k++) {
+				v = (v << 8) | g_cps1.workram[(o ^ 1u) & 0xFFFFu];
+				o = (o + 1u) & 0xFFFFu;
+			}
+			cpu->a[i] = v;
+		}
 	}
 	cpu->a[7] = sp + 60u;
 }
 
 /* Batches whole idle task-slot iterations and the common state-4 resume path
  * when execution reaches the scheduler loop head. */
-static int m68k_try_sched_bulk(M68K* cpu, int max_cycles) {
+static M68K_NOINLINE int m68k_try_sched_bulk(M68K* cpu, int max_cycles) {
 	uint32_t a0;
 	uint32_t flag_addr;
 	uint32_t d0;
@@ -3393,7 +4046,7 @@ static int m68k_try_sched_bulk(M68K* cpu, int max_cycles) {
 	if (flag_addr < 0xFF0000u) {
 		return 0;
 	}
-	if (g_cps1.workram[flag_addr & 0xFFFFu] != 0) {
+	if (g_cps1.workram[(flag_addr ^ 1u) & 0xFFFFu] != 0) {
 		return 0;
 	}
 	a0 = cpu->a[0];
@@ -3410,7 +4063,7 @@ static int m68k_try_sched_bulk(M68K* cpu, int max_cycles) {
 		if (addr < 0xFF0000u) {
 			break;
 		}
-		state = g_cps1.workram[addr & 0xFFFFu];
+		state = g_cps1.workram[(addr ^ 1u) & 0xFFFFu];
 		if (state >= 4u) {
 			break;
 		}
@@ -3431,7 +4084,7 @@ static int m68k_try_sched_bulk(M68K* cpu, int max_cycles) {
 		uint32_t next24 = next_addr & 0xFFFFFFu;
 
 		if (next24 >= 0xFF0000u) {
-			uint8_t state = g_cps1.workram[next24 & 0xFFFFu];
+			uint8_t state = g_cps1.workram[(next24 ^ 1u) & 0xFFFFu];
 
 			if ((state < 4u) || (state == 4u)) {
 				uint32_t base_pc = m68k_sched_loop_pc;
@@ -3650,7 +4303,7 @@ static int m68k_try_sched_bulk(M68K* cpu, int max_cycles) {
  * while preserving instruction boundaries, cycle accounting and stack state.
  * Stops when the sequence branches outside the verified region or when the
  * current m68k_run() slice budget is reached. */
-static int m68k_fast_sched_run(M68K* cpu, int max_cycles) {
+static M68K_NOINLINE int m68k_fast_sched_run(M68K* cpu, int max_cycles) {
 	uint32_t base = m68k_sched_loop_pc;
 	int progressed = 0;
 
@@ -3985,7 +4638,11 @@ void cps1_m68k_run(int max_cycles) {
 				uint16_t op;
 
 				(void)faddr;
-				op = md_read16(op_pc);
+				if ((op_pc < m68k_fast_rom_limit) && ((op_pc & 1u) == 0u)) {
+					op = *(const uint16_t*)(const void*)(m68k_fast_rom + op_pc);
+				} else {
+					op = md_read16(op_pc);
+				}
 				line = (op >> 12) & 0xF;
 				switch (line) {
 					case 0x1:
@@ -3993,10 +4650,22 @@ void cps1_m68k_run(int max_cycles) {
 						cpu->pc += 2;
 						goto do_move;
 					case 0x2:
+						if ((op == 0x2410u) && (m68k_test_loop_count != 0)) {
+							for (int k = 0; k < m68k_test_loop_count; k++) {
+								if ((op_pc == m68k_test_loop_pcs[k]) && m68k_fast_test_loop(cpu, max_cycles)) {
+									goto next_cycle;
+								}
+							}
+						}
 						cpu->cycles += 8;
 						cpu->pc += 2;
 						goto do_move;
 					case 0x3:
+						if ((op == 0x30C0u) && (op_pc == m68k_fill_loop_pc) && (m68k_fill_loop_pc != 0u)) {
+							if (m68k_fast_fill_loop(cpu, max_cycles)) {
+								continue;
+							}
+						}
 						cpu->cycles += 8;
 						cpu->pc += 2;
 						goto do_move;
@@ -4026,47 +4695,54 @@ void cps1_m68k_run(int max_cycles) {
 					case 0x4:
 						cpu->cycles += 8;
 						cpu->pc += 2;
-						if (op == 0x46FCu) {
-							/* MOVE.W #imm,SR: hot in games whose main loop enables IRQs */
-							if ((m68k_sched_loop_pc == 0) && m68k_matches_sched_loop(op_pc)) {
-								m68k_sched_loop_pc = op_pc;
-							}
-							m68k_set_sr(cpu, fast_fetch16(cpu));
-						} else if ((op & 0xFFF8u) == 0x4A28u) {
+						if ((op & 0xFFF8u) == 0x4A28u) {
 							/* TST.B d16(An) */
 							uint32_t addr = cpu->a[op & 7] + (int32_t)(int16_t)fast_fetch16(cpu);
 							uint8_t val;
-							uint32_t sr;
 
 							cpu->cycles += 4;
 							val = md_read8(addr);
-							sr = cpu->sr & ~(FLAG_N | FLAG_Z | FLAG_V | FLAG_C);
-							if ((val & 0x80u) != 0) {
-								sr |= FLAG_N;
-							}
-							if (val == 0) {
-								sr |= FLAG_Z;
-							}
-							cpu->sr = sr;
-						} else if ((op & 0xFF00u) == 0x4A00u) {
-							if (!m68k_fast_tst(cpu, op)) {
-								exec_op(cpu, op, op_pc);
-							}
+							cpu->sr = (cpu->sr & ~(FLAG_N | FLAG_Z | FLAG_V | FLAG_C)) | m68k_tst_flags8[val];
 						} else if (op == 0x4E75u) {
 							uint32_t sp = cpu->a[7];
 
 							cpu->a[7] = sp + 4;
 							cpu->pc = md_read32(sp);
-						} else if (op == 0x4E73u) {
-							m68k_rte(cpu);
 						} else if ((op & 0xFFF0u) == 0x4E40u) {
-							m68k_exception(cpu, 32 + (int)(op & 0xFu));
+							if ((op == 0x4E44u) && (m68k_trap4_handler_pc != 0u) && ((max_cycles - cpu->cycles) > 100)) {
+								uint32_t old_sr = cpu->sr;
+
+								if ((old_sr & SR_S) == 0) {
+									m68k_swap_stacks(cpu);
+								}
+								cpu->sr = (old_sr | SR_S) & ~SR_T;
+								push32(cpu, cpu->pc);
+								push16(cpu, (uint16_t)old_sr);
+								m68k_fast_trap4_handler(cpu);
+							} else {
+								m68k_exception(cpu, 32 + (int)(op & 0xFu));
+								if ((op == 0x4E44u) && (cpu->pc == m68k_trap4_handler_pc) && ((max_cycles - cpu->cycles) > 100)) {
+									m68k_fast_trap4_handler(cpu);
+								}
+							}
+						} else if ((op == 0x48E7u) && (md_read16(cpu->pc) == 0xFFFEu) && m68k_workram_range(cpu->a[7] - 60u, 60u)) {
+							(void)fast_fetch16(cpu);
+							m68k_movem_store_stack(cpu);
+						} else if ((op == 0x4CDFu) && (md_read16(cpu->pc) == 0x7FFFu) && m68k_workram_range(cpu->a[7], 60u)) {
+							(void)fast_fetch16(cpu);
+							m68k_movem_load_stack(cpu);
 						} else if ((op & 0xFFF0u) == 0x4E60u) {
 							if ((op & 8u) != 0) {
 								cpu->a[op & 7] = cpu->usp;
 							} else {
 								cpu->usp = cpu->a[op & 7];
 							}
+						} else if ((op & 0xF1F8u) == 0x41E8u) {
+							/* LEA d16(An),Am */
+							int an = (op >> 9) & 7;
+							int reg = op & 7;
+
+							cpu->a[an] = cpu->a[reg] + (int32_t)(int16_t)fast_fetch16(cpu);
 						} else if (op == 0x4EB9u) {
 							uint32_t target = fast_fetch32(cpu);
 							uint32_t sp = cpu->a[7] - 4;
@@ -4084,12 +4760,38 @@ void cps1_m68k_run(int max_cycles) {
 							cpu->pc = base + (int32_t)disp;
 						} else if ((op & 0xFFF8u) == 0x4ED0u) {
 							cpu->pc = cpu->a[op & 7];
-						} else if ((op == 0x48E7u) && (md_read16(cpu->pc) == 0xFFFEu) && m68k_workram_range(cpu->a[7] - 60u, 60u)) {
-							(void)fast_fetch16(cpu);
-							m68k_movem_store_stack(cpu);
-						} else if ((op == 0x4CDFu) && (md_read16(cpu->pc) == 0x7FFFu) && m68k_workram_range(cpu->a[7], 60u)) {
-							(void)fast_fetch16(cpu);
-							m68k_movem_load_stack(cpu);
+						} else if ((op & 0xFFC0u) == 0x4E80u) {
+							uint32_t target;
+
+							if (m68k_fast_jump_target(cpu, op, &target)) {
+								uint32_t sp = cpu->a[7] - 4;
+
+								cpu->a[7] = sp;
+								md_write32(sp, cpu->pc);
+								cpu->pc = target;
+							} else {
+								exec_op(cpu, op, op_pc);
+							}
+						} else if ((op & 0xFFC0u) == 0x4EC0u) {
+							uint32_t target;
+
+							if (m68k_fast_jump_target(cpu, op, &target)) {
+								cpu->pc = target;
+							} else {
+								exec_op(cpu, op, op_pc);
+							}
+						} else if ((op & 0xFF00u) == 0x4A00u) {
+							if (!m68k_fast_tst(cpu, op)) {
+								exec_op(cpu, op, op_pc);
+							}
+						} else if (op == 0x46FCu) {
+							/* MOVE.W #imm,SR: hot in games whose main loop enables IRQs */
+							if ((m68k_sched_loop_pc == 0) && m68k_matches_sched_loop(op_pc)) {
+								m68k_sched_loop_pc = op_pc;
+							}
+							m68k_set_sr(cpu, fast_fetch16(cpu));
+						} else if (op == 0x4E73u) {
+							m68k_rte(cpu);
 						} else if (op == 0x487Au) {
 							uint32_t base = cpu->pc;
 							int16_t disp = (int16_t)fast_fetch16(cpu);
@@ -4097,12 +4799,6 @@ void cps1_m68k_run(int max_cycles) {
 
 							cpu->a[7] = sp;
 							md_write32(sp, base + (int32_t)disp);
-						} else if ((op & 0xF1F8u) == 0x41E8u) {
-							/* LEA d16(An),Am */
-							int an = (op >> 9) & 7;
-							int reg = op & 7;
-
-							cpu->a[an] = cpu->a[reg] + (int32_t)(int16_t)fast_fetch16(cpu);
 						} else if ((op == 0x4E71u) || (op == 0x4E70u)) {
 							/* NOP / RESET */
 						} else if (op == 0x44FCu) {
@@ -4143,26 +4839,6 @@ void cps1_m68k_run(int max_cycles) {
 
 							m68k_set_sr(cpu, sr);
 							cpu->stopped = 1;
-						} else if ((op & 0xFFC0u) == 0x4E80u) {
-							uint32_t target;
-
-							if (m68k_fast_jump_target(cpu, op, &target)) {
-								uint32_t sp = cpu->a[7] - 4;
-
-								cpu->a[7] = sp;
-								md_write32(sp, cpu->pc);
-								cpu->pc = target;
-							} else {
-								exec_op(cpu, op, op_pc);
-							}
-						} else if ((op & 0xFFC0u) == 0x4EC0u) {
-							uint32_t target;
-
-							if (m68k_fast_jump_target(cpu, op, &target)) {
-								cpu->pc = target;
-							} else {
-								exec_op(cpu, op, op_pc);
-							}
 						} else {
 							exec_op(cpu, op, op_pc);
 						}
@@ -4295,6 +4971,7 @@ void cps1_m68k_run(int max_cycles) {
 				if (cpu->fault) {
 					break;
 				}
+			next_cycle:
 				continue;
 			}
 		}

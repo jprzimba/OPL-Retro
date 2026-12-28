@@ -71,6 +71,10 @@ typedef struct QSound {
 	QSoundAdpcm adpcm[3];
 	uint16_t voice_pan[19];
 	int16_t voice_output[19];
+	int16_t pan_dry_l[19];
+	int16_t pan_wet_l[19];
+	int16_t pan_dry_r[19];
+	int16_t pan_wet_r[19];
 
 	QSoundEcho echo;
 	QSoundFir filter[2];

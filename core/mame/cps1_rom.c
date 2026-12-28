@@ -908,13 +908,14 @@ static int cps1_load_main_word(const uint8_t* data, uint32_t size, uint32_t offs
 	if ((offset > CPS1_MAIN_ROM_SIZE) || (size > (CPS1_MAIN_ROM_SIZE - offset))) {
 		return -1;
 	}
-	/* MAME ROM_LOAD16_WORD_SWAP: store each 16-bit word in 68k byte order. */
+	/* Main ROM is stored as host-endian 16-bit words: the logical 68k
+	 * big-endian byte at address a lives at byte offset (a ^ 1). */
 	for (i = 0; i + 1u < size; i += 2u) {
-		g_cps1.main_rom[offset + i] = data[i + 1u];
-		g_cps1.main_rom[offset + i + 1u] = data[i];
+		g_cps1.main_rom[(offset + i) ^ 1u] = data[i + 1u];
+		g_cps1.main_rom[(offset + i + 1u) ^ 1u] = data[i];
 	}
 	if (i < size) {
-		g_cps1.main_rom[offset + i] = data[i];
+		g_cps1.main_rom[(offset + i) ^ 1u] = data[i];
 	}
 	return 0;
 }
@@ -928,7 +929,7 @@ static int cps1_load_main_byte(const uint8_t* data, uint32_t size, uint32_t offs
 	}
 	/* MAME ROM_LOAD16_BYTE: fill even or odd byte lanes of the 16-bit bus. */
 	for (uint32_t i = 0; i < size; i++) {
-		g_cps1.main_rom[offset + i * 2u] = data[i];
+		g_cps1.main_rom[(offset + i * 2u) ^ 1u] = data[i];
 	}
 	return 0;
 }

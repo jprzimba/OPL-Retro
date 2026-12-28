@@ -7,6 +7,34 @@
 
 Cps1State g_cps1;
 
+static inline uint8_t cps1_wram_read8(uint32_t offset) {
+	return g_cps1.workram[(offset ^ 1u) & 0xFFFFu];
+}
+
+static inline uint16_t cps1_wram_read16(uint32_t offset) {
+	uint32_t i = offset & 0xFFFFu;
+
+	if ((i & 1u) == 0u) {
+		return *(const uint16_t*)(const void*)(g_cps1.workram + i);
+	}
+	return (uint16_t)(((uint16_t)cps1_wram_read8(i) << 8) | cps1_wram_read8((i + 1u) & 0xFFFFu));
+}
+
+static inline void cps1_wram_write8(uint32_t offset, uint8_t value) {
+	g_cps1.workram[(offset ^ 1u) & 0xFFFFu] = value;
+}
+
+static inline void cps1_wram_write16(uint32_t offset, uint16_t value) {
+	uint32_t i = offset & 0xFFFFu;
+
+	if ((i & 1u) == 0u) {
+		*(uint16_t*)(void*)(g_cps1.workram + i) = value;
+		return;
+	}
+	cps1_wram_write8(i, (uint8_t)(value >> 8));
+	cps1_wram_write8((i + 1u) & 0xFFFFu, (uint8_t)value);
+}
+
 int cps1_profile_enabled;
 uint64_t cps1_profile_m68k;
 uint64_t cps1_profile_z80;
@@ -163,7 +191,7 @@ uint8_t cps1_read8(uint32_t address) {
 
 	if (addr < CPS1_MAIN_ROM_SIZE) {
 		if ((g_cps1.main_rom != NULL) && (addr < g_cps1.main_rom_size)) {
-			return g_cps1.main_rom[addr];
+			return g_cps1.main_rom[addr ^ 1u];
 		}
 		return 0xFF;
 	}
@@ -172,7 +200,7 @@ uint8_t cps1_read8(uint32_t address) {
 		return (addr & 1u) ? (uint8_t)word : (uint8_t)(word >> 8);
 	}
 	if (addr >= 0xFF0000u) {
-		return g_cps1.workram[addr & 0xFFFFu];
+		return cps1_wram_read8(addr - 0xFF0000u);
 	}
 	{
 		uint16_t word = cps1_read16(addr & ~1u);
@@ -185,7 +213,10 @@ uint16_t cps1_read16(uint32_t address) {
 
 	if (addr < CPS1_MAIN_ROM_SIZE) {
 		if ((g_cps1.main_rom != NULL) && ((addr + 1u) < g_cps1.main_rom_size)) {
-			return (uint16_t)(((uint16_t)g_cps1.main_rom[addr] << 8) | g_cps1.main_rom[addr + 1u]);
+			if ((addr & 1u) == 0u) {
+				return *(const uint16_t*)(const void*)(g_cps1.main_rom + addr);
+			}
+			return (uint16_t)(((uint16_t)g_cps1.main_rom[(addr ^ 1u) & 0xFFFFFFFFu] << 8) | g_cps1.main_rom[((addr + 1u) ^ 1u)]);
 		}
 		return 0xFFFF;
 	}
@@ -252,8 +283,7 @@ uint16_t cps1_read16(uint32_t address) {
 		return (uint16_t)(g_cps1.qsound_shared[1][(addr - 0xF1E000u) >> 1] | 0xFF00u);
 	}
 	if (addr >= 0xFF0000u) {
-		uint32_t i = addr & 0xFFFFu;
-		return (uint16_t)(((uint16_t)g_cps1.workram[i] << 8) | g_cps1.workram[(i + 1u) & 0xFFFFu]);
+		return cps1_wram_read16(addr - 0xFF0000u);
 	}
 	return 0xFFFF;
 }
@@ -281,7 +311,7 @@ void cps1_write8(uint32_t address, uint8_t value) {
 		return;
 	}
 	if (addr >= 0xFF0000u) {
-		g_cps1.workram[addr & 0xFFFFu] = value;
+		cps1_wram_write8(addr - 0xFF0000u, value);
 		return;
 	}
 	{
@@ -351,10 +381,7 @@ void cps1_write16(uint32_t address, uint16_t value) {
 		return;
 	}
 	if (addr >= 0xFF0000u) {
-		uint32_t i = addr & 0xFFFFu;
-
-		g_cps1.workram[i] = (uint8_t)(value >> 8);
-		g_cps1.workram[(i + 1u) & 0xFFFFu] = (uint8_t)value;
+		cps1_wram_write16(addr - 0xFF0000u, value);
 		return;
 	}
 }

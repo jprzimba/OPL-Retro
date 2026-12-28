@@ -24,7 +24,7 @@
 #define MAME_ARCHIVE_IO_BUFFER_SIZE 16384
 #define MAME_ARCHIVE_ENTRY_MAX 0x80000
 #define MAME_AUDIO_SAMPLE_RATE 48000
-#define MAME_AUDIO_MAX_SAMPLES 1024
+#define MAME_AUDIO_MAX_SAMPLES 2048
 
 typedef struct
 {
@@ -779,6 +779,8 @@ int mame_run(const char* rom_path) {
 	int fps_tenths = 0;
 	int fps_frames = 0;
 	int audio_frac = 0;
+	int audio_pending = 0;
+	int audio_batch = 0;
 	int prof_was_visible = 0;
 	uint64_t prof_window_start = 0;
 	uint64_t prof_acc_m68k = 0;
@@ -932,26 +934,37 @@ int mame_run(const char* rom_path) {
 		   emulator with growing audsrv latency. */
 		{
 			int samples = 804;
-			int bytes;
 			uint64_t audio_t0 = prof ? GetTimerSystemTime() : 0;
-			uint64_t wait_t0;
 
 			audio_frac += 108;
 			samples += audio_frac / 125;
 			audio_frac %= 125;
-			if (samples > MAME_AUDIO_MAX_SAMPLES) {
-				samples = MAME_AUDIO_MAX_SAMPLES;
+			if ((audio_pending + samples) > MAME_AUDIO_MAX_SAMPLES) {
+				audio_pending = 0;
+				audio_batch = 0;
 			}
-			bytes = samples * 4;
-			cps1_qsound_fill_audio(mame_audio_buffer, samples);
-			wait_t0 = prof ? GetTimerSystemTime() : 0;
-			audsrv_wait_audio(bytes);
-			if (prof) {
-				prof_acc_wait += GetTimerSystemTime() - wait_t0;
-			}
-			audsrv_play_audio((const char*)mame_audio_buffer, bytes);
+			cps1_qsound_fill_audio(mame_audio_buffer + (size_t)audio_pending * 2u, samples);
 			if (prof) {
 				prof_acc_audio += GetTimerSystemTime() - audio_t0;
+			}
+			audio_pending += samples;
+			audio_batch++;
+			/* Batch two video frames per audsrv transfer to halve the RPC/wait
+			 * overhead while keeping latency below two frames. */
+			if (audio_batch >= 2) {
+				int bytes = audio_pending * 4;
+				uint64_t wait_t0 = prof ? GetTimerSystemTime() : 0;
+
+				audsrv_wait_audio(bytes);
+				if (prof) {
+					prof_acc_wait += GetTimerSystemTime() - wait_t0;
+				}
+				audsrv_play_audio((const char*)mame_audio_buffer, bytes);
+				if (prof) {
+					prof_acc_audio += GetTimerSystemTime() - wait_t0;
+				}
+				audio_pending = 0;
+				audio_batch = 0;
 			}
 		}
 
