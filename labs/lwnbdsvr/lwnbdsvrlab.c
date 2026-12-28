@@ -48,89 +48,87 @@ static char g_ipconfig[IPCONFIG_MAX_LEN] __attribute__((aligned(64)));
 static int g_ipconfig_len;
 
 static char hddarg[] = "-o"
-                       "\0"
-                       "4"
-                       "\0"
-                       "-n"
-                       "\0"
-                       "20";
+					   "\0"
+					   "4"
+					   "\0"
+					   "-n"
+					   "\0"
+					   "20";
 
 //--------------------------------------------------------------
-void set_ipconfig(void)
-{
-    memset(g_ipconfig, 0, IPCONFIG_MAX_LEN);
-    g_ipconfig_len = 0;
+void set_ipconfig(void) {
+	memset(g_ipconfig, 0, IPCONFIG_MAX_LEN);
+	g_ipconfig_len = 0;
 
-    strncpy(&g_ipconfig[g_ipconfig_len], IP_ADDR, 15);
-    g_ipconfig_len += strlen(IP_ADDR) + 1;
-    strncpy(&g_ipconfig[g_ipconfig_len], NETMASK, 15);
-    g_ipconfig_len += strlen(NETMASK) + 1;
-    strncpy(&g_ipconfig[g_ipconfig_len], GATEWAY, 15);
-    g_ipconfig_len += strlen(GATEWAY) + 1;
+	strncpy(&g_ipconfig[g_ipconfig_len], IP_ADDR, 15);
+	g_ipconfig_len += strlen(IP_ADDR) + 1;
+	strncpy(&g_ipconfig[g_ipconfig_len], NETMASK, 15);
+	g_ipconfig_len += strlen(NETMASK) + 1;
+	strncpy(&g_ipconfig[g_ipconfig_len], GATEWAY, 15);
+	g_ipconfig_len += strlen(GATEWAY) + 1;
 }
 
 //--------------------------------------------------------------
-int main(int argc, char *argv[2])
-{
-    int ret;
+int main(int argc, char* argv[2]) {
+	int ret;
 
-    init_scr();
-    scr_clear();
-    scr_printf("\t lwnbdsvrlab\n\n");
+	init_scr();
+	scr_clear();
+	scr_printf("\t lwnbdsvrlab\n\n");
 
-    SifInitRpc(0);
+	SifInitRpc(0);
 
-    scr_printf("\t IOP Reset... ");
+	scr_printf("\t IOP Reset... ");
 
-    while (!SifIopReset("", 0))
-        ;
-    while (!SifIopSync())
-        ;
-    ;
-    fioExit();
-    SifExitIopHeap();
-    SifLoadFileExit();
-    SifExitRpc();
-    SifExitCmd();
+	while (!SifIopReset("", 0))
+		;
+	while (!SifIopSync())
+		;
+	;
+	fioExit();
+	SifExitIopHeap();
+	SifLoadFileExit();
+	SifExitRpc();
+	SifExitCmd();
 
-    SifInitRpc(0);
-    FlushCache(0);
-    FlushCache(2);
+	SifInitRpc(0);
+	FlushCache(0);
+	FlushCache(2);
 
-    SifLoadFileInit();
-    SifInitIopHeap();
+	SifLoadFileInit();
+	SifInitIopHeap();
 
-    sbv_patch_enable_lmb();
-    sbv_patch_disable_prefix_check();
+	sbv_patch_enable_lmb();
+	sbv_patch_disable_prefix_check();
 
-    SifLoadModule("rom0:SIO2MAN", 0, 0);
-    SifLoadModule("rom0:PADMAN", 0, 0);
+	SifLoadModule("rom0:SIO2MAN", 0, 0);
+	SifLoadModule("rom0:PADMAN", 0, 0);
 
-    scr_printf("OK\n");
+	scr_printf("OK\n");
 
-    set_ipconfig();
+	set_ipconfig();
 
-    scr_printf("\t loading modules... ");
+	scr_printf("\t loading modules... ");
 
-    SifExecModuleBuffer(&discid_irx, size_discid_irx, 0, NULL, &ret);
-    SifExecModuleBuffer(&iomanx_irx, size_iomanx_irx, 0, NULL, &ret);
-    SifExecModuleBuffer(&filexio_irx, size_filexio_irx, 0, NULL, &ret);
-    SifExecModuleBuffer(&poweroff_irx, size_poweroff_irx, 0, NULL, &ret);
-    SifExecModuleBuffer(&ps2dev9_irx, size_ps2dev9_irx, 0, NULL, &ret);
-    SifExecModuleBuffer(&smsutils_irx, size_smsutils_irx, 0, NULL, &ret);
-    SifExecModuleBuffer(&smstcpip_irx, size_smstcpip_irx, 0, NULL, &ret);
-    SifExecModuleBuffer(&smsmap_irx, size_smsmap_irx, g_ipconfig_len, g_ipconfig, &ret);
-    SifExecModuleBuffer(&ps2atad_irx, size_ps2atad_irx, 0, NULL, &ret);
-    SifExecModuleBuffer(&ps2hdd_irx, size_ps2hdd_irx, sizeof(hddarg), hddarg, &ret);
-    SifExecModuleBuffer(&lwnbdsvr_irx, size_lwnbdsvr_irx, 0, NULL, &ret);
+	SifExecModuleBuffer(&discid_irx, size_discid_irx, 0, NULL, &ret);
+	SifExecModuleBuffer(&iomanx_irx, size_iomanx_irx, 0, NULL, &ret);
+	SifExecModuleBuffer(&filexio_irx, size_filexio_irx, 0, NULL, &ret);
+	SifExecModuleBuffer(&poweroff_irx, size_poweroff_irx, 0, NULL, &ret);
+	SifExecModuleBuffer(&ps2dev9_irx, size_ps2dev9_irx, 0, NULL, &ret);
+	SifExecModuleBuffer(&smsutils_irx, size_smsutils_irx, 0, NULL, &ret);
+	SifExecModuleBuffer(&smstcpip_irx, size_smstcpip_irx, 0, NULL, &ret);
+	SifExecModuleBuffer(&smsmap_irx, size_smsmap_irx, g_ipconfig_len, g_ipconfig, &ret);
+	SifExecModuleBuffer(&ps2atad_irx, size_ps2atad_irx, 0, NULL, &ret);
+	SifExecModuleBuffer(&ps2hdd_irx, size_ps2hdd_irx, sizeof(hddarg), hddarg, &ret);
+	SifExecModuleBuffer(&lwnbdsvr_irx, size_lwnbdsvr_irx, 0, NULL, &ret);
 
-    scr_printf("OK\n");
+	scr_printf("OK\n");
 
-    fileXioInit();
+	fileXioInit();
 
-    while (1)
-        ;
+	while (1)
+		;
 
-    SleepThread();
-    return 0;
+	SleepThread();
+	return 0;
 }

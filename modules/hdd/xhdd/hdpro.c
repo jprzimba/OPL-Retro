@@ -5,7 +5,6 @@
 #include "opl-hdd-ioctl.h"
 #include "xhdd.h"
 
-int hdproata_device_set_transfer_mode(int device, int type, int mode)
-{
-    return 0;
+int hdproata_device_set_transfer_mode(int device, int type, int mode) {
+	return 0;
 }

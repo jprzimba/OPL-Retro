@@ -8,7 +8,7 @@
 #include <iomanX.h>
 #include <mcman.h>
 #ifdef DEBUG
-#include <stdio.h>
+	#include <stdio.h>
 #endif
 #include <sysclib.h>
 #include <sysmem.h>

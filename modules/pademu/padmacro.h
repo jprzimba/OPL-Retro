@@ -6,10 +6,10 @@
 #include "ds34common.h"
 
 enum PadMacroAxes {
-    PadMacroAxisLX = 0,
-    PadMacroAxisLY = 1,
-    PadMacroAxisRX = 2,
-    PadMacroAxisRY = 3,
+	PadMacroAxisLX = 0,
+	PadMacroAxisLY = 1,
+	PadMacroAxisRX = 2,
+	PadMacroAxisRY = 3,
 };
 
 /**
@@ -24,4 +24,4 @@ void padMacroInit(u32 padMacroSettings);
  * @param special_button Is the "special button" pressed (e.g. PS button on DS3 controller)
  * @return true if the internal state of PadMacro was changed
  */
-bool padMacroPerform(struct ds2report *rep, bool special_button);
+bool padMacroPerform(struct ds2report* rep, bool special_button);

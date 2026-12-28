@@ -8,44 +8,42 @@
 #include "include/menusys.h"
 
 typedef enum {
-    // Informs gui that init is over and main gui can be rendered
-    GUI_INIT_DONE = 1,
-    GUI_OP_ADD_MENU,
-    GUI_OP_APPEND_MENU,
-    GUI_OP_SELECT_MENU,
-    GUI_OP_CLEAR_SUBMENU,
-    GUI_OP_SORT,
-    GUI_OP_ADD_HINT
+	// Informs gui that init is over and main gui can be rendered
+	GUI_INIT_DONE = 1,
+	GUI_OP_ADD_MENU,
+	GUI_OP_APPEND_MENU,
+	GUI_OP_SELECT_MENU,
+	GUI_OP_CLEAR_SUBMENU,
+	GUI_OP_SORT,
+	GUI_OP_ADD_HINT
 } gui_op_type_t;
 
 /** a single GUI update in a package form */
-struct gui_update_t
-{
-    gui_op_type_t type;
+struct gui_update_t {
+	gui_op_type_t type;
 
-    struct
-    {
-        menu_item_t *menu;
-        submenu_list_t **subMenu;
-    } menu;
+	struct
+	{
+		menu_item_t* menu;
+		submenu_list_t** subMenu;
+	} menu;
 
-    union
-    {
-        struct
-        {
-            int icon_id;
-            char *text;
-            int id;
-            int text_id;
-            int selected;
-        } submenu;
+	union {
+		struct
+		{
+			int icon_id;
+			char* text;
+			int id;
+			int text_id;
+			int selected;
+		} submenu;
 
-        struct
-        { // hint for the given menu
-            int icon_id;
-            int text_id;
-        } hint;
-    };
+		struct
+		{ // hint for the given menu
+			int icon_id;
+			int text_id;
+		} hint;
+	};
 };
 
 typedef void (*gui_callback_t)(void);
@@ -53,11 +51,11 @@ typedef void (*gui_callback_t)(void);
 extern int guiInactiveFrames;
 extern int guiFrameId;
 
-#define GUI_SCREEN_MAIN      0
-#define GUI_SCREEN_MENU      1
-#define GUI_SCREEN_INFO      2
+#define GUI_SCREEN_MAIN 0
+#define GUI_SCREEN_MENU 1
+#define GUI_SCREEN_INFO 2
 #define GUI_SCREEN_GAME_MENU 3
-#define GUI_SCREEN_APP_MENU  4
+#define GUI_SCREEN_APP_MENU 4
 
 void guiSwitchScreen(int target);
 
@@ -100,18 +98,18 @@ int guiGetOpCompleted(int opid);
  * @param op The operation to defer
  * @return int The operation serial id
  */
-int guiDeferUpdate(struct gui_update_t *op);
+int guiDeferUpdate(struct gui_update_t* op);
 
 void guiExecDeferredOps(void);
 
 /** Allocates a new deffered operation */
-struct gui_update_t *guiOpCreate(gui_op_type_t type);
+struct gui_update_t* guiOpCreate(gui_op_type_t type);
 
 /** For completeness, the deffered operations are destroyed automatically */
-void guiDestroyOp(struct gui_update_t *op);
+void guiDestroyOp(struct gui_update_t* op);
 
-int guiShowKeyboard(char *value, int maxLength);
-int guiMsgBox(const char *text, int addAccept, struct UIItem *ui);
+int guiShowKeyboard(char* value, int maxLength);
+int guiMsgBox(const char* text, int addAccept, struct UIItem* ui);
 
 void guiUpdateScrollSpeed(void);
 void guiUpdateScreenScale(void);
@@ -120,11 +118,11 @@ void guiDrawBGPlasma();
 int guiDrawIconAndText(int iconId, int textId, int font, int x, int y, u64 color);
 void guiDrawSubMenuHints(void);
 
-int guiAlignMenuHints(menu_hint_item_t *hint, int font, int width);
-int guiAlignSubMenuHints(int hintCount, int *textID, int *iconID, int font, int width, int align);
+int guiAlignMenuHints(menu_hint_item_t* hint, int font, int width);
+int guiAlignSubMenuHints(int hintCount, int* textID, int* iconID, int font, int width, int align);
 
 void guiShowNetCompatUpdate(void);
-void guiShowNetCompatUpdateSingle(int id, item_list_t *support, config_set_t *configSet);
+void guiShowNetCompatUpdateSingle(int id, item_list_t* support, config_set_t* configSet);
 void guiShowAbout();
 void guiShowConfig();
 void guiShowUIConfig();
@@ -142,20 +140,20 @@ void guiCheckNotifications(int checkTheme, int checkLang);
  * @param type the io operation type
  * @param data the data for the operation
  */
-void guiHandleDeferedIO(int *ptr, const char *message, int type, void *data);
+void guiHandleDeferedIO(int* ptr, const char* message, int type, void* data);
 
-void guiGameHandleDeferedIO(int *ptr, struct UIItem *ui, int type, void *data);
+void guiGameHandleDeferedIO(int* ptr, struct UIItem* ui, int type, void* data);
 
 /** Renders a single frame with a specified message on the screen
  */
-void guiRenderTextScreen(const char *message);
+void guiRenderTextScreen(const char* message);
 
-void guiWarning(const char *text, int count);
+void guiWarning(const char* text, int count);
 
 int guiConfirmVideoMode(void);
 
-int guiGameShowRemoveSettings(config_set_t *configSet, config_set_t *configGame);
+int guiGameShowRemoveSettings(config_set_t* configSet, config_set_t* configGame);
 
-void guiManageCheats(config_set_t *configSet);
+void guiManageCheats(config_set_t* configSet);
 
 #endif

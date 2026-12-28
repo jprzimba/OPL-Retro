@@ -23,7 +23,7 @@
 #include "thbase.h"
 #include "thevent.h"
 #ifdef ALT_READ_CORE
-#include "thmsgbx.h"
+	#include "thmsgbx.h"
 #endif
 #include "thsemap.h"
 

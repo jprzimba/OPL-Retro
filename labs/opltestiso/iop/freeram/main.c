@@ -12,9 +12,8 @@ IRX_ID(MODNAME, 1, 1);
  * read the value from. This memory location should not be used by anything!
  */
 
-int _start()
-{
-    vu32 *pfreeram = (vu32 *)(1 * 1024 * 1024);
-    *pfreeram = QueryTotalFreeMemSize();
-    return MODULE_NO_RESIDENT_END;
+int _start() {
+	vu32* pfreeram = (vu32*)(1 * 1024 * 1024);
+	*pfreeram = QueryTotalFreeMemSize();
+	return MODULE_NO_RESIDENT_END;
 }

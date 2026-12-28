@@ -48,50 +48,50 @@
 #define OPL_PARENTAL_LOCK_MASTER_PASS "989765"
 
 // IO type IDs
-#define IO_CUSTOM_SIMPLEACTION    1 // handler for parameter-less actions
-#define IO_MENU_UPDATE_DEFFERED   2
-#define IO_CACHE_LOAD_ART         3 // io call to handle the loading of covers
+#define IO_CUSTOM_SIMPLEACTION 1 // handler for parameter-less actions
+#define IO_MENU_UPDATE_DEFFERED 2
+#define IO_CACHE_LOAD_ART 3 // io call to handle the loading of covers
 #define IO_COMPAT_UPDATE_DEFFERED 4
 
 // Codes have been planned to fit the design of the GUI functions within gui.c.
-#define OPL_COMPAT_UPDATE_STAT_WIP        0
-#define OPL_COMPAT_UPDATE_STAT_DONE       1
-#define OPL_COMPAT_UPDATE_STAT_ERROR      -1
+#define OPL_COMPAT_UPDATE_STAT_WIP 0
+#define OPL_COMPAT_UPDATE_STAT_DONE 1
+#define OPL_COMPAT_UPDATE_STAT_ERROR -1
 #define OPL_COMPAT_UPDATE_STAT_CONN_ERROR -2
-#define OPL_COMPAT_UPDATE_STAT_ABORTED    -3
+#define OPL_COMPAT_UPDATE_STAT_ABORTED -3
 
 #define OPL_VMODE_CHANGE_CONFIRMATION_TIMEOUT_MS 10000
 
-int oplPath2Mode(const char *path);
-int oplGetAppImage(const char *device, char *folder, int isRelative, char *value, char *suffix, GSTEXTURE *resultTex, short psm);
-int oplScanApps(int (*callback)(const char *path, config_set_t *appConfig, void *arg), void *arg);
+int oplPath2Mode(const char* path);
+int oplGetAppImage(const char* device, char* folder, int isRelative, char* value, char* suffix, GSTEXTURE* resultTex, short psm);
+int oplScanApps(int (*callback)(const char* path, config_set_t* appConfig, void* arg), void* arg);
 int oplShouldAppsUpdate(void);
-config_set_t *oplGetLegacyAppsConfig(void);
-config_set_t *oplGetLegacyAppsInfo(char *name);
+config_set_t* oplGetLegacyAppsConfig(void);
+config_set_t* oplGetLegacyAppsInfo(char* name);
 
 void setErrorMessage(int strId);
 void setErrorMessageWithCode(int strId, int error);
 int loadConfig(int types);
 int saveConfig(int types, int showUI);
 void applyConfig(int themeID, int langID, int skipDeviceRefresh);
-void menuDeferredUpdate(void *data);
+void menuDeferredUpdate(void* data);
 void moduleUpdateMenu(int mode, int themeChanged, int langChanged);
 void handleLwnbdSrv();
 void deinit(int exception, int modeSelected);
 
 // Shutdown minimal services initiated for auto loading.
-void miniDeinit(config_set_t *configSet);
+void miniDeinit(config_set_t* configSet);
 
-extern char *gBaseMCDir;
+extern char* gBaseMCDir;
 
 enum ETH_OP_MODES {
-    ETH_OP_MODE_AUTO = 0,
-    ETH_OP_MODE_100M_FDX,
-    ETH_OP_MODE_100M_HDX,
-    ETH_OP_MODE_10M_FDX,
-    ETH_OP_MODE_10M_HDX,
+	ETH_OP_MODE_AUTO = 0,
+	ETH_OP_MODE_100M_FDX,
+	ETH_OP_MODE_100M_HDX,
+	ETH_OP_MODE_10M_FDX,
+	ETH_OP_MODE_10M_HDX,
 
-    ETH_OP_MODE_COUNT
+	ETH_OP_MODE_COUNT
 };
 
 extern int ps2_ip_use_dhcp;
@@ -163,7 +163,7 @@ extern int gOSDLanguageSource;
 extern int showCfgPopup;
 
 #ifdef IGS
-#define IGS_VERSION "0.1"
+	#define IGS_VERSION "0.1"
 #endif
 
 // ------------------------------------------------------------------------------------------------------------------------
@@ -209,13 +209,13 @@ extern unsigned char gDefaultSelTextColor[3];
 extern unsigned char gDefaultUITextColor[3];
 
 // Launching games with args
-extern hdl_game_info_t *gAutoLaunchGame;
-extern base_game_info_t *gAutoLaunchBDMGame;
-extern bdm_device_data_t *gAutoLaunchDeviceData;
-extern char *gHDDPrefix;
+extern hdl_game_info_t* gAutoLaunchGame;
+extern base_game_info_t* gAutoLaunchBDMGame;
+extern bdm_device_data_t* gAutoLaunchDeviceData;
+extern char* gHDDPrefix;
 extern char gOPLPart[128];
 
-void initSupport(item_list_t *itemList, int mode, int force_reinit);
+void initSupport(item_list_t* itemList, int mode, int force_reinit);
 
 void setDefaultColors(void);
 
@@ -225,13 +225,13 @@ void setDefaultColors(void);
 
 typedef struct
 {
-    item_list_t *support;
+	item_list_t* support;
 
-    /// menu item used with this list support
-    menu_item_t menuItem;
+	/// menu item used with this list support
+	menu_item_t menuItem;
 
-    /// submenu list
-    submenu_list_t *subMenu;
+	/// submenu list
+	submenu_list_t* subMenu;
 } opl_io_module_t;
 
 /*
