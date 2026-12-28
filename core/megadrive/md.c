@@ -5,6 +5,12 @@
 
 MDState g_md;
 
+static uint8_t *md_inline_fb;
+static int md_inline_stride;
+static int md_inline_pending_start = -1;
+static int md_inline_pending_end = -1;
+static void md_inline_flush_pending(void);
+
 static inline uint16_t vram_read16(uint32_t addr)
 {
     addr &= 0xFFFF;
@@ -18,11 +24,23 @@ static int vdp_panel_sp_reset = 1;
 static uint8_t md_panel_sp[8][MD_SCREEN_MAX_W];
 static int md_panel_sp_min[8];
 static int md_panel_sp_max[8];
+static uint32_t md_sat_write_epoch;
+static uint32_t md_sprite_cache_epoch;
+static uint32_t md_sprite_cache_sat_base;
+static uint8_t md_sprite_cache_reg12;
+static uint8_t md_sprite_cache_field;
+static int md_sprite_cache_max;
+static int md_sprite_cache_count;
+static int md_sprite_cache_valid;
 
 static inline void vdp_update_tile_row(uint32_t addr)
 {
     uint32_t row = (addr & 0xFFFFu) >> 2;
     uint32_t base = row << 2;
+    uint32_t sat_base = (uint32_t)(g_md.vdp.regs[5] & 0x7F) << 9;
+
+    if (((base - sat_base) & 0xFFFFu) < 640u)
+        md_sat_write_epoch++;
     uint16_t bit = (uint16_t)(1u << (row & 15u));
     uint16_t *word = &vdp_tile_nonzero[row >> 4];
     uint16_t *opaque = &vdp_tile_opaque[row >> 4];
@@ -73,6 +91,8 @@ static void vdp_write_vram_word(uint16_t value)
 static void vdp_data_write(uint16_t value)
 {
     MDVDP *vdp = &g_md.vdp;
+
+    md_inline_flush_pending();
     int cmd = vdp->code & 0x0F;
     uint32_t inc = vdp->regs[15] ? vdp->regs[15] : 1;
 
@@ -117,6 +137,7 @@ void vdp_reset(void)
     memset(vdp_tile_nonzero, 0, sizeof(vdp_tile_nonzero));
     memset(vdp_tile_opaque, 0, sizeof(vdp_tile_opaque));
     vdp_panel_sp_reset = 1;
+    md_sprite_cache_valid = 0;
     memset(g_md.cram, 0, sizeof(g_md.cram));
     memset(g_md.vsram, 0, sizeof(g_md.vsram));
     g_md.vdp.regs[15] = 2;
@@ -222,6 +243,8 @@ static void vdp_do_dma(void)
 void vdp_write_ctrl(uint16_t value)
 {
     MDVDP *vdp = &g_md.vdp;
+
+    md_inline_flush_pending();
 
     if (vdp->latch) {
         vdp->latch = 0;
@@ -686,6 +709,147 @@ static int vdp_draw_plane_row(uint8_t *row, int x0, int x1, int y, uint32_t base
     return saw_high;
 }
 
+/* Compact fixed-scroll, non-interlaced plane renderer used by inline
+ * scanline rendering (3 Ninjas, Contra, HBlank games). It keeps the hot
+ * scanline code footprint small for the PS2 instruction cache while matching
+ * vdp_draw_plane_row() pixel-for-pixel. */
+static int vdp_draw_plane_row_fixed(uint8_t *row, int x0, int x1, int y, uint32_t base, int cells_w, int cells_h,
+                                    int hscroll, int fixed_vscroll, int priority)
+{
+    int mask_x = cells_w - 1;
+    int mask_y = cells_h - 1;
+    int py_total = y + fixed_vscroll;
+    int cur_py = py_total & 7;
+    int tile_y = (py_total >> 3) & mask_y;
+    uint32_t fixed_base = (base + (uint32_t)(tile_y * cells_w) * 2u) & 0xFFFFu;
+    uint32_t offs = (uint32_t)(x0 - hscroll);
+    int cur_px = (int)(offs & 7u);
+    int cur_tile_x = (int)((offs >> 3) & (uint32_t)mask_x);
+    int x = x0;
+    int saw_high = 0;
+    const uint8_t *vram = g_md.vram;
+
+    while (x < x1) {
+        if (cur_px == 0) {
+            while ((x + 8) <= x1) {
+                uint32_t faddr = (fixed_base + ((uint32_t)cur_tile_x << 1)) & 0xFFFFu;
+                uint16_t fentry = vram_read16(faddr);
+
+                if ((int)((fentry >> 15) & 1) != priority) {
+                    if (fentry & 0x8000u)
+                        saw_high = 1;
+                } else {
+                    uint16_t ftile = fentry & 0x7FFu;
+                    int fpalette = (fentry >> 13) & 3;
+                    int fhflip = (fentry >> 11) & 1;
+                    int fvflip = (fentry >> 12) & 1;
+                    int fpy = fvflip ? (7 - cur_py) : cur_py;
+                    uint32_t frow_idx = ((uint32_t)ftile << 3) + (uint32_t)fpy;
+                    uint32_t widx = frow_idx >> 4;
+                    uint16_t bmask = (uint16_t)(1u << (frow_idx & 15u));
+
+                    if (vdp_tile_opaque[widx] & bmask) {
+                        uint32_t frow = frow_idx << 2;
+                        uint8_t b0 = vram[frow];
+                        uint8_t b1 = vram[frow + 1];
+                        uint8_t b2 = vram[frow + 2];
+                        uint8_t b3 = vram[frow + 3];
+                        const uint16_t *fpair = md_pair_idx[fpalette];
+                        const uint16_t *fpair_rev = md_pair_idx_rev[fpalette];
+                        uint16_t p0, p1, p2, p3;
+
+                        if (!fhflip) {
+                            p0 = fpair[b0];
+                            p1 = fpair[b1];
+                            p2 = fpair[b2];
+                            p3 = fpair[b3];
+                        } else {
+                            p0 = fpair_rev[b3];
+                            p1 = fpair_rev[b2];
+                            p2 = fpair_rev[b1];
+                            p3 = fpair_rev[b0];
+                        }
+                        vdp_write_tile_opaque(row, x, p0, p1, p2, p3);
+                    } else if (vdp_tile_nonzero[widx] & bmask) {
+                        uint32_t frow = frow_idx << 2;
+                        uint8_t b0 = vram[frow];
+                        uint8_t b1 = vram[frow + 1];
+                        uint8_t b2 = vram[frow + 2];
+                        uint8_t b3 = vram[frow + 3];
+                        const uint16_t *fpair = md_pair_idx[fpalette];
+                        const uint16_t *fpair_rev = md_pair_idx_rev[fpalette];
+                        uint16_t p0, p1, p2, p3;
+
+                        if (!fhflip) {
+                            p0 = fpair[b0];
+                            p1 = fpair[b1];
+                            p2 = fpair[b2];
+                            p3 = fpair[b3];
+                        } else {
+                            p0 = fpair_rev[b3];
+                            p1 = fpair_rev[b2];
+                            p2 = fpair_rev[b1];
+                            p3 = fpair_rev[b0];
+                        }
+                        vdp_put_tile_full(row, x, p0, p1, p2, p3);
+                    }
+                }
+                x += 8;
+                cur_tile_x = (cur_tile_x + 1) & mask_x;
+            }
+            if (x >= x1)
+                break;
+        }
+        {
+            uint32_t addr = (fixed_base + ((uint32_t)cur_tile_x << 1)) & 0xFFFFu;
+            uint16_t entry = vram_read16(addr);
+            int chunk = 8 - cur_px;
+
+            if (chunk > (x1 - x))
+                chunk = x1 - x;
+            if ((int)((entry >> 15) & 1) != priority) {
+                if (entry & 0x8000u)
+                    saw_high = 1;
+            } else {
+                uint16_t tile = entry & 0x7FFu;
+                int palette = (entry >> 13) & 3;
+                int hflip = (entry >> 11) & 1;
+                int vflip = (entry >> 12) & 1;
+                int py = vflip ? (7 - cur_py) : cur_py;
+                uint32_t row_idx = ((uint32_t)tile << 3) + (uint32_t)py;
+
+                if (vdp_tile_nonzero[row_idx >> 4] & (1u << (row_idx & 15u))) {
+                    const uint8_t *tr = &vram[row_idx << 2];
+                    uint8_t pal = (uint8_t)(palette << 4);
+
+                    for (int i = 0; i < chunk; i++) {
+                        int sx = hflip ? (7 - (cur_px + i)) : (cur_px + i);
+                        uint8_t byte = tr[sx >> 1];
+                        uint8_t pix = (sx & 1) ? (uint8_t)(byte & 0x0F) : (uint8_t)(byte >> 4);
+
+                        if (pix)
+                            row[x + i] = (uint8_t)(pal | pix);
+                    }
+                }
+            }
+            x += chunk;
+            cur_px = 0;
+            cur_tile_x = (cur_tile_x + 1) & mask_x;
+        }
+    }
+    return saw_high;
+}
+
+static int vdp_draw_scan_plane_row(uint8_t *row, int x0, int x1, int y, uint32_t base, int cells_w, int cells_h,
+                                   int hscroll, int fixed_vscroll, int vsram_scroll, int plane, int is_window,
+                                   int priority)
+{
+    if (!vsram_scroll && ((g_md.vdp.regs[12] & 0x06) != 0x06))
+        return vdp_draw_plane_row_fixed(row, x0, x1, y, base, cells_w, cells_h, hscroll, fixed_vscroll, priority);
+    return vdp_draw_plane_row(row, x0, x1, y, base, cells_w, cells_h, hscroll, fixed_vscroll, vsram_scroll, plane,
+                              is_window, priority);
+}
+
 typedef struct
 {
     int16_t sy, sx;
@@ -934,7 +1098,7 @@ static void vdp_draw_partial_pixels(uint8_t *row, int x, int chunk, int px, cons
     }
 }
 
-static void vdp_draw_plane_panel(uint8_t *row0, int stride, int y0, int count, int width, uint32_t base,
+static void vdp_draw_plane_panel(uint8_t *row0, int stride, int y0, int count, int x0, int x1, uint32_t base,
                                  int cells_w, int cells_h, const int *hscrolls, int fixed_vscroll,
                                  uint8_t *high_flags)
 {
@@ -978,18 +1142,18 @@ static void vdp_draw_plane_panel(uint8_t *row0, int stride, int y0, int count, i
         }
         nseg = seg_end - y;
         fixed_base = (base + (uint32_t)(tile_y * cells_w) * 2u) & 0xFFFFu;
-        offs = (uint32_t)(0 - hs);
-        x = 0;
+        offs = (uint32_t)(x0 - hs);
+        x = x0;
         px = (int)(offs & 7u);
         tile_x = (int)((offs >> 3) & (uint32_t)mask_x);
 
-        while (x < width) {
+        while (x < x1) {
             int chunk = 8 - px;
             uint32_t eaddr;
             uint16_t entry;
 
-            if (chunk > (width - x))
-                chunk = width - x;
+            if (chunk > (x1 - x))
+                chunk = x1 - x;
             eaddr = (fixed_base + ((uint32_t)tile_x << 1)) & 0xFFFFu;
             entry = (uint16_t)(((uint16_t)vram[eaddr] << 8) | vram[(eaddr + 1u) & 0xFFFFu]);
 
@@ -1101,6 +1265,11 @@ static uint8_t vdp_parse_sprites(MDVDP *vdp, int max_sprites)
     int index = 0;
     int entries_used = 0;
 
+    if (md_sprite_cache_valid && (md_sprite_cache_epoch == md_sat_write_epoch) &&
+        (md_sprite_cache_sat_base == sat_base) && (md_sprite_cache_reg12 == vdp->regs[12]) &&
+        (md_sprite_cache_field == vdp->field) && (md_sprite_cache_max == max_sprites))
+        return (uint8_t)md_sprite_cache_count;
+
     while ((entries_used < max_sprites) && (index < max_sprites)) {
         uint32_t base = sat_base + (uint32_t)index * 8;
         uint16_t raw_y = vram_read16(base);
@@ -1139,18 +1308,23 @@ static uint8_t vdp_parse_sprites(MDVDP *vdp, int max_sprites)
             break;
         index = link;
     }
+    md_sprite_cache_epoch = md_sat_write_epoch;
+    md_sprite_cache_sat_base = sat_base;
+    md_sprite_cache_reg12 = vdp->regs[12];
+    md_sprite_cache_field = vdp->field;
+    md_sprite_cache_max = max_sprites;
+    md_sprite_cache_count = sprite_count;
+    md_sprite_cache_valid = 1;
     return sprite_count;
 }
 
-void vdp_render_frame(uint8_t *framebuffer, int stride)
+static void vdp_render_lines(uint8_t *framebuffer, int stride, int y_start, int y_end)
 {
     MDVDP *vdp = &g_md.vdp;
     int width = vdp_get_width();
-    int height = vdp_get_height();
     int h40 = (width == 320);
     int plane_cells_w = 32;
     int plane_cells_h = 32;
-    uint32_t sat_base = (uint32_t)(vdp->regs[5] & 0x7F) << 9;
     uint32_t hscroll_base = (uint32_t)(vdp->regs[13] & 0x7F) << 10;
     uint32_t plane_a_base = (uint32_t)(vdp->regs[2] & 0x38) << 10;
     uint32_t plane_b_base = (uint32_t)(vdp->regs[4] & 0x07) << 13;
@@ -1199,18 +1373,21 @@ void vdp_render_frame(uint8_t *framebuffer, int stride)
     uint8_t sprite_count = vdp_parse_sprites(vdp, max_sprites);
 
     if (!(vdp->regs[1] & 0x40)) {
-        for (int y = 0; y < height; y++)
+        for (int y = y_start; y < y_end; y++)
             vdp_fill_row(&framebuffer[y * stride], width, bg);
         return;
     }
 
     {
-        int no_win_v = win_vdir ? (win_y >= height) : (win_y == 0);
         int no_win_h = win_hdir ? (win_x >= width) : (win_x == 0);
 
-        if (no_win_v && no_win_h && !vsram_scroll) {
+        if (!vsram_scroll) {
             uint8_t hflags_b[8];
             uint8_t hflags_a[8];
+            int hs_zero[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+            int wx0 = 0;
+            int wx1 = 0;
+            int has_win = 0;
             int hs_b_arr[8];
             int hs_a_arr[8];
             int spr_flags[8];
@@ -1221,6 +1398,20 @@ void vdp_render_frame(uint8_t *framebuffer, int stride)
             int all_min_arr[8];
             int all_max_arr[8];
 
+            if (!no_win_h) {
+                if (!win_hdir) {
+                    wx0 = 0;
+                    wx1 = win_x;
+                } else {
+                    wx0 = win_x;
+                    wx1 = width;
+                }
+                if (wx0 < 0)
+                    wx0 = 0;
+                if (wx1 > width)
+                    wx1 = width;
+                has_win = (wx1 > wx0);
+            }
             if (vdp_panel_sp_reset) {
                 memset(md_panel_sp, 0, sizeof(md_panel_sp));
                 for (int i = 0; i < 8; i++) {
@@ -1229,12 +1420,14 @@ void vdp_render_frame(uint8_t *framebuffer, int stride)
                 }
                 vdp_panel_sp_reset = 0;
             }
-            for (int y0 = 0; y0 < height; y0 += 8) {
-                int n = height - y0;
+            for (int y0 = y_start; y0 < y_end;) {
+                int n = y_end - y0;
                 int flags;
 
                 if (n > 8)
                     n = 8;
+                if ((win_y > y0) && (win_y < y0 + n))
+                    n = win_y - y0;
                 for (int j = 0; j < n; j++) {
                     int y = y0 + j;
                     int scroll_line = (hscroll_mode == 3) ? y : ((hscroll_mode == 2) ? (y & ~7) : 0);
@@ -1256,10 +1449,24 @@ void vdp_render_frame(uint8_t *framebuffer, int stride)
                     spr_flags[j] = flags;
                 }
 
-                vdp_draw_plane_panel(&framebuffer[y0 * stride], stride, y0, n, width, plane_b_base, plane_cells_w,
-                                     plane_cells_h, hs_b_arr, fixed_vscroll_b, hflags_b);
-                vdp_draw_plane_panel(&framebuffer[y0 * stride], stride, y0, n, width, plane_a_base, plane_cells_w,
-                                     plane_cells_h, hs_a_arr, fixed_vscroll_a, hflags_a);
+                vdp_draw_plane_panel(&framebuffer[y0 * stride], stride, y0, n, 0, width, plane_b_base,
+                                     plane_cells_w, plane_cells_h, hs_b_arr, fixed_vscroll_b, hflags_b);
+                if ((y0 < win_y) != (win_vdir != 0)) {
+                    vdp_draw_plane_panel(&framebuffer[y0 * stride], stride, y0, n, 0, width, window_base,
+                                         win_w, plane_cells_h, hs_zero, 0, hflags_a);
+                } else if (has_win) {
+                    if (wx0 > 0)
+                        vdp_draw_plane_panel(&framebuffer[y0 * stride], stride, y0, n, 0, wx0, plane_a_base,
+                                             plane_cells_w, plane_cells_h, hs_a_arr, fixed_vscroll_a, hflags_a);
+                    vdp_draw_plane_panel(&framebuffer[y0 * stride], stride, y0, n, wx0, wx1, window_base,
+                                         win_w, plane_cells_h, hs_zero, 0, hflags_a);
+                    if (wx1 < width)
+                        vdp_draw_plane_panel(&framebuffer[y0 * stride], stride, y0, n, wx1, width, plane_a_base,
+                                             plane_cells_w, plane_cells_h, hs_a_arr, fixed_vscroll_a, hflags_a);
+                } else {
+                    vdp_draw_plane_panel(&framebuffer[y0 * stride], stride, y0, n, 0, width, plane_a_base,
+                                         plane_cells_w, plane_cells_h, hs_a_arr, fixed_vscroll_a, hflags_a);
+                }
                 for (int j = 0; j < n; j++) {
                     if (spr_flags[j] & 1) {
                         uint8_t *row = &framebuffer[(y0 + j) * stride];
@@ -1286,9 +1493,24 @@ void vdp_render_frame(uint8_t *framebuffer, int stride)
                         if (hflags_b[j])
                             vdp_draw_plane_row(row, 0, width, y, plane_b_base, plane_cells_w, plane_cells_h,
                                                hs_b_arr[j], fixed_vscroll_b, 0, 1, 0, 1);
-                        if (hflags_a[j])
-                            vdp_draw_plane_row(row, 0, width, y, plane_a_base, plane_cells_w, plane_cells_h,
-                                               hs_a_arr[j], fixed_vscroll_a, 0, 0, 0, 1);
+                        if (hflags_a[j]) {
+                            if ((y < win_y) != (win_vdir != 0)) {
+                                vdp_draw_plane_row(row, 0, width, y, window_base, win_w, plane_cells_h,
+                                                   0, 0, 0, 0, 1, 1);
+                            } else if (has_win) {
+                                if (wx0 > 0)
+                                    vdp_draw_plane_row(row, 0, wx0, y, plane_a_base, plane_cells_w, plane_cells_h,
+                                                       hs_a_arr[j], fixed_vscroll_a, 0, 0, 0, 1);
+                                vdp_draw_plane_row(row, wx0, wx1, y, window_base, win_w, plane_cells_h,
+                                                   0, 0, 0, 0, 1, 1);
+                                if (wx1 < width)
+                                    vdp_draw_plane_row(row, wx1, width, y, plane_a_base, plane_cells_w,
+                                                       plane_cells_h, hs_a_arr[j], fixed_vscroll_a, 0, 0, 0, 1);
+                            } else {
+                                vdp_draw_plane_row(row, 0, width, y, plane_a_base, plane_cells_w, plane_cells_h,
+                                                   hs_a_arr[j], fixed_vscroll_a, 0, 0, 0, 1);
+                            }
+                        }
                         if (spr_flags[j] & 2) {
                             int sx0 = high_min_arr[j];
                             int sx1 = high_max_arr[j];
@@ -1302,12 +1524,13 @@ void vdp_render_frame(uint8_t *framebuffer, int stride)
                         }
                     }
                 }
+                y0 += n;
             }
             return;
         }
     }
 
-    for (int y = 0; y < height; y++) {
+    for (int y = y_start; y < y_end; y++) {
         uint8_t *row = &framebuffer[y * stride];
         int scroll_line = (hscroll_mode == 3) ? y : ((hscroll_mode == 2) ? (y & ~7) : 0);
         int hscroll_a = vram_read16(hscroll_base + (uint32_t)scroll_line * 4) & 0x3FF;
@@ -1404,6 +1627,11 @@ void vdp_render_frame(uint8_t *framebuffer, int stride)
             }
         }
     }
+}
+
+void vdp_render_frame(uint8_t *framebuffer, int stride)
+{
+    vdp_render_lines(framebuffer, stride, 0, vdp_get_height());
 }
 
 static uint8_t controller_read(int port)
@@ -1546,6 +1774,43 @@ static void io_write8(uint32_t address, uint8_t value)
     }
 }
 
+static int md_line_cycles;
+
+static void md_z80_reset_released(void)
+{
+    int i;
+
+    /* The Z80 starts executing as soon as reset is released while the 68k
+     * owns the bus. Advance a short slice immediately so 68k code that polls
+     * Z80 RAM right after releasing reset sees initialized driver values even
+     * though the rest of the frame's Z80 time is batched in md_sound_generate. */
+    if (g_md.z80_bus_req || !g_md.z80_reset)
+        return;
+    for (i = 0; i < 16; i++)
+        md_sound_z80_early();
+}
+
+static uint16_t vdp_hv_counter(void)
+{
+    uint8_t v = g_md.vdp.scanline;
+    uint8_t h = 0;
+
+    if (md_line_cycles > 0) {
+        int c = g_md.cpu.cycles;
+        int hv;
+
+        if (c < 0)
+            c = 0;
+        if (c > md_line_cycles)
+            c = md_line_cycles;
+        hv = (c * 256) / md_line_cycles;
+        if (hv > 255)
+            hv = 255;
+        h = (uint8_t)hv;
+    }
+    return (uint16_t)(((uint16_t)v << 8) | h);
+}
+
 static uint32_t rom_index(uint32_t addr)
 {
     if (g_md.rom_size == 0)
@@ -1620,8 +1885,10 @@ uint8_t md_read8(uint32_t address)
             uint16_t status = vdp_read_ctrl();
             return odd ? (uint8_t)(status & 0xFF) : (uint8_t)(status >> 8);
         }
-        if (a >= 0x08)
-            return odd ? 0x00 : (uint8_t)(g_md.vdp.scanline & 0xFF);
+        if (a >= 0x08) {
+            uint16_t hv = vdp_hv_counter();
+            return odd ? (uint8_t)(hv & 0xFF) : (uint8_t)(hv >> 8);
+        }
         return 0;
     }
     return g_md.last_io_value;
@@ -1665,7 +1932,7 @@ uint16_t md_read16(uint32_t address)
         if (a == 0x04)
             return vdp_read_ctrl();
         if (a == 0x08)
-            return (uint16_t)((g_md.vdp.scanline << 8) | 0x00);
+            return vdp_hv_counter();
         return 0;
     }
     if ((addr >= 0xA11100) && (addr < 0xA11300)) {
@@ -1758,9 +2025,12 @@ void md_write8(uint32_t address, uint8_t value)
             }
         } else if ((addr & 0xFFFFFFFE) == 0xA11200) {
             uint8_t r = (value & 1) ? 1 : 0;
+            uint8_t oldr = g_md.z80_reset;
             if (!r && g_md.z80_reset)
                 md_sound_z80_reset();
             g_md.z80_reset = r;
+            if (r && !oldr)
+                md_z80_reset_released();
         }
         return;
     }
@@ -1812,9 +2082,12 @@ void md_write16(uint32_t address, uint16_t value)
             }
         } else if ((addr & 0xFFFFFFFE) == 0xA11200) {
             uint8_t r = (value & 0x100) ? 1 : 0;
+            uint8_t oldr = g_md.z80_reset;
             if (!r && g_md.z80_reset)
                 md_sound_z80_reset();
             g_md.z80_reset = r;
+            if (r && !oldr)
+                md_z80_reset_released();
         }
         return;
     }
@@ -2040,26 +2313,26 @@ static void vdp_render_scanline_now(uint8_t *framebuffer, int stride, int y)
             if ((pass == 1) && !high_b && !high_a && !need_sprites)
                 break;
             if ((pass == 0) || high_b) {
-                int hb = vdp_draw_plane_row(row, 0, width, y, plane_b_base, plane_cells_w, plane_cells_h,
-                                            hscroll_b, fixed_vscroll_b, vsram_scroll, 1, 0, pass);
+                int hb = vdp_draw_scan_plane_row(row, 0, width, y, plane_b_base, plane_cells_w, plane_cells_h,
+                                                 hscroll_b, fixed_vscroll_b, vsram_scroll, 1, 0, pass);
                 if (pass == 0)
                     high_b = hb;
             }
             if ((pass == 0) || high_a) {
                 int ha = 0;
                 if (win_v) {
-                    ha = vdp_draw_plane_row(row, 0, width, y, window_base, win_w, plane_cells_h, 0, 0, 0, 0, 1, pass);
+                    ha = vdp_draw_scan_plane_row(row, 0, width, y, window_base, win_w, plane_cells_h, 0, 0, 0, 0, 1, pass);
                 } else if (wx1 > wx0) {
                     if (wx0 > 0)
-                        ha |= vdp_draw_plane_row(row, 0, wx0, y, plane_a_base, plane_cells_w, plane_cells_h,
-                                                 hscroll_a, fixed_vscroll_a, vsram_scroll, 0, 0, pass);
-                    ha |= vdp_draw_plane_row(row, wx0, wx1, y, window_base, win_w, plane_cells_h, 0, 0, 0, 0, 1, pass);
+                        ha |= vdp_draw_scan_plane_row(row, 0, wx0, y, plane_a_base, plane_cells_w, plane_cells_h,
+                                                      hscroll_a, fixed_vscroll_a, vsram_scroll, 0, 0, pass);
+                    ha |= vdp_draw_scan_plane_row(row, wx0, wx1, y, window_base, win_w, plane_cells_h, 0, 0, 0, 0, 1, pass);
                     if (wx1 < width)
-                        ha |= vdp_draw_plane_row(row, wx1, width, y, plane_a_base, plane_cells_w, plane_cells_h,
-                                                 hscroll_a, fixed_vscroll_a, vsram_scroll, 0, 0, pass);
+                        ha |= vdp_draw_scan_plane_row(row, wx1, width, y, plane_a_base, plane_cells_w, plane_cells_h,
+                                                      hscroll_a, fixed_vscroll_a, vsram_scroll, 0, 0, pass);
                 } else {
-                    ha = vdp_draw_plane_row(row, 0, width, y, plane_a_base, plane_cells_w, plane_cells_h,
-                                            hscroll_a, fixed_vscroll_a, vsram_scroll, 0, 0, pass);
+                    ha = vdp_draw_scan_plane_row(row, 0, width, y, plane_a_base, plane_cells_w, plane_cells_h,
+                                                 hscroll_a, fixed_vscroll_a, vsram_scroll, 0, 0, pass);
                 }
                 if (pass == 0)
                     high_a = ha;
@@ -2077,6 +2350,20 @@ static void vdp_render_scanline_now(uint8_t *framebuffer, int stride, int y)
     }
 }
 
+static void md_inline_flush_pending(void)
+{
+    if ((md_inline_pending_start < 0) || (md_inline_fb == NULL))
+        return;
+    if (!(g_md.vdp.regs[11] & 4)) {
+        vdp_render_lines(md_inline_fb, md_inline_stride, md_inline_pending_start, md_inline_pending_end);
+    } else {
+        for (int y = md_inline_pending_start; y < md_inline_pending_end; y++)
+            vdp_render_scanline_now(md_inline_fb, md_inline_stride, y);
+    }
+    md_inline_pending_start = -1;
+    md_inline_pending_end = -1;
+}
+
 void md_run_frame(uint8_t *framebuffer, int stride)
 {
     MDVDP *vdp = &g_md.vdp;
@@ -2089,6 +2376,8 @@ void md_run_frame(uint8_t *framebuffer, int stride)
         vdp->field = 0;
     vdp->vblank_active = 0;
     vdp->status &= ~0x80;
+    vdp->scanline = 0;
+    md_line_cycles = 0;
     g_md.io_cycle_base = g_md.frame_cycle;
     if (vdp->regs[0] & 0x10) {
         int height = vdp_get_height();
@@ -2098,6 +2387,10 @@ void md_run_frame(uint8_t *framebuffer, int stride)
 
         vdp->hint_counter = vdp->regs[10];
         rendered_inline = 1;
+        md_inline_fb = framebuffer;
+        md_inline_stride = stride;
+        md_inline_pending_start = -1;
+        md_inline_pending_end = -1;
         for (int y = 0; y < height; y++) {
             int line_cycles = base_cycles + ((y < extra) ? 1 : 0);
             int target;
@@ -2113,18 +2406,28 @@ void md_run_frame(uint8_t *framebuffer, int stride)
             if (target < 1)
                 target = 1;
             vdp->hblank_flag = 1;
+            vdp->scanline = (uint8_t)y;
+            md_line_cycles = line_cycles;
             m68k_run(target);
             carry = g_md.cpu.cycles - target;
             if (carry < 0)
                 carry = 0;
-            vdp_render_scanline_now(framebuffer, stride, y);
+            if (md_inline_pending_start < 0)
+                md_inline_pending_start = y;
+            md_inline_pending_end = y + 1;
         }
+        md_inline_flush_pending();
+        md_inline_fb = NULL;
     } else {
         vdp->hblank_flag = 0;
         m68k_run(104000);
     }
 
     vdp->hblank_flag = 0;
+    if (rendered_inline) {
+        vdp->scanline = (uint8_t)vdp_get_height();
+        md_line_cycles = 0;
+    }
     vdp->vblank_active = 1;
     vdp->status |= 0x80;
     if (vdp->regs[1] & 0x20)

@@ -2808,6 +2808,85 @@ static int m68k_fast_jump_target(M68K *cpu, uint16_t op, uint32_t *target)
     return 0;
 }
 
+
+/* Fast-forward the common 68k "main loop waiting on a RAM flag" pattern:
+ *   loop:
+ *     MOVE.W #imm,SR
+ *     JSR    sub
+ *     BRA.S  loop
+ *   sub:
+ *     MOVE.W (addr).W,D0
+ *     BEQ    rts
+ *     ...
+ *   rts:
+ *     RTS
+ * While the word at addr is zero each iteration only reloads SR/PC/D0 and
+ * writes an unchanged return address to the stack, so N iterations can be
+ * applied at once (72 cycles each in our cycle accounting). */
+static int m68k_fast_sr_jsr_idle_loop(M68K *cpu, int max_cycles, uint32_t pc)
+{
+    uint16_t imm, opjsr, bra, br, ext_addr;
+    uint32_t new_sr, target, rts, addr, val, retpc;
+    int32_t disp;
+    int rem, n;
+
+    imm = md_read16(pc + 2);
+    new_sr = imm & 0xA71Fu;
+    opjsr = md_read16(pc + 4);
+    if (opjsr != 0x4EB9u) /* JSR abs.l */
+        return 0;
+    target = md_read32(pc + 6) & 0xFFFFFFu;
+    bra = md_read16(pc + 10);
+    if ((bra & 0xFF00u) != 0x6000u) /* BRA.S */
+        return 0;
+    if (((pc + 12 + (int32_t)(int8_t)(bra & 0xFFu)) & 0xFFFFFFu) != (pc & 0xFFFFFFu))
+        return 0;
+    if ((target >= 0x400000u) && (target < 0xE00000u))
+        return 0;                     /* only check code in ROM or work RAM */
+    if (md_read16(target) != 0x3038u) /* MOVE.W (abs.w).W,D0 */
+        return 0;
+    ext_addr = md_read16(target + 2);
+    addr = (uint32_t)(int32_t)(int16_t)ext_addr;
+    if ((addr & 0xFFFFFFu) < 0xE00000u)
+        return 0; /* require work RAM so the poll has no I/O side effects */
+    br = md_read16(target + 4);
+    if ((br & 0xFF00u) != 0x6700u) /* BEQ */
+        return 0;
+    if ((br & 0xFFu) != 0) {
+        disp = (int32_t)(int8_t)(br & 0xFFu);
+        rts = (target + 6 + (uint32_t)disp) & 0xFFFFFFu;
+    } else {
+        disp = (int32_t)(int16_t)md_read16(target + 6);
+        rts = (target + 6 + (uint32_t)disp) & 0xFFFFFFu;
+    }
+    if (md_read16(rts) != 0x4E75u) /* RTS */
+        return 0;
+    val = md_read16(addr);
+    if (val != 0)
+        return 0;
+
+    rem = max_cycles - cpu->cycles;
+    n = (rem + 71) / 72;
+    if (n <= 0)
+        return 0;
+    /* Writing the SR could make a pending interrupt deliverable; in that case
+     * let the normal loop execute this iteration and take the IRQ. */
+    if (cpu->pending_irq > (int)((new_sr >> 8) & 7u))
+        return 0;
+    /* Entering the loop's SR state (handles S-bit stack swap once). */
+    m68k_set_sr(cpu, new_sr);
+    /* JSR pushes op_pc+10, which is the BRA.S target; RTS restores A7 each
+     * iteration, so a single identical write leaves the same final memory. */
+    retpc = (pc + 10) & 0xFFFFFFu;
+    md_write32(cpu->a[7] - 4, retpc);
+    /* MOVE.W (addr).W,D0 with a zero word: low word cleared, N=Z? Z=1,V=0,C=0 */
+    cpu->d[0] &= 0xFFFF0000u;
+    set_logic_flags(cpu, 0, 1);
+    cpu->cycles += n * 72;
+    cpu->pc = pc;
+    return 1;
+}
+
 /* Fast-forward tight 68k idle loops of the form:
  *   ROL.W (addrA).L
  *   TST.W (addrB).L
@@ -2865,41 +2944,192 @@ static int m68k_fast_idle_loop(M68K *cpu, int max_cycles, uint32_t pc)
     return 1;
 }
 
-/* Fast-forward tight 68k polling loops of the form:
- *   TST.B (addr).W
- *   BNE.S  back to TST.B
- * The loop cannot observe asynchronous changes within one m68k_run slice; if
- * the tested byte is non-zero the branch always loops with 20 cycles/iter. */
-static int m68k_fast_tst_poll_loop(M68K *cpu, int max_cycles, uint32_t pc)
+/* Fast-forward tight 68k wait loops of the form:
+ *   MOVE.L (addr).W, Dn
+ *   BEQ.S  back to MOVE.L
+ * The operand is read from work RAM, which cannot change within one
+ * m68k_run() slice, so repeated iterations have identical register/flag
+ * effects and only consume 24 cycles (16 for MOVE.L abs.W, 8 for Bcc.S).
+ * This matches the generic dispatcher's instruction-boundary behaviour:
+ * if the slice ends after the MOVE.L, PC stops on the branch. */
+static int m68k_fast_move_wait_loop(M68K *cpu, int max_cycles, uint32_t pc, uint16_t op)
 {
-    uint16_t branch, addr16;
+    uint16_t branch;
+    int reg, cc;
+    int32_t disp;
     uint32_t addr;
-    uint8_t val;
-    int rem, n, cc;
+    uint32_t val;
+    int rem, q, r2, after_move;
 
-    addr16 = md_read16(pc + 2);
-    addr = (uint32_t)(int32_t)(int16_t)addr16 & 0xFFFFFFu;
-    if (addr < 0xE00000u)
-        return 0;
+    reg = (op >> 9) & 7;
     branch = md_read16(pc + 4);
+    if ((branch & 0xF000u) != 0x6000u)
+        return 0;
     cc = (branch >> 8) & 0xF;
     if ((cc == 1) || ((branch & 0xFFu) == 0))
         return 0;
-    if ((((pc + 6 + (int32_t)(int8_t)(branch & 0xFFu)) & 0xFFFFFFu)) != (pc & 0xFFFFFFu))
+    disp = (int8_t)(branch & 0xFFu);
+    if (((pc + 6 + (uint32_t)disp) & 0xFFFFFFu) != (pc & 0xFFFFFFu))
+        return 0;
+    addr = (uint32_t)(int32_t)(int16_t)md_read16(pc + 2);
+    if ((addr & 0xFFFFFFu) < 0xE00000u)
+        return 0;
+    val = md_read32(addr);
+    cpu->d[reg] = val;
+    set_logic_flags(cpu, val, 2);
+    if (!((cc == 0) || m68k_cond_fast(cpu, cc)))
         return 0;
 
-    val = md_read8(addr);
-    set_nz(cpu, val, 0);
+    rem = max_cycles - cpu->cycles;
+    if (rem <= 0)
+        return 0;
+    q = (rem - 1) / 24;
+    r2 = (rem - 1) % 24;
+    after_move = (r2 <= 15);
+    cpu->cycles += q * 24 + (after_move ? 16 : 24);
+    cpu->pc = after_move ? (pc + 4) : pc;
+    return 1;
+}
+
+/* Fast-forward tight 68k wait loops of the form:
+ *   loop:
+ *     CMP.W/L (addr).W/L, Dn
+ *     BEQ.S loop
+ * Called after the dispatcher has added 8 cycles for the CMP opcode fetch
+ * and advanced PC past it. The operand is read from work RAM, which cannot
+ * change within one m68k_run() slice; while it equals Dn the BEQ always loops
+ * with identical flags. After the 8-cycle dispatch, a CMP.W (abs.W)
+ * completes with 4 more cycles (extension word) and a CMP to an (abs).L
+ * operand with 12 more (8 for the long address + 4 for the read, exactly
+ * like m68k_fast_alu()); BEQ.S costs 8 cycles. Per-iteration totals are
+ * therefore 20 cycles for (abs).W and 28 cycles for (abs).L. */
+static int m68k_fast_cmp_wait_loop(M68K *cpu, int max_cycles, uint32_t pc, uint16_t op)
+{
+    uint16_t branch;
+    int reg, abs_long, size;
+    int32_t disp;
+    uint32_t addr;
+    uint32_t val;
+    uint32_t mask;
+    int rem, pairs, r, iter, bpos, cmp_cost;
+
+    reg = (op >> 9) & 7;
+    abs_long = ((op >> 3) & 7u) == 7u && (op & 7u) == 1u;
+    if (abs_long) {
+        branch = md_read16(pc + 6);
+        size = (op >> 6) & 3;
+    } else {
+        branch = md_read16(pc + 4);
+        size = 1;
+    }
+    if ((branch & 0xFF00u) != 0x6700u)
+        return 0;
+    if ((branch & 0xFFu) == 0)
+        return 0;
+    disp = (int8_t)(branch & 0xFFu);
+    bpos = abs_long ? 6 : 4;
+    if (((pc + (uint32_t)bpos + 2 + (uint32_t)disp) & 0xFFFFFFu) != (pc & 0xFFFFFFu))
+        return 0;
+    if (abs_long)
+        addr = md_read32(pc + 2);
+    else
+        addr = (uint32_t)(int32_t)(int16_t)md_read16(pc + 2);
+    if ((addr & 0xFFFFFFu) < 0xE00000u)
+        return 0;
+    mask = (size == 2) ? 0xFFFFFFFFu : 0xFFFFu;
+    if (size == 2)
+        val = md_read32(addr);
+    else
+        val = md_read16(addr);
+    if (val != (cpu->d[reg] & mask))
+        return 0;
+
+    cmp_flags(cpu, cpu->d[reg] & mask, val, size);
+    /* Complete the CMP: the dispatcher already charged the 8-cycle opcode
+     * fetch, so add the extension words (8 for (abs).L, 4 for (abs).W)
+     * plus the 4-cycle operand read for the long address, matching
+     * m68k_fast_alu(). */
+    cmp_cost = abs_long ? 12 : 4;
+    iter = abs_long ? 28 : 20;
+    cpu->cycles += cmp_cost;
+    cpu->pc = pc + (uint32_t)bpos;
+    rem = max_cycles - cpu->cycles;
+    if (rem <= 0)
+        return 1;
+    pairs = rem / iter;
+    r = rem % iter;
+    if (r == 0) {
+        cpu->cycles += pairs * iter;
+        cpu->pc = pc + (uint32_t)bpos;
+    } else if (r <= 8) {
+        cpu->cycles += pairs * iter + 8;
+        cpu->pc = pc;
+    } else {
+        cpu->cycles += pairs * iter + iter;
+        cpu->pc = pc + (uint32_t)bpos;
+    }
+    return 1;
+}
+
+/* Fast-forward tight 68k polling loops of the form:
+ *   TST.B/W (addr).W/L
+ *   Bcc.S   back to the TST
+ * The loop cannot observe asynchronous changes within one m68k_run slice;
+ * while the tested value keeps the branch condition true it always loops.
+ * An (abs).W iteration costs 20 cycles as before; an (abs).L iteration
+ * costs 28 cycles (TST 8 dispatch + 8 extension + 4 read, branch 8),
+ * matching the generic dispatcher's charge for that form, and only whole
+ * iterations whose branch still fits the slice budget are charged - the
+ * remainder is left to the normal dispatcher so the exit state matches
+ * exactly. */
+static int m68k_fast_tst_poll_loop(M68K *cpu, int max_cycles, uint32_t pc, uint16_t op)
+{
+    uint16_t branch;
+    uint32_t addr;
+    uint32_t val;
+    int rem, n, cc, size, abs_long;
+
+    abs_long = (op & 7u) == 1u;
+    size = (op >> 6) & 3;
+    if (abs_long) {
+        addr = md_read32(pc + 2) & 0xFFFFFFu;
+        branch = md_read16(pc + 6);
+    } else {
+        addr = (uint32_t)(int32_t)(int16_t)md_read16(pc + 2) & 0xFFFFFFu;
+        branch = md_read16(pc + 4);
+    }
+    if (addr < 0xE00000u)
+        return 0;
+    cc = (branch >> 8) & 0xF;
+    if ((cc == 1) || ((branch & 0xFFu) == 0))
+        return 0;
+    if ((((pc + (abs_long ? 8 : 6) + (int32_t)(int8_t)(branch & 0xFFu)) & 0xFFFFFFu)) != (pc & 0xFFFFFFu))
+        return 0;
+
+    if (size == 0)
+        val = md_read8(addr);
+    else
+        val = md_read16(addr);
+    set_nz(cpu, val, size);
     flag_set(cpu, FLAG_V, 0);
     flag_set(cpu, FLAG_C, 0);
     if (!((cc == 0) || m68k_cond_fast(cpu, cc)))
         return 0;
 
     rem = max_cycles - cpu->cycles;
-    n = (rem + 7) / 20;
-    if (n <= 0)
+    if (rem <= 0)
         return 0;
-    cpu->cycles += n * 20;
+    if (!abs_long) {
+        n = (rem + 7) / 20;
+        if (n <= 0)
+            return 0;
+        cpu->cycles += n * 20;
+    } else {
+        if (rem < 21)
+            return 0;
+        n = (rem - 21) / 28 + 1;
+        cpu->cycles += n * 28;
+    }
     cpu->pc = pc;
     return 1;
 }
@@ -2932,6 +3162,42 @@ static int m68k_fast_nop_dbf_loop(M68K *cpu, int max_cycles, uint32_t pc)
     n = (val < (uint32_t)fit) ? val : (uint32_t)fit;
     cpu->d[reg] = (cpu->d[reg] & 0xFFFF0000u) | ((val - n) & 0xFFFFu);
     cpu->cycles += (int)n * 20;
+    cpu->pc = pc;
+    return 1;
+}
+
+/* Fast-forward tight 68k delay loops made of a single self-branching DBF:
+ *   loop:
+ *     DBF Dn, loop          (displacement -2, target is the DBF itself)
+ * DBF never touches the flags and nothing else runs within one m68k_run()
+ * slice, so the loop is pure delay: every taken iteration costs 12 cycles
+ * (8 dispatch + 4 displacement fetch) and decrements Dn once. The final
+ * iteration, which wraps Dn to 0xFFFF and falls through, is left to the
+ * normal dispatcher so the exit state matches exactly. */
+static int m68k_fast_dbf_self_loop(M68K *cpu, int max_cycles, uint32_t pc, uint16_t op)
+{
+    uint16_t disp;
+    uint32_t val;
+    int reg, rem, fit, n;
+
+    if ((op & 0xFFF8u) != 0x51C8u)
+        return 0;
+    disp = md_read16(pc + 2);
+    if (disp != 0xFFFEu)
+        return 0;
+    reg = op & 7;
+    val = cpu->d[reg] & 0xFFFFu;
+    if (val == 0)
+        return 0;
+    rem = max_cycles - cpu->cycles;
+    if (rem <= 0)
+        return 0;
+    /* Number of taken iterations that fit before the slice budget runs out:
+     * iteration k starts while cycles + 12*(k-1) < max_cycles. */
+    fit = (rem + 11) / 12;
+    n = (val < (uint32_t)fit) ? (int)val : fit;
+    cpu->d[reg] = (cpu->d[reg] & 0xFFFF0000u) | ((val - (uint32_t)n) & 0xFFFFu);
+    cpu->cycles += n * 12;
     cpu->pc = pc;
     return 1;
 }
@@ -2972,6 +3238,7 @@ void m68k_run(int max_cycles)
         {
             uint32_t op_pc = cpu->pc;
             uint32_t faddr = op_pc & 0xFFFFFFu;
+            uint32_t line;
             uint16_t op;
 
             if (faddr < 0x400000u) {
@@ -3007,16 +3274,28 @@ void m68k_run(int max_cycles)
                 op = md_read16(op_pc);
             }
 
-            if ((op == 0xE7F9u) && m68k_fast_idle_loop(cpu, max_cycles, op_pc))
-                continue;
-            if ((op == 0x4A38u) && m68k_fast_tst_poll_loop(cpu, max_cycles, op_pc))
-                continue;
-            if ((op == 0x4E71u) && m68k_fast_nop_dbf_loop(cpu, max_cycles, op_pc))
-                continue;
+            /* Every loop gate below only matches opcodes in lines 2, 4, 5
+             * and E, so skip the whole chain for all other opcode lines. */
+            line = (op >> 12) & 0xF;
+            if ((line == 2u) || (line == 4u) || (line == 5u) || (line == 0xEu)) {
+                if ((op == 0x46FCu) && m68k_fast_sr_jsr_idle_loop(cpu, max_cycles, op_pc))
+                    continue;
+                if ((op == 0xE7F9u) && m68k_fast_idle_loop(cpu, max_cycles, op_pc))
+                    continue;
+                if (((op & 0xF1FFu) == 0x2038u) && m68k_fast_move_wait_loop(cpu, max_cycles, op_pc, op))
+                    continue;
+                if (((op & 0xFFF8u) == 0x51C8u) && m68k_fast_dbf_self_loop(cpu, max_cycles, op_pc, op))
+                    continue;
+                if (((op == 0x4A38u) || (op == 0x4A39u) || (op == 0x4A79u)) &&
+                    m68k_fast_tst_poll_loop(cpu, max_cycles, op_pc, op))
+                    continue;
+                if ((op == 0x4E71u) && m68k_fast_nop_dbf_loop(cpu, max_cycles, op_pc))
+                    continue;
+            }
 
             cpu->cycles += 8; /* loop dispatch + fetch16 */
             cpu->pc += 2;
-            switch ((op >> 12) & 0xF) {
+            switch (line) {
                 case 0x0:
                     if (op & 0x0100u) {
                         if (((op & 0x0038u) != 0x0008u) && m68k_fast_bit(cpu, op, 1))
@@ -3043,6 +3322,14 @@ void m68k_run(int max_cycles)
                         cpu->pc = md_read32(sp);
                     } else if ((op == 0x4E71u) || (op == 0x4E70u)) {
                         /* NOP / RESET */
+                    } else if (op == 0x46FCu) {
+                        /* MOVE.W #imm,SR: hot in games whose main loop enables IRQs */
+                        m68k_set_sr(cpu, fast_fetch16(cpu));
+                    } else if (op == 0x44FCu) {
+                        /* MOVE.W #imm,CCR */
+                        uint16_t v = fast_fetch16(cpu);
+
+                        cpu->sr = (cpu->sr & 0xFF00u) | (v & 0x001Fu);
                     } else if ((op & 0xFFF8u) == 0x4840u) {
                         int reg = op & 7;
                         uint32_t v = cpu->d[reg];
@@ -3167,9 +3454,16 @@ void m68k_run(int max_cycles)
                     break;
                 case 0x8:
                 case 0x9:
-                case 0xB:
                 case 0xC:
                 case 0xD:
+                    if (!m68k_fast_alu(cpu, op))
+                        exec_op(cpu, op, op_pc);
+                    break;
+                case 0xB:
+                    if ((((op & 0xF1FFu) == 0xB078u) || ((op & 0xF1FFu) == 0xB079u) ||
+                         ((op & 0xF1FFu) == 0xB0B9u)) &&
+                        m68k_fast_cmp_wait_loop(cpu, max_cycles, op_pc, op))
+                        break;
                     if (!m68k_fast_alu(cpu, op))
                         exec_op(cpu, op, op_pc);
                     break;

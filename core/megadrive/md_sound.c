@@ -58,6 +58,7 @@ static Z80 z80;
 static uint8_t z80_parity[256];
 static uint8_t z80_szx[256];
 static int z80_tables_ready;
+static uint8_t ym_status;
 
 #define ZF_S 0x80
 #define ZF_Z 0x40
@@ -87,10 +88,12 @@ static MD_NOINLINE uint8_t z80_rd_slow(uint16_t addr)
                 return p[off & 0xFFFF];
             return md_read8(off);
         }
+        if (off >= 0xE00000u)
+            return g_md.ram[off & 0xFFFFu];
         return (off < g_md.rom_size) ? g_md.rom[off] : 0xFF;
     }
     if (addr < 0x6000)
-        return 0; /* YM2612 status: never busy, timer flags unused */
+        return ym_status;
     return 0xFF;
 }
 
@@ -1546,6 +1549,29 @@ static MD_ALWAYS_INLINE int z80_exec(int prefix, uint8_t op, int budget)
             case 0x7C:
                 z80.a = z80.h;
                 return 4;
+            case 0xD9: {
+                uint8_t t;
+
+                t = z80.b;
+                z80.b = z80.b2;
+                z80.b2 = t;
+                t = z80.c;
+                z80.c = z80.c2;
+                z80.c2 = t;
+                t = z80.d;
+                z80.d = z80.d2;
+                z80.d2 = t;
+                t = z80.e;
+                z80.e = z80.e2;
+                z80.e2 = t;
+                t = z80.h;
+                z80.h = z80.h2;
+                z80.h2 = t;
+                t = z80.l;
+                z80.l = z80.l2;
+                z80.l2 = t;
+                return 4;
+            }
             case 0x86:
                 z80.a = z80_add_fast(z80_rd_fast(z80_hl()));
                 return 7;
@@ -1897,6 +1923,88 @@ static MD_NOINLINE int z80_fast_poll(int *leftp)
     return 1;
 }
 
+/* Recognize the common driver idle loop:
+ *   loop: EXX; LD A,B; OR C; JR Z,broker; <work>; broker: EXX; LD A,(nn); OR A; JR Z,loop
+ * When the shadow BC pair is zero and the mailbox byte is zero, each full
+ * iteration only consumes 57 cycles and leaves A=0 / flags from OR 0. */
+static MD_NOINLINE int z80_wait_loop_start(uint16_t pc, uint8_t op, uint16_t *addr_out, int *current_bc_out)
+{
+    uint16_t c, t;
+    uint8_t b1;
+    int check_current;
+
+    if (pc >= 0x4000)
+        return -1;
+    if (op == 0xD9) {
+        b1 = z80_code_byte((uint16_t)(pc + 1));
+        if (b1 == 0x78) {
+            c = pc;
+        } else if (b1 == 0x3A) {
+            t = pc;
+            c = (uint16_t)(t + 7 + (int8_t)z80_code_byte((uint16_t)(t + 6)));
+        } else {
+            return -1;
+        }
+    } else if (op == 0x78) {
+        if (z80_code_byte((uint16_t)(pc + 1)) != 0xB1)
+            return -1;
+        c = (uint16_t)(pc - 1);
+    } else if (op == 0xB1) {
+        c = (uint16_t)(pc - 2);
+    } else if (op == 0x3A) {
+        t = (uint16_t)(pc - 1);
+        c = (uint16_t)(t + 7 + (int8_t)z80_code_byte((uint16_t)(t + 6)));
+    } else if (op == 0xB7) {
+        t = (uint16_t)(pc - 4);
+        c = (uint16_t)(t + 7 + (int8_t)z80_code_byte((uint16_t)(t + 6)));
+    } else if (op == 0x28) {
+        if ((z80_code_byte((uint16_t)(pc - 3)) == 0xD9) && (z80_code_byte((uint16_t)(pc - 2)) == 0x78) &&
+            (z80_code_byte((uint16_t)(pc - 1)) == 0xB1)) {
+            c = (uint16_t)(pc - 3);
+        } else {
+            t = (uint16_t)(pc - 5);
+            c = (uint16_t)(t + 7 + (int8_t)z80_code_byte((uint16_t)(t + 6)));
+        }
+    } else {
+        return -1;
+    }
+
+    if ((c >= 0x4000) || (z80_code_byte(c) != 0xD9) || (z80_code_byte((uint16_t)(c + 1)) != 0x78) ||
+        (z80_code_byte((uint16_t)(c + 2)) != 0xB1) || (z80_code_byte((uint16_t)(c + 3)) != 0x28))
+        return -1;
+    t = (uint16_t)(c + 5 + (int8_t)z80_code_byte((uint16_t)(c + 4)));
+    if ((t >= 0x4000) || (z80_code_byte(t) != 0xD9) || (z80_code_byte((uint16_t)(t + 1)) != 0x3A) ||
+        (z80_code_byte((uint16_t)(t + 4)) != 0xB7) || (z80_code_byte((uint16_t)(t + 5)) != 0x28))
+        return -1;
+    if ((uint16_t)(t + 7 + (int8_t)z80_code_byte((uint16_t)(t + 6))) != c)
+        return -1;
+    if ((pc != c) && (pc != (uint16_t)(c + 1)) && (pc != (uint16_t)(c + 2)) && (pc != (uint16_t)(c + 3)) &&
+        (pc != t) && (pc != (uint16_t)(t + 1)) && (pc != (uint16_t)(t + 4)) && (pc != (uint16_t)(t + 5)))
+        return -1;
+    *addr_out = (uint16_t)(z80_code_byte((uint16_t)(t + 2)) | ((uint16_t)z80_code_byte((uint16_t)(t + 3)) << 8));
+    if (*addr_out >= 0x4000)
+        return -1;
+    check_current = ((pc == (uint16_t)(c + 1)) || (pc == (uint16_t)(c + 2)) || (pc == (uint16_t)(c + 3)) ||
+                     (pc == t));
+    *current_bc_out = check_current;
+    return (int)c;
+}
+
+static MD_NOINLINE int z80_fast_wait_loop(int *leftp, uint16_t addr, int check_current)
+{
+    int left = *leftp;
+    int k;
+    int bc_zero = check_current ? ((z80.b == 0) && (z80.c == 0)) : ((z80.b2 == 0) && (z80.c2 == 0));
+
+    if ((left < 57) || !bc_zero || (g_md.zram[addr & 0x1FFF] != 0))
+        return 0;
+    k = left / 57;
+    *leftp = left - k * 57;
+    z80.a = 0;
+    (void)z80_or_fast(0);
+    return 1;
+}
+
 static MD_ALWAYS_INLINE int z80_take_interrupt(void)
 {
     z80.irq_pending = 0;
@@ -1942,6 +2050,14 @@ static MD_NOINLINE void z80_run_cycles(int cycles)
                 z80_cycle_carry = left;
                 return;
             }
+        }
+        if ((op0 == 0xD9) || (op0 == 0x78) || (op0 == 0xB1) || (op0 == 0x3A) || (op0 == 0xB7) ||
+            ((op0 == 0x28) && (pc > 0))) {
+            uint16_t wait_addr;
+            int check_current;
+
+            if (z80_wait_loop_start(pc, op0, &wait_addr, &check_current) >= 0)
+                (void)z80_fast_wait_loop(&left, wait_addr, check_current);
         }
     }
 
@@ -2033,6 +2149,16 @@ static uint16_t ym_lfo_timer;
 static uint8_t ym_lfo_cnt, ym_lfo_am, ym_lfo_pm;
 static uint8_t ym_pm_mask;
 static uint32_t ym_am_mask;
+/* YM2612 timers. The counter clock equals the 53267 Hz native FM sample
+ * rate, while chip_sample() runs at CHIP_RATE (26633 Hz), so each chip
+ * sample advances the timers by two native ticks. */
+static uint16_t ym_ta;
+static uint32_t ym_tal;
+static int32_t ym_tac;
+static uint8_t ym_tb;
+static uint32_t ym_tbl;
+static int32_t ym_tbc;
+static uint8_t ym_timer_mode;
 /* Envelope generator tables (from MAME / PicoDrive YM2612 core). */
 #define PACK(a0, a1, a2, a3, a4, a5, a6, a7) \
     ((uint32_t)((a7) << 21 | (a6) << 18 | (a5) << 15 | (a4) << 12 | (a3) << 9 | (a2) << 6 | (a1) << 3 | (a0)))
@@ -2406,6 +2532,14 @@ static void ym_reset(void)
     ym_lfo_cnt = 0;
     ym_lfo_am = 126;
     ym_lfo_pm = 0;
+    ym_status = 0;
+    ym_timer_mode = 0x30;
+    ym_ta = 0;
+    ym_tal = 1024;
+    ym_tac = 0;
+    ym_tb = 0;
+    ym_tbl = 256u << 4;
+    ym_tbc = 0;
 
     for (c = 0; c < 6; c++) {
         YMChannel *ch = &ym.ch[c];
@@ -2687,6 +2821,30 @@ static MD_NOINLINE void ym_write_global(int reg, uint8_t val)
         }
         return;
     }
+    if (reg == 0x24) {
+        ym_ta = (uint16_t)((ym_ta & 3u) | ((uint16_t)val << 2));
+        ym_tal = 1024u - ym_ta;
+        return;
+    }
+    if (reg == 0x25) {
+        ym_ta = (uint16_t)((ym_ta & 0x3FCu) | (val & 3u));
+        ym_tal = 1024u - ym_ta;
+        return;
+    }
+    if (reg == 0x26) {
+        ym_tb = val;
+        ym_tbl = (uint32_t)(256u - val) << 4;
+        return;
+    }
+    if (reg == 0x27) {
+        if ((val & 1u) && !(ym_timer_mode & 1u))
+            ym_tac = (int32_t)ym_tal;
+        if ((val & 2u) && !(ym_timer_mode & 2u))
+            ym_tbc = (int32_t)ym_tbl;
+        ym_status &= (uint8_t)(~(val >> 4) & 3u);
+        ym_timer_mode = val;
+        return;
+    }
     if (reg == 0x28) {
         ym_write_keyon(val);
         return;
@@ -2732,7 +2890,7 @@ void md_ym2612_write_port(uint8_t port, uint8_t value)
 uint8_t md_ym2612_read_port(uint8_t port)
 {
     (void)port;
-    return ym.status;
+    return ym_status;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -2941,6 +3099,30 @@ static int chip_fifo_tail;
 static int chip_fifo_count;
 static int early_samples_this_frame;
 
+static MD_ALWAYS_INLINE void ym_advance_timers(void)
+{
+    if (ym_timer_mode & 1u) {
+        ym_tac -= 2;
+        if (ym_tac <= 0) {
+            if (ym_timer_mode & 4u)
+                ym_status |= 0x01;
+            ym_tac += (int32_t)ym_tal;
+            if (ym_tac <= 0)
+                ym_tac = (int32_t)ym_tal;
+        }
+    }
+    if (ym_timer_mode & 2u) {
+        ym_tbc -= 2;
+        if (ym_tbc <= 0) {
+            if (ym_timer_mode & 8u)
+                ym_status |= 0x02;
+            do {
+                ym_tbc += (int32_t)ym_tbl;
+            } while (ym_tbc <= 0);
+        }
+    }
+}
+
 static void chip_sample(int16_t *out_l, int16_t *out_r)
 {
     int yl, yr, pl;
@@ -2954,6 +3136,8 @@ static void chip_sample(int16_t *out_l, int16_t *out_r)
     }
     if (z80_run_this_call || z80_early_mode)
         z80_run_cycles((int)cyc);
+
+    ym_advance_timers();
 
     ym_eg_prescale += 2;
     if (ym_eg_prescale >= 3) {

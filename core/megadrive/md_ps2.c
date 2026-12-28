@@ -811,6 +811,7 @@ int megadrive_run(const char *rom_path)
     uint8_t diag_fg = 63;
     int fps_tenths = 0;
     int fps_frames = 0;
+    int tex_stride = 0;
     int clut_dirty = 1;
     int palette_ready = 0;
     uint16_t last_cram[64];
@@ -925,8 +926,17 @@ int megadrive_run(const char *rom_path)
 
         md_update_input();
         /* 256-pixel modes upload a 256-wide texture instead of 320, saving
-         * ~25% of the per-frame EE->GS transfer on the PS2. */
+         * ~25% of the per-frame EE->GS transfer on the PS2. gsKit sizes a
+         * texture's VRAM block once, so free and reallocate it when a game
+         * switches display width (e.g. MK3) to keep the CLUT after the new
+         * texture block instead of overlapping it. */
         fb_stride = (vdp_get_width() <= 256) ? 256 : MD_FB_TEX_WIDTH;
+        if (fb_stride != tex_stride) {
+            if (tex_stride != 0)
+                rmUnloadTexture(&fbtex);
+            fbtex.Width = fb_stride;
+            tex_stride = fb_stride;
+        }
         md_run_frame(md_framebuffer, fb_stride);
         {
             int samples = MD_AUDIO_SAMPLES_PER_FRAME;
