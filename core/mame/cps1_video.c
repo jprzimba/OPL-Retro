@@ -125,6 +125,18 @@ void cps1_video_reset(void) {
 	cps1_init_spread_table();
 }
 
+/* Rebuild the per-group pen priority tables from the CPS-B priority masks.
+   A tile pen has foreground priority over sprites when its CPS-B mask bit is set. */
+static void cps1_update_priority_tables(void) {
+	for (int group = 0; group < 4; group++) {
+		uint16_t priority_mask = g_cps1.cps_b_regs[cps1_priority_index[group]];
+
+		for (int pen = 0; pen < 16; pen++) {
+			cps1_pri_table[group][pen] = (uint8_t)((priority_mask >> pen) & 1u);
+		}
+	}
+}
+
 void cps1_update_video_bases(void) {
 	g_cps1.obj_word_base = cps1_base_word(CPS1_OBJ_BASE_REG, 0x800u);
 	g_cps1.scroll_word_base[0] = cps1_base_word(CPS1_SCROLL1_BASE_REG, 0x4000u);
@@ -817,6 +829,7 @@ void cps1_render_frame(uint16_t* framebuffer, int stride) {
 	cps1_init_spread_table();
 	pair_ok = ((((uintptr_t)framebuffer) & 3u) == 0) && ((stride & 1) == 0);
 	cps1_update_video_bases();
+	cps1_update_priority_tables();
 	memset(cps1_fg_prio, 0, sizeof(cps1_fg_prio));
 
 	background = g_cps1.palette_rgb[0xBFF];
