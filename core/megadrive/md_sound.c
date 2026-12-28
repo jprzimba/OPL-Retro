@@ -2218,8 +2218,7 @@ static MD_ALWAYS_INLINE int z80_step(int budget)
                 int sub;
 
                 z80_push16(retpc);
-                sub = (nn == 0x0041u) ? z80_fast_di_push_ret(nn, budget - 17)
-                                      : z80_fast_push_check_ret(nn, budget - 17);
+                sub = (nn == 0x0041u) ? z80_fast_di_push_ret(nn, budget - 17) : z80_fast_push_check_ret(nn, budget - 17);
                 if (sub > 0)
                     return 17 + sub;
                 z80.pc = nn;
