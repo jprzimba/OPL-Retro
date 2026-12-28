@@ -294,6 +294,7 @@ Never increase memory consumption significantly without measuring the impact.
 
 All code must follow these principles:
 
+- Always follow the repository's `.clang-format` style and format all C/C++ source and header files (`.c`, `.cpp`, `.h`, `.hpp`) with `clang-format` before committing.
 - Keep implementations simple and efficient.
 - Avoid duplicated functionality.
 - Avoid unnecessary abstractions.
