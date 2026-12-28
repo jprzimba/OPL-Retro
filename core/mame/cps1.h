@@ -136,6 +136,7 @@ void cps1_render_frame(uint16_t* framebuffer, int stride);
 void cps1_qsound_decode_opcodes(void);
 void cps1_qsound_reset(void);
 void cps1_qsound_run_cycles(int z80_cycles);
+void cps1_qsound_end_frame(void);
 void cps1_qsound_fill_audio(int16_t* out, int frames);
 
 #endif

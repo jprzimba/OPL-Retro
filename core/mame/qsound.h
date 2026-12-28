@@ -3,6 +3,16 @@
 
 #include <stdint.h>
 
+enum {
+	QS_STATE_BOOT = 0x000,
+	QS_STATE_INIT1 = 0x288,
+	QS_STATE_INIT2 = 0x61a,
+	QS_STATE_REFRESH1 = 0x039,
+	QS_STATE_REFRESH2 = 0x04f,
+	QS_STATE_NORMAL1 = 0x314,
+	QS_STATE_NORMAL2 = 0x6b2
+};
+
 typedef struct QSoundVoice {
 	uint16_t bank;
 	int16_t addr;

@@ -399,5 +399,6 @@ void cps1_run_frame(void) {
 			break;
 		}
 	}
+	cps1_qsound_end_frame();
 	g_cps1.frame_count++;
 }

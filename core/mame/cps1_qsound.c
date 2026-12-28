@@ -57,6 +57,34 @@ static int z80_wait_loop_ready;
 static int z80_cmd_loop_ready;
 static int z80_mul_table_ready;
 
+/* QSound DSP output generation is batched once per video frame. During the
+ * Z80 run only the lightweight chip control state machine and a register-write
+ * event log are updated; this keeps the Z80 and DSP hot loops from evicting
+ * each other from the EE instruction cache. */
+typedef struct
+{
+	uint16_t state;
+	uint16_t next_state;
+	uint16_t data_latch;
+	int state_counter;
+	int ready_flag;
+} QSoundControl;
+
+typedef struct
+{
+	uint16_t sample_pos;
+	uint8_t offset;
+	uint8_t data;
+} QSoundEvent;
+
+#define QSOUND_EVENT_MAX 2048
+static QSoundControl qsound_control;
+static QSoundEvent qsound_events[QSOUND_EVENT_MAX];
+static int qsound_event_count;
+static int qsound_pending_samples;
+
+static void qsound_flush_pending(void);
+
 static void qsound_ring_push(int16_t l, int16_t r) {
 	if (qsound_ring_count >= CPS1_AUDIO_RING_SIZE) {
 		return;
@@ -80,10 +108,100 @@ static int qsound_ring_pop(int16_t* l, int16_t* r) {
 	return 1;
 }
 
-static void qsound_generate_push(void) {
-	qsound_update_sample(&qsound);
+static void qsound_control_tick(void) {
+	switch (qsound_control.state) {
+		case QS_STATE_REFRESH1:
+			qsound_control.state = QS_STATE_NORMAL1;
+			qsound_control.next_state = QS_STATE_NORMAL1;
+			break;
+		case QS_STATE_REFRESH2:
+			qsound_control.state = QS_STATE_NORMAL2;
+			qsound_control.next_state = QS_STATE_NORMAL2;
+			break;
+		case QS_STATE_NORMAL1:
+		case QS_STATE_NORMAL2:
+			if (!qsound_control.ready_flag) {
+				qsound_control.ready_flag = 0x80;
+			}
+			qsound_control.state_counter++;
+			if (qsound_control.state_counter > 5) {
+				qsound_control.state_counter = 0;
+				qsound_control.state = qsound_control.next_state;
+			}
+			break;
+		default: {
+			int mode = (qsound_control.state == QS_STATE_INIT2) ? 1 : 0;
+
+			if (qsound_control.state_counter >= 2) {
+				qsound_control.state_counter = 0;
+				qsound_control.state = qsound_control.next_state;
+			} else if (qsound_control.state_counter == 1) {
+				qsound_control.state_counter++;
+			} else {
+				qsound_control.next_state = mode ? QS_STATE_REFRESH2 : QS_STATE_REFRESH1;
+				if (qsound_control.ready_flag) {
+					qsound_control.ready_flag = 0;
+				}
+				qsound_control.state_counter = 1;
+			}
+			break;
+		}
+	}
+	z80_page_unmapped[7] = (uint8_t)qsound_control.ready_flag;
+}
+
+static void qsound_control_write(uint8_t offset, uint8_t data) {
+	switch (offset) {
+		case 0:
+			qsound_control.data_latch = (uint16_t)((qsound_control.data_latch & 0x00FFu) | ((uint16_t)data << 8));
+			break;
+		case 1:
+			qsound_control.data_latch = (uint16_t)((qsound_control.data_latch & 0xFF00u) | data);
+			break;
+		case 2:
+			if (data == 0xE3u) {
+				qsound_control.next_state = qsound_control.data_latch;
+			}
+			if (qsound_control.ready_flag) {
+				qsound_control.ready_flag = 0;
+			}
+			break;
+		default:
+			break;
+	}
+	if (qsound_event_count >= QSOUND_EVENT_MAX) {
+		qsound_flush_pending();
+	}
+	qsound_events[qsound_event_count].sample_pos = (uint16_t)qsound_pending_samples;
+	qsound_events[qsound_event_count].offset = offset;
+	qsound_events[qsound_event_count].data = data;
+	qsound_event_count++;
+	z80_page_unmapped[7] = (uint8_t)qsound_control.ready_flag;
+}
+
+static void qsound_flush_pending(void) {
+	int event = 0;
+
+	for (int sample = 0; sample < qsound_pending_samples; sample++) {
+		while ((event < qsound_event_count) && (qsound_events[event].sample_pos <= sample)) {
+			qsound_write(&qsound, qsound_events[event].offset, qsound_events[event].data);
+			event++;
+		}
+		qsound_update_sample(&qsound);
+		qsound_ring_push(qsound.out[0], qsound.out[1]);
+	}
+	while (event < qsound_event_count) {
+		qsound_write(&qsound, qsound_events[event].offset, qsound_events[event].data);
+		event++;
+	}
+	qsound_pending_samples = 0;
+	qsound_event_count = 0;
+	qsound_control.state = qsound.state;
+	qsound_control.next_state = qsound.next_state;
+	qsound_control.data_latch = qsound.data_latch;
+	qsound_control.state_counter = qsound.state_counter;
+	qsound_control.ready_flag = qsound.ready_flag;
 	z80_page_unmapped[7] = qsound_read(&qsound);
-	qsound_ring_push(qsound.out[0], qsound.out[1]);
 }
 
 typedef struct
@@ -205,8 +323,7 @@ static CPS_NOINLINE void z80_wr_slow(uint16_t addr, uint8_t val) {
 		return;
 	}
 	if ((addr >= 0xD000u) && (addr <= 0xD002u)) {
-		qsound_write(&qsound, (uint8_t)(addr & 3u), val);
-		z80_page_unmapped[7] = qsound_read(&qsound);
+		qsound_control_write((uint8_t)(addr & 3u), val);
 		return;
 	}
 	if (addr == 0xD003u) {
@@ -1198,11 +1315,6 @@ static CPS_NOINLINE int z80_exec(uint8_t op, int budget) {
 	(void)budget;
 	{
 		switch (op) {
-			case 0x00:
-				return 4;
-			case 0x02:
-				z80_wr_fast(z80_bc(), z80.regs[7]);
-				return 7;
 			case 0x07: {
 				uint8_t c = (uint8_t)(z80.regs[7] >> 7);
 
@@ -1229,9 +1341,6 @@ static CPS_NOINLINE int z80_exec(uint8_t op, int budget) {
 			}
 			case 0x10:
 				return z80_exec_10(budget);
-			case 0x1B:
-				z80_set_de((uint16_t)(z80_de() - 1));
-				return 6;
 			case 0xE6:
 				z80.regs[7] = z80_and_fast(z80_fetch8_fast());
 				return 7;
@@ -1254,15 +1363,9 @@ static CPS_NOINLINE int z80_exec(uint8_t op, int budget) {
 				z80.iff2 = 1;
 				z80.after_ei = 1;
 				return 4;
-			case 0x0B:
-				z80_set_bc((uint16_t)(z80_bc() - 1));
-				return 6;
 			case 0x13:
 				z80_set_de((uint16_t)(z80_de() + 1));
 				return 6;
-			case 0x1A:
-				z80.regs[7] = z80_rd_fast(z80_de());
-				return 7;
 			case 0x21:
 				z80_set_hl(z80_fetch16_fast());
 				return 10;
@@ -1287,105 +1390,6 @@ static CPS_NOINLINE int z80_exec(uint8_t op, int budget) {
 				}
 				return 7;
 			}
-			case 0x46:
-				z80.regs[0] = z80_rd_fast(z80_hl());
-				return 7;
-			case 0x4E:
-				z80.regs[1] = z80_rd_fast(z80_hl());
-				return 7;
-			case 0x56:
-				z80.regs[2] = z80_rd_fast(z80_hl());
-				return 7;
-			case 0x5E:
-				z80.regs[3] = z80_rd_fast(z80_hl());
-				return 7;
-			case 0x70:
-				z80_wr_fast(z80_hl(), z80.regs[0]);
-				return 7;
-			case 0x71:
-				z80_wr_fast(z80_hl(), z80.regs[1]);
-				return 7;
-			case 0x72:
-				z80_wr_fast(z80_hl(), z80.regs[2]);
-				return 7;
-			case 0x73:
-				z80_wr_fast(z80_hl(), z80.regs[3]);
-				return 7;
-			case 0x77:
-				z80_wr_fast(z80_hl(), z80.regs[7]);
-				return 7;
-			case 0x78:
-				z80.regs[7] = z80.regs[0];
-				return 4;
-			case 0x79:
-				z80.regs[7] = z80.regs[1];
-				return 4;
-			case 0x7A:
-				z80.regs[7] = z80.regs[2];
-				return 4;
-			case 0x7B:
-				z80.regs[7] = z80.regs[3];
-				return 4;
-			case 0x7D:
-				z80.regs[7] = z80.regs[5];
-				return 4;
-			case 0x47:
-				z80.regs[0] = z80.regs[7];
-				return 4;
-			case 0x4F:
-				z80.regs[1] = z80.regs[7];
-				return 4;
-			case 0x57:
-				z80.regs[2] = z80.regs[7];
-				return 4;
-			case 0x5F:
-				z80.regs[3] = z80.regs[7];
-				return 4;
-			case 0x67:
-				z80.regs[4] = z80.regs[7];
-				return 4;
-			case 0x6F:
-				z80.regs[5] = z80.regs[7];
-				return 4;
-			case 0x80:
-				z80.regs[7] = z80_add_fast(z80.regs[0]);
-				return 4;
-			case 0x81:
-				z80.regs[7] = z80_add_fast(z80.regs[1]);
-				return 4;
-			case 0x82:
-				z80.regs[7] = z80_add_fast(z80.regs[2]);
-				return 4;
-			case 0x83:
-				z80.regs[7] = z80_add_fast(z80.regs[3]);
-				return 4;
-			case 0xA0:
-				z80.regs[7] = z80_and_fast(z80.regs[0]);
-				return 4;
-			case 0xA1:
-				z80.regs[7] = z80_and_fast(z80.regs[1]);
-				return 4;
-			case 0xA6:
-				z80.regs[7] = z80_and_fast(z80_rd_fast(z80_hl()));
-				return 7;
-			case 0xA7:
-				z80.regs[7] = z80_and_fast(z80.regs[7]);
-				return 4;
-			case 0xB0:
-				z80.regs[7] = z80_or_fast(z80.regs[0]);
-				return 4;
-			case 0xB1:
-				z80.regs[7] = z80_or_fast(z80.regs[1]);
-				return 4;
-			case 0xB2:
-				z80.regs[7] = z80_or_fast(z80.regs[2]);
-				return 4;
-			case 0xB3:
-				z80.regs[7] = z80_or_fast(z80.regs[3]);
-				return 4;
-			case 0xB4:
-				z80.regs[7] = z80_or_fast(z80.regs[4]);
-				return 4;
 			case 0xC2: {
 				uint16_t nn = z80_fetch16_fast();
 
@@ -1404,21 +1408,6 @@ static CPS_NOINLINE int z80_exec(uint8_t op, int budget) {
 					z80.pc = nn;
 				}
 				return 10;
-			}
-			case 0x12:
-				z80_wr_fast(z80_de(), z80.regs[7]);
-				return 7;
-			case 0x18: {
-				int8_t d = (int8_t)z80_fetch8_fast();
-				z80.pc = (uint16_t)(z80.pc + (int)d);
-				return 12;
-			}
-			case 0x1F: {
-				uint8_t c = (uint8_t)(z80.regs[7] & 1);
-
-				z80.regs[7] = (uint8_t)((z80.regs[7] >> 1) | ((z80.f & ZF_C) ? 0x80 : 0));
-				z80.f = (uint8_t)((z80.f & (ZF_S | ZF_Z | ZF_P)) | (z80.regs[7] & (ZF_Y | ZF_X)) | c);
-				return 4;
 			}
 			case 0x20: {
 				int8_t d = (int8_t)z80_fetch8_fast();
@@ -1471,12 +1460,6 @@ static CPS_NOINLINE int z80_exec(uint8_t op, int budget) {
 			case 0x3E:
 				z80.regs[7] = z80_fetch8_fast();
 				return 7;
-			case 0x7E:
-				z80.regs[7] = z80_rd_fast(z80_hl());
-				return 7;
-			case 0x7C:
-				z80.regs[7] = z80.regs[4];
-				return 4;
 			case 0xD9: {
 				uint8_t t;
 
@@ -1500,21 +1483,9 @@ static CPS_NOINLINE int z80_exec(uint8_t op, int budget) {
 				z80.l2 = t;
 				return 4;
 			}
-			case 0x86:
-				z80.regs[7] = z80_add_fast(z80_rd_fast(z80_hl()));
-				return 7;
 			case 0xAF:
 				z80.regs[7] = 0;
 				z80.f = (uint8_t)(ZF_Z | ZF_P);
-				return 4;
-			case 0xB6:
-				z80.regs[7] = z80_or_fast(z80_rd_fast(z80_hl()));
-				return 7;
-			case 0xB5:
-				z80.regs[7] = z80_or_fast(z80.regs[5]);
-				return 4;
-			case 0xB7:
-				z80.f = (uint8_t)(z80_szx[z80.regs[7]] | (z80_parity[z80.regs[7]] ? ZF_P : 0));
 				return 4;
 			case 0xFE: {
 				uint8_t imm = z80_fetch8_fast();
@@ -1532,9 +1503,6 @@ static CPS_NOINLINE int z80_exec(uint8_t op, int budget) {
 				}
 				return 10;
 			}
-			case 0x2B:
-				z80_set_hl((uint16_t)(z80_hl() - 1));
-				return 6;
 		}
 	}
 
@@ -1677,6 +1645,18 @@ static CPS_NOINLINE int z80_exec(uint8_t op, int budget) {
 			z80.regs[7] = z80_rd_fast(z80_bc());
 			return 7;
 		}
+		if ((op == 0x34u) || (op == 0x35u)) { /* INC/DEC (HL) */
+			uint16_t hl = z80_hl();
+			uint8_t v = z80_rd_fast(hl);
+
+			v = (op == 0x34u) ? z80_inc8_val(v) : z80_dec8_val(v);
+			z80_wr_fast(hl, v);
+			return 11;
+		}
+		if (op == 0xE9u) { /* JP (HL) */
+			z80.pc = z80_hl();
+			return 4;
+		}
 		if (op == 0xEBu) { /* EX DE,HL */
 			uint8_t t = z80.regs[2];
 
@@ -1715,63 +1695,9 @@ static CPS_NOINLINE int z80_exec_dd(int prefix, uint8_t op, int budget) {
 		z80_wr_fast(ea, z80.regs[op & 7u]);
 		return 19;
 	}
-	if ((op & 0xCFu) == 0xC5u) { /* PUSH IX/IY (or ignored-prefix rp) */
-		int p = (op >> 4) & 3;
-		uint16_t v = (p == 3) ? (uint16_t)(((uint16_t)z80.regs[7] << 8) | z80.f) : z80_get_rp(prefix, p);
-
-		z80_push16(v);
-		return 11;
-	}
-	if ((op & 0xCFu) == 0xC1u) { /* POP IX/IY */
-		int p = (op >> 4) & 3;
-		uint16_t v = z80_pop16();
-
-		if (p == 3) {
-			z80.regs[7] = (uint8_t)(v >> 8);
-			z80.f = (uint8_t)v;
-		} else {
-			z80_set_rp(prefix, p, v);
-		}
+	if (op == 0x21u) { /* LD IX/IY,nn */
+		z80_set_hl16(prefix, z80_fetch16_fast());
 		return 10;
-	}
-	if ((op & 0xCFu) == 0x01u) { /* LD IX/IY,nn */
-		z80_set_rp(prefix, (op >> 4) & 3, z80_fetch16_fast());
-		return 10;
-	}
-	if ((op & 0xCFu) == 0x09u) { /* ADD IX/IY,rr */
-		z80_add_hl16(prefix, z80_get_rp(prefix, (op >> 4) & 3));
-		return 11;
-	}
-	if (((op & 0xC7u) == 0x04u) || ((op & 0xC7u) == 0x05u)) { /* INC/DEC r or (IX/IY+d) */
-		int r = (op >> 3) & 7;
-
-		if (r == 6) {
-			uint16_t ea = z80_ea_indexed(prefix);
-			uint8_t v = z80_rd_fast(ea);
-
-			v = ((op & 7u) == 4u) ? z80_inc8_val(v) : z80_dec8_val(v);
-			z80_wr_fast(ea, v);
-			return 23;
-		}
-		{
-			uint8_t v = z80_get_reg8(prefix, r);
-
-			v = ((op & 7u) == 4u) ? z80_inc8_val(v) : z80_dec8_val(v);
-			z80_set_reg8(prefix, r, v);
-		}
-		return 4;
-	}
-	if ((op & 0xCFu) == 0x03u) { /* INC IX/IY */
-		int p = (op >> 4) & 3;
-
-		z80_set_rp(prefix, p, (uint16_t)(z80_get_rp(prefix, p) + 1));
-		return 6;
-	}
-	if ((op & 0xCFu) == 0x0Bu) { /* DEC IX/IY */
-		int p = (op >> 4) & 3;
-
-		z80_set_rp(prefix, p, (uint16_t)(z80_get_rp(prefix, p) - 1));
-		return 6;
 	}
 	if (op == 0x36u) { /* LD (IX/IY+d),n */
 		uint16_t ea = z80_ea_indexed(prefix);
@@ -1779,6 +1705,26 @@ static CPS_NOINLINE int z80_exec_dd(int prefix, uint8_t op, int budget) {
 
 		z80_wr_fast(ea, n);
 		return 19;
+	}
+	if (((op & 0xC0u) == 0x80u) && ((op & 7u) == 6u)) { /* ALU A,(IX/IY+d) */
+		uint16_t ea = z80_ea_indexed(prefix);
+		uint8_t val = z80_rd_fast(ea);
+		int kind = (op >> 3) & 7;
+
+		if (kind == 0) {
+			z80.regs[7] = z80_add_fast(val);
+		} else if (kind == 4) {
+			z80.regs[7] = z80_and_fast(val);
+		} else if (kind == 6) {
+			z80.regs[7] = z80_or_fast(val);
+		} else {
+			z80.regs[7] = z80_alu(kind, val);
+		}
+		return 19;
+	}
+	if ((op & 0xCFu) == 0x09u) { /* ADD IX/IY,rr */
+		z80_add_hl16(prefix, z80_get_rp(prefix, (op >> 4) & 3u));
+		return 11;
 	}
 	return z80_exec_generic(prefix, op);
 }
@@ -1861,7 +1807,7 @@ static void z80_reset_cpu(void) {
  * (0x29CB..0x2A7F). It is called ~23 times per video frame and accounts for
  * more than half of all interpreted Z80 instructions, so evaluate it natively.
  * The signature is checked before enabling this path. */
-static uint8_t z80_fast_mul_table(void) {
+static CPS_NOINLINE uint8_t z80_fast_mul_table(void) {
 	const uint8_t* rom = g_cps1.sound_rom;
 	uint8_t h0 = z80.regs[4];
 	uint8_t l0 = z80.regs[5];
@@ -1937,7 +1883,8 @@ static CPS_NOINLINE void qsound_advance_time_slow(int cycles) {
 	qsound_sample_accum += cycles * CPS1_QSOUND_CYCLES_UNITS;
 	while (qsound_sample_accum >= CPS1_QSOUND_SAMPLE_UNITS) {
 		qsound_sample_accum -= CPS1_QSOUND_SAMPLE_UNITS;
-		qsound_generate_push();
+		qsound_control_tick();
+		qsound_pending_samples++;
 	}
 }
 
@@ -2132,6 +2079,10 @@ void cps1_qsound_reset(void) {
 	qsound_sample_accum = 0;
 	qsound_irq_accum = 0;
 	qsound_z80_bank = 0;
+	memset(&qsound_control, 0, sizeof(qsound_control));
+	qsound_control.state = QS_STATE_BOOT;
+	qsound_event_count = 0;
+	qsound_pending_samples = 0;
 	z80_init_tables();
 	z80_init_mem_map();
 	z80_page_unmapped[7] = qsound_read(&qsound);
@@ -2145,10 +2096,15 @@ void cps1_qsound_run_cycles(int z80_cycles) {
 	z80_run_cycles(z80_cycles);
 }
 
+void cps1_qsound_end_frame(void) {
+	qsound_flush_pending();
+}
+
 void cps1_qsound_fill_audio(int16_t* out, int frames) {
 	if ((out == NULL) || (frames <= 0)) {
 		return;
 	}
+	qsound_flush_pending();
 	if (!qsound_have_resampler) {
 		int16_t l = 0;
 		int16_t r = 0;

@@ -794,7 +794,7 @@ $(EE_OBJS_DIR)retro_qsound.o: core/mame/qsound.c core/mame/qsound.h | $(EE_OBJS_
 	$(EE_CC) $(EE_CFLAGS) -O3 -fomit-frame-pointer -fno-strict-aliasing $(EE_INCS) -c $< -o $@
 
 $(EE_OBJS_DIR)retro_cps1_qsound.o: core/mame/cps1_qsound.c core/mame/cps1.h core/mame/qsound.h | $(EE_OBJS_DIR)
-	$(EE_CC) $(EE_CFLAGS) -O2 -fomit-frame-pointer -fno-strict-aliasing $(EE_INCS) -c $< -o $@
+	$(EE_CC) $(EE_CFLAGS) -Os -fomit-frame-pointer -fno-strict-aliasing $(EE_INCS) -c $< -o $@
 
 $(EE_OBJS_DIR)retro_cps1_video.o: core/mame/cps1_video.c core/mame/cps1.h | $(EE_OBJS_DIR)
 	$(EE_CC) $(EE_CFLAGS) -O3 -fomit-frame-pointer -fno-strict-aliasing $(EE_INCS) -c $< -o $@
