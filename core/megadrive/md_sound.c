@@ -1464,7 +1464,6 @@ static MD_Z80_SPLIT int z80_exec_cb(int prefix, int budget)
     }
     *z80_reg8_ptr(cz) = v;
     return 8;
-    
 }
 
 static MD_Z80_SPLIT int z80_exec_prefix(int prefix, uint8_t op)
@@ -1484,7 +1483,7 @@ static MD_Z80_SPLIT int z80_exec_prefix(int prefix, uint8_t op)
         z80_wr_fast(ea, *z80_reg8_ptr(op & 7));
         return 19;
     }
-    
+
     return z80_exec_generic(prefix, op);
 }
 
