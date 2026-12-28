@@ -133,7 +133,7 @@
 #ifdef _MSC_VER /* Visual Studio */
 #define lz4_bswap16(x) _byteswap_ushort(x)
 #else
-#define lz4_bswap16(x) ((unsigned short int)((((x) >> 8) & 0xffu) | (((x)&0xffu) << 8)))
+#define lz4_bswap16(x) ((unsigned short int)((((x) >> 8) & 0xffu) | (((x) & 0xffu) << 8)))
 #endif
 
 #define GCC_VERSION (__GNUC__ * 100 + __GNUC_MINOR__)
@@ -151,7 +151,7 @@
 /**************************************
    Memory routines
 **************************************/
-//#include <stdlib.h>   /* malloc, calloc, free */
+// #include <stdlib.h>   /* malloc, calloc, free */
 #define ALLOCATOR(n, s) calloc(n, s)
 #define FREEMEM         free
 #include <string.h> /* memset, memcpy */

@@ -1,1 +1,1 @@
-void SmbInitHashPassword(server_specs_t *ss);
+void SmbInitHashPassword(server_specs_t* ss);

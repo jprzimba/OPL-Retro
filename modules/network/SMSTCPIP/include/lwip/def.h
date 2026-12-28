@@ -39,8 +39,7 @@
 #define LWIP_MIN(x, y) (x) < (y) ? (x) : (y)
 
 #ifndef NULL
-#define NULL ((void *)0)
+	#define NULL ((void*)0)
 #endif
-
 
 #endif /* __LWIP_DEF_H__ */

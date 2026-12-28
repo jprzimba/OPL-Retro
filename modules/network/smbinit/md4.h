@@ -10,6 +10,6 @@
 #ifndef MD4_H
 #define MD4_H
 
-unsigned char *MD4(unsigned char *message, int len, unsigned char *cipher);
+unsigned char* MD4(unsigned char* message, int len, unsigned char* cipher);
 
 #endif /* MD4 */

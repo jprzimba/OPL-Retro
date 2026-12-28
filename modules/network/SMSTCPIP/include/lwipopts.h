@@ -32,16 +32,16 @@ a lot of data that needs to be copied, this should be set high. */
 /* Setting this too low may cause tcp_write() to fail when it tries to allocate from PBUF_RAM!
    Up to TCP_SND_BUF * 2 segments may be transmitted at once, thanks to Nagle and Delayed Ack. */
 #ifdef INGAME_DRIVER
-#define MEM_SIZE 0x400
+	#define MEM_SIZE 0x400
 #else
-#define MEM_SIZE (TCP_SND_BUF * 2)
+	#define MEM_SIZE (TCP_SND_BUF * 2)
 #endif
 
 /* MEMP_NUM_PBUF: the number of memp struct pbufs. If the application
    sends a lot of data out of ROM (or other static memory), this
    should be set high. */
 #ifdef INGAME_DRIVER
-#define MEMP_NUM_PBUF 10
+	#define MEMP_NUM_PBUF 10
 #endif
 
 /* MEMP_NUM_UDP_PCB: the number of UDP protocol control blocks. One
@@ -51,17 +51,17 @@ a lot of data that needs to be copied, this should be set high. */
 /* MEMP_NUM_TCP_PCB: the number of simulatenously active TCP
    connections. */
 #ifdef INGAME_DRIVER
-#define MEMP_NUM_TCP_PCB 1
+	#define MEMP_NUM_TCP_PCB 1
 #else
-#define MEMP_NUM_TCP_PCB 2
+	#define MEMP_NUM_TCP_PCB 2
 #endif
 
 /* MEMP_NUM_TCP_PCB_LISTEN: the number of listening TCP
    connections. */
 #ifdef INGAME_DRIVER
-#define MEMP_NUM_TCP_PCB_LISTEN 1
+	#define MEMP_NUM_TCP_PCB_LISTEN 1
 #else
-#define MEMP_NUM_TCP_PCB_LISTEN 2
+	#define MEMP_NUM_TCP_PCB_LISTEN 2
 #endif
 
 /* MEMP_NUM_TCP_SEG: the number of simultaneously queued TCP
@@ -75,31 +75,31 @@ a lot of data that needs to be copied, this should be set high. */
 
 /* MEMP_NUM_NETCONN: the number of struct netconns. */
 #ifdef INGAME_DRIVER
-#define MEMP_NUM_NETCONN 1
+	#define MEMP_NUM_NETCONN 1
 #endif
 
 /* MEMP_NUM_APIMSG: the number of struct api_msg, used for
    communication between the TCP/IP stack and the sequential
    programs. */
 #ifdef INGAME_DRIVER
-#define MEMP_NUM_API_MSG 5
+	#define MEMP_NUM_API_MSG 5
 #endif
 
 /* MEMP_NUM_TCPIPMSG: the number of struct tcpip_msg, which is used
    for sequential API communication and incoming packets. Used in
    src/api/tcpip.c. */
 #ifdef INGAME_DRIVER
-#define MEMP_NUM_TCPIP_MSG 15
+	#define MEMP_NUM_TCPIP_MSG 15
 #else
-#define MEMP_NUM_TCPIP_MSG 40
+	#define MEMP_NUM_TCPIP_MSG 40
 #endif
 
 /* ---------- Pbuf options ---------- */
 /* PBUF_POOL_SIZE: the number of buffers in the pbuf pool. */
 #ifdef INGAME_DRIVER
-#define PBUF_POOL_SIZE 8
+	#define PBUF_POOL_SIZE 8
 #else
-#define PBUF_POOL_SIZE 25
+	#define PBUF_POOL_SIZE 25
 #endif
 
 /* PBUF_POOL_BUFSIZE: the size of each pbuf in the pbuf pool. */
@@ -121,12 +121,12 @@ a lot of data that needs to be copied, this should be set high. */
 
 /* ---------- TCP options ---------- */
 #define LWIP_TCP 1
-#define TCP_TTL  255
+#define TCP_TTL 255
 
 /* Controls if TCP should queue segments that arrive out of
    order. Define to 0 if your device is low on memory. */
 #ifdef INGAME_DRIVER
-#define TCP_QUEUE_OOSEQ 0
+	#define TCP_QUEUE_OOSEQ 0
 #endif
 
 /* TCP Maximum segment size. */
@@ -138,14 +138,14 @@ a lot of data that needs to be copied, this should be set high. */
 /* TCP sender buffer space (pbufs). This must be at least = 2 *
    TCP_SND_BUF/TCP_MSS for things to work. */
 #ifdef INGAME_DRIVER
-#define TCP_SND_QUEUELEN (2 * TCP_SND_BUF / TCP_MSS)
+	#define TCP_SND_QUEUELEN (2 * TCP_SND_BUF / TCP_MSS)
 #endif
 
 /* TCP receive window. */
 #ifdef INGAME_DRIVER
-#define TCP_WND 10240
+	#define TCP_WND 10240
 #else
-#define TCP_WND 32768
+	#define TCP_WND 32768
 #endif
 
 /* TCP writable space (bytes).  This must be less than or equal
@@ -158,9 +158,9 @@ a lot of data that needs to be copied, this should be set high. */
 
 /* ---------- ARP options ---------- */
 #ifdef INGAME_DRIVER
-#define ARP_TABLE_SIZE 2
+	#define ARP_TABLE_SIZE 2
 #else
-#define ARP_TABLE_SIZE 3
+	#define ARP_TABLE_SIZE 3
 #endif
 #define ARP_QUEUEING 0
 
@@ -182,11 +182,10 @@ a lot of data that needs to be copied, this should be set high. */
 /* IP reassembly and segmentation. These are orthogonal even
    if they both deal with IP fragments */
 #define IP_REASSEMBLY 1
-#define IP_FRAG       1
+#define IP_FRAG 1
 
 /* ---------- ICMP options ---------- */
 #define ICMP_TTL 255
-
 
 /* ---------- DHCP options ---------- */
 /* Define LWIP_DHCP to 1 if you want DHCP configuration of
@@ -195,49 +194,48 @@ a lot of data that needs to be copied, this should be set high. */
 
 #ifdef PS2IP_DHCP
 
-#define LWIP_DHCP 1
+	#define LWIP_DHCP 1
 
-/**
- * DHCP_DOES_ARP_CHECK==1: Do an ARP check on the offered address.
- */
-#define DHCP_DOES_ARP_CHECK 0 // Don't do the ARP check because an IP address would be first required.
+	/**
+	 * DHCP_DOES_ARP_CHECK==1: Do an ARP check on the offered address.
+	 */
+	#define DHCP_DOES_ARP_CHECK 0 // Don't do the ARP check because an IP address would be first required.
 
 #else
 
-#define LWIP_DHCP           0
-#define DHCP_DOES_ARP_CHECK 0
+	#define LWIP_DHCP 0
+	#define DHCP_DOES_ARP_CHECK 0
 
 #endif
 
 /* ---------- UDP options ---------- */
 #ifdef INGAME_DRIVER
-#define LWIP_UDP 0
+	#define LWIP_UDP 0
 #else
-#define LWIP_UDP 1
+	#define LWIP_UDP 1
 #endif
 #define UDP_TTL 255
-
 
 /* ---------- Statistics options ---------- */
 #define LWIP_STATS 0
 
 #if LWIP_STATS
-#define LINK_STATS   1
-#define IP_STATS     1
-#define IPFRAG_STATS 1
-#define ICMP_STATS   1
-#define UDP_STATS    1
-#define TCP_STATS    1
-#define MEM_STATS    1
-#define MEMP_STATS   1
-#define PBUF_STATS   1
-#define SYS_STATS    1
-#define RAW_STATS    1
+	#define LINK_STATS 1
+	#define IP_STATS 1
+	#define IPFRAG_STATS 1
+	#define ICMP_STATS 1
+	#define UDP_STATS 1
+	#define TCP_STATS 1
+	#define MEM_STATS 1
+	#define MEMP_STATS 1
+	#define PBUF_STATS 1
+	#define SYS_STATS 1
+	#define RAW_STATS 1
 #endif /*LWIP_STATS*/
 
 // Boman666: This define will force the TX-data to be splitted in an even number of TCP-segments. This will significantly increase
 // the upload speed, atleast on my configuration (PC - WinXP).
-//#define    PS2IP_EVEN_TCP_SEG
+// #define    PS2IP_EVEN_TCP_SEG
 // spooo:
 //     It is a normal TCP behaviour that small data are delayed. This is
 //     Nagle's algorithm. If you don't want it there's a legal way of
@@ -294,34 +292,34 @@ a lot of data that needs to be copied, this should be set high. */
    --------------------------------------
 */
 #ifdef INGAME_DRIVER
-// Disable all higher-level checksum verification mechanisms for performance, relying on the MAC-level checksum.
-/**
- * CHECKSUM_CHECK_IP==1: Check checksums in software for incoming IP packets.
- */
-#if !defined CHECKSUM_CHECK_IP
-#define CHECKSUM_CHECK_IP 0
-#endif
+	// Disable all higher-level checksum verification mechanisms for performance, relying on the MAC-level checksum.
+	/**
+	 * CHECKSUM_CHECK_IP==1: Check checksums in software for incoming IP packets.
+	 */
+	#if !defined CHECKSUM_CHECK_IP
+		#define CHECKSUM_CHECK_IP 0
+	#endif
 
-/**
- * CHECKSUM_CHECK_UDP==1: Check checksums in software for incoming UDP packets.
- */
-#if !defined CHECKSUM_CHECK_UDP
-#define CHECKSUM_CHECK_UDP 0
-#endif
+	/**
+	 * CHECKSUM_CHECK_UDP==1: Check checksums in software for incoming UDP packets.
+	 */
+	#if !defined CHECKSUM_CHECK_UDP
+		#define CHECKSUM_CHECK_UDP 0
+	#endif
 
-/**
- * CHECKSUM_CHECK_TCP==1: Check checksums in software for incoming TCP packets.
- */
-#if !defined CHECKSUM_CHECK_TCP
-#define CHECKSUM_CHECK_TCP 0
-#endif
+	/**
+	 * CHECKSUM_CHECK_TCP==1: Check checksums in software for incoming TCP packets.
+	 */
+	#if !defined CHECKSUM_CHECK_TCP
+		#define CHECKSUM_CHECK_TCP 0
+	#endif
 
-/**
- * CHECKSUM_CHECK_ICMP==1: Check checksums in software for incoming ICMP packets.
- */
-#if !defined CHECKSUM_CHECK_ICMP
-#define CHECKSUM_CHECK_ICMP 0
-#endif
+	/**
+	 * CHECKSUM_CHECK_ICMP==1: Check checksums in software for incoming ICMP packets.
+	 */
+	#if !defined CHECKSUM_CHECK_ICMP
+		#define CHECKSUM_CHECK_ICMP 0
+	#endif
 #endif
 
 #endif /* __LWIPOPTS_H__ */

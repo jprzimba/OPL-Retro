@@ -1,7 +1,6 @@
 #ifndef VMC_GROUPS_H
 #define VMC_GROUPS_H
 
-
 /**
  * @brief Finds the Group ID associated with a given Title ID.
  *
@@ -15,5 +14,5 @@
  * @return A const char* pointer to the Group ID string if found,
  * otherwise, a const char* pointer to the original titleId parameter.
  */
-const char *getGroupIdForTitleId(const char *titleId);
+const char* getGroupIdForTitleId(const char* titleId);
 #endif // VMC_GROUPS_H

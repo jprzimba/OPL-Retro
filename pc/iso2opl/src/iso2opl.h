@@ -21,9 +21,9 @@
 #include <sys/types.h>
 #include <sys/stat.h>
 
-#define PROGRAM_NAME    "iso2opl"
+#define PROGRAM_NAME "iso2opl"
 #define PROGRAM_EXTNAME "ISO installer for Open PS2 Loader"
-#define PROGRAM_VER     "0.1.2"
+#define PROGRAM_VER "0.1.2"
 
 typedef unsigned char u8;
 typedef unsigned short u16;
@@ -36,19 +36,19 @@ typedef signed long long s64;
 
 typedef struct
 {
-    char name[32];
-    char image[15];
-    u8 parts;
-    u8 media;
-    u8 pad[15];
+	char name[32];
+	char image[15];
+	u8 parts;
+	u8 media;
+	u8 pad[15];
 } cfg_t;
 
-s64 isofs_Init(const char *iso_path, int isBigEndian);
+s64 isofs_Init(const char* iso_path, int isBigEndian);
 int isofs_Reset(void);
-int isofs_Open(const char *filename);
+int isofs_Open(const char* filename);
 int isofs_Close(int fd);
-int isofs_Read(int fd, void *buf, u32 nbytes);
+int isofs_Read(int fd, void* buf, u32 nbytes);
 int isofs_Seek(int fd, u32 offset, int origin);
-int isofs_ReadISO(s64 offset, u32 nbytes, void *buf);
+int isofs_ReadISO(s64 offset, u32 nbytes, void* buf);
 
 #endif

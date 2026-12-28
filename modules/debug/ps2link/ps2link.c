@@ -25,24 +25,23 @@ extern int naplinkRpcInit(void);
 ////////////////////////////////////////////////////////////////////////
 // main
 //   start threads & init rpc & filesys
-int _start(int argc, char **argv)
-{
-    FlushDcache();
-    CpuEnableIntr();
+int _start(int argc, char** argv) {
+	FlushDcache();
+	CpuEnableIntr();
 
-    sceCdInit(1);
-    sceCdStop();
+	sceCdInit(1);
+	sceCdStop();
 
-    SifInitRpc(0);
+	SifInitRpc(0);
 
-    fsysMount();
-    printf("host: mounted\n");
-    cmdHandlerInit();
-    printf("IOP cmd thread started\n");
-    naplinkRpcInit();
-    printf("Naplink thread started\n");
+	fsysMount();
+	printf("host: mounted\n");
+	cmdHandlerInit();
+	printf("IOP cmd thread started\n");
+	naplinkRpcInit();
+	printf("Naplink thread started\n");
 
-    installExceptionHandlers();
+	installExceptionHandlers();
 
-    return 0;
+	return 0;
 }

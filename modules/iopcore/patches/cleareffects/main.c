@@ -10,21 +10,20 @@
 #define MODNAME "cleareffects"
 IRX_ID(MODNAME, 1, 1);
 
-int _start(int argc, char **argv)
-{
-    sceSdEffectAttr attr = {
-        0,
-        SD_EFFECT_MODE_OFF,
-        0,
-        0,
-        0,
-        0,
-    };
+int _start(int argc, char** argv) {
+	sceSdEffectAttr attr = {
+		0,
+		SD_EFFECT_MODE_OFF,
+		0,
+		0,
+		0,
+		0,
+	};
 
-    sceSdInit(0);
+	sceSdInit(0);
 
-    sceSdSetEffectAttr(0, &attr);
-    sceSdSetEffectAttr(1, &attr);
+	sceSdSetEffectAttr(0, &attr);
+	sceSdSetEffectAttr(1, &attr);
 
-    return MODULE_NO_RESIDENT_END;
+	return MODULE_NO_RESIDENT_END;
 }

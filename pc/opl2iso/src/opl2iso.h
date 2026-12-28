@@ -22,9 +22,9 @@
 #include <sys/types.h>
 #include <sys/stat.h>
 
-#define PROGRAM_NAME    "opl2iso"
+#define PROGRAM_NAME "opl2iso"
 #define PROGRAM_EXTNAME "UL.CFG to ISO converter"
-#define PROGRAM_VER     "0.0.2"
+#define PROGRAM_VER "0.0.2"
 
 typedef unsigned char u8;
 typedef unsigned short u16;
@@ -38,11 +38,11 @@ typedef signed long long s64;
 // padded for easy manipulation (e.g. the first two are one byte longer than needed)
 typedef struct
 {
-    char name[33];
-    char image[16];
-    u8 parts;
-    u8 media;
-    u8 pad[15];
+	char name[33];
+	char image[16];
+	u8 parts;
+	u8 media;
+	u8 pad[15];
 } cfg_t;
 
 #endif
