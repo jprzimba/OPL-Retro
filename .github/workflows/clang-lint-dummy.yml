@@ -3,7 +3,12 @@ name: Clang-format (dummy)
 on:
   pull_request:
     paths-ignore:
-      - "src/**"
+      - "**.c"
+      - "**.cpp"
+      - "**.h"
+      - "**.hpp"
+      - ".clang-format"
+      - ".github/workflows/clang-lint.yml"
 
 jobs:
   build:
