@@ -22,6 +22,8 @@
 #define MAME_FB_TEX_HEIGHT CPS1_SCREEN_HEIGHT
 #define MAME_ARCHIVE_IO_BUFFER_SIZE 16384
 #define MAME_ARCHIVE_ENTRY_MAX 0x80000
+#define MAME_AUDIO_SAMPLE_RATE 48000
+#define MAME_AUDIO_MAX_SAMPLES 1024
 
 typedef struct
 {
@@ -32,6 +34,7 @@ typedef struct
 
 static mame_archive_io_t mame_archive_io;
 static uint16_t mame_framebuffer[MAME_FB_TEX_WIDTH * MAME_FB_TEX_HEIGHT] __attribute__((aligned(64)));
+static int16_t mame_audio_buffer[MAME_AUDIO_MAX_SAMPLES * 2] __attribute__((aligned(64)));
 static char mame_last_error[256];
 
 const char* mame_get_error(void) {
@@ -583,6 +586,7 @@ int mame_run(const char* rom_path) {
 	int diag_visible = 0;
 	int fps_tenths = 0;
 	int fps_frames = 0;
+	int audio_frac = 0;
 	clock_t fps_start = clock();
 	struct stat st;
 
@@ -638,6 +642,20 @@ int mame_run(const char* rom_path) {
 		bgmStop();
 	}
 	audsrv_stop_audio();
+	audsrv_adpcm_init();
+	{
+		struct audsrv_fmt_t fmt;
+		int audio_ret;
+
+		fmt.freq = MAME_AUDIO_SAMPLE_RATE;
+		fmt.bits = 16;
+		fmt.channels = 2;
+		audio_ret = audsrv_set_format(&fmt);
+		if (audio_ret != 0) {
+			LOG("MAME: audsrv_set_format failed: %d (%s)\n", audio_ret, audsrv_get_error_string());
+		}
+	}
+	audsrv_set_volume(100);
 
 	while (1) {
 		readPads();
@@ -665,6 +683,24 @@ int mame_run(const char* rom_path) {
 		}
 		if (diag_visible || g_cps1.cpu.fault) {
 			mame_draw_diagnostics(mame_framebuffer, MAME_FB_TEX_WIDTH, rom_name, rom_size, frame, fps_tenths);
+		}
+		/* 48000 * 262 * 768 / 12000000 = 804.864 samples per video frame.
+		   Keep the exact fractional rate so audio never drifts or blocks the
+		   emulator with growing audsrv latency. */
+		{
+			int samples = 804;
+			int bytes;
+
+			audio_frac += 108;
+			samples += audio_frac / 125;
+			audio_frac %= 125;
+			if (samples > MAME_AUDIO_MAX_SAMPLES) {
+				samples = MAME_AUDIO_MAX_SAMPLES;
+			}
+			bytes = samples * 4;
+			cps1_qsound_fill_audio(mame_audio_buffer, samples);
+			audsrv_wait_audio(bytes);
+			audsrv_play_audio((const char*)mame_audio_buffer, bytes);
 		}
 
 		rmStartFrameNoClear();

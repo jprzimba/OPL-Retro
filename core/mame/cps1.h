@@ -9,6 +9,9 @@
 #define CPS1_PALETTE_ENTRIES 0xc00
 #define CPS1_GFX_SIZE 0x400000
 #define CPS1_MAIN_ROM_SIZE 0x200000
+#define CPS1_SOUND_ROM_SIZE 0x28000
+#define CPS1_Z80_OPCODE_SIZE 0x8000
+#define CPS1_SAMPLE_ROM_SIZE 0x200000
 
 #define FLAG_C 0x0001
 #define FLAG_V 0x0002
@@ -43,6 +46,12 @@ typedef struct
 	uint32_t main_rom_size;
 	uint8_t* gfx_rom;
 	uint32_t gfx_rom_size;
+	uint8_t* sound_rom;
+	uint32_t sound_rom_size;
+	uint8_t* sample_rom;
+	uint32_t sample_rom_size;
+	uint8_t* sound_opcodes;
+	uint32_t sound_opcodes_size;
 
 	uint8_t workram[0x10000];
 	uint16_t gfxram[0x18000];
@@ -122,5 +131,11 @@ void cps1_update_video_bases(void);
 void cps1_latch_sprites(void);
 void cps1_rebuild_palette(void);
 void cps1_render_frame(uint16_t* framebuffer, int stride);
+
+/* CPS1 QSound audio */
+void cps1_qsound_decode_opcodes(void);
+void cps1_qsound_reset(void);
+void cps1_qsound_run_cycles(int z80_cycles);
+void cps1_qsound_fill_audio(int16_t* out, int frames);
 
 #endif

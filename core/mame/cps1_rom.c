@@ -5,7 +5,8 @@
 
 #define CPS1_REQUIRED_MAIN 0x007u
 #define CPS1_REQUIRED_GFX 0x7f8u
-#define CPS1_REQUIRED_ALL (CPS1_REQUIRED_MAIN | CPS1_REQUIRED_GFX)
+#define CPS1_REQUIRED_AUDIO 0xf800u
+#define CPS1_REQUIRED_ALL (CPS1_REQUIRED_MAIN | CPS1_REQUIRED_GFX | CPS1_REQUIRED_AUDIO)
 
 typedef struct
 {
@@ -17,7 +18,9 @@ typedef struct
 
 enum {
 	CPS1_ROM_MAIN = 0,
-	CPS1_ROM_GFX
+	CPS1_ROM_GFX,
+	CPS1_ROM_SOUND,
+	CPS1_ROM_SAMPLE
 };
 
 static const cps1_rom_entry_t cps1_dino_roms[] = {
@@ -31,7 +34,12 @@ static const cps1_rom_entry_t cps1_dino_roms[] = {
 	{ 0x470befee, CPS1_ROM_GFX, 0, 0x200000 },
 	{ 0x22bfb7a3, CPS1_ROM_GFX, 1, 0x200000 },
 	{ 0xe7599ac4, CPS1_ROM_GFX, 2, 0x200000 },
-	{ 0x211b4b15, CPS1_ROM_GFX, 3, 0x200000 }
+	{ 0x211b4b15, CPS1_ROM_GFX, 3, 0x200000 },
+	{ 0x605fdb0b, CPS1_ROM_SOUND, 0, 0x000000 },
+	{ 0x60927775, CPS1_ROM_SAMPLE, 0, 0x000000 },
+	{ 0x770f4c47, CPS1_ROM_SAMPLE, 0, 0x080000 },
+	{ 0x2f273ffc, CPS1_ROM_SAMPLE, 0, 0x100000 },
+	{ 0x2c67821d, CPS1_ROM_SAMPLE, 0, 0x180000 }
 };
 
 static uint32_t cps1_found_mask;
@@ -56,22 +64,43 @@ int cps1_alloc_roms(void) {
 	if (g_cps1.gfx_rom == NULL) {
 		g_cps1.gfx_rom = (uint8_t*)malloc(CPS1_GFX_SIZE);
 	}
-	if ((g_cps1.main_rom == NULL) || (g_cps1.gfx_rom == NULL)) {
+	if (g_cps1.sound_rom == NULL) {
+		g_cps1.sound_rom = (uint8_t*)malloc(CPS1_SOUND_ROM_SIZE);
+	}
+	if (g_cps1.sample_rom == NULL) {
+		g_cps1.sample_rom = (uint8_t*)malloc(CPS1_SAMPLE_ROM_SIZE);
+	}
+	if (g_cps1.sound_opcodes == NULL) {
+		g_cps1.sound_opcodes = (uint8_t*)malloc(CPS1_Z80_OPCODE_SIZE);
+	}
+	if ((g_cps1.main_rom == NULL) || (g_cps1.gfx_rom == NULL) || (g_cps1.sound_rom == NULL) || (g_cps1.sample_rom == NULL) || (g_cps1.sound_opcodes == NULL)) {
 		cps1_free_roms();
 		return -1;
 	}
 	g_cps1.main_rom_size = CPS1_MAIN_ROM_SIZE;
 	g_cps1.gfx_rom_size = CPS1_GFX_SIZE;
+	g_cps1.sound_rom_size = CPS1_SOUND_ROM_SIZE;
+	g_cps1.sample_rom_size = CPS1_SAMPLE_ROM_SIZE;
+	g_cps1.sound_opcodes_size = CPS1_Z80_OPCODE_SIZE;
 	return 0;
 }
 
 void cps1_free_roms(void) {
 	free(g_cps1.main_rom);
 	free(g_cps1.gfx_rom);
+	free(g_cps1.sound_rom);
+	free(g_cps1.sample_rom);
+	free(g_cps1.sound_opcodes);
 	g_cps1.main_rom = NULL;
 	g_cps1.gfx_rom = NULL;
+	g_cps1.sound_rom = NULL;
+	g_cps1.sample_rom = NULL;
+	g_cps1.sound_opcodes = NULL;
 	g_cps1.main_rom_size = 0;
 	g_cps1.gfx_rom_size = 0;
+	g_cps1.sound_rom_size = 0;
+	g_cps1.sample_rom_size = 0;
+	g_cps1.sound_opcodes_size = 0;
 }
 
 void cps1_romset_begin(void) {
@@ -82,6 +111,15 @@ void cps1_romset_begin(void) {
 	}
 	if (g_cps1.gfx_rom != NULL) {
 		memset(g_cps1.gfx_rom, 0x00, g_cps1.gfx_rom_size);
+	}
+	if (g_cps1.sound_rom != NULL) {
+		memset(g_cps1.sound_rom, 0x00, g_cps1.sound_rom_size);
+	}
+	if (g_cps1.sample_rom != NULL) {
+		memset(g_cps1.sample_rom, 0x00, g_cps1.sample_rom_size);
+	}
+	if (g_cps1.sound_opcodes != NULL) {
+		memset(g_cps1.sound_opcodes, 0x00, g_cps1.sound_opcodes_size);
 	}
 }
 
@@ -115,10 +153,19 @@ static void cps1_load_gfx_rom(const uint8_t* data, uint32_t size, uint32_t offse
 	}
 }
 
+static void cps1_load_sound_rom(const uint8_t* data, uint32_t size) {
+	if ((size != 0x20000u) || (g_cps1.sound_rom == NULL)) {
+		return;
+	}
+	/* MAME ROM_LOAD 0x8000 at 0 + ROM_CONTINUE 0x18000 at 0x10000. */
+	memcpy(g_cps1.sound_rom, data, 0x8000u);
+	memcpy(g_cps1.sound_rom + 0x10000u, data + 0x8000u, 0x18000u);
+}
+
 int cps1_romset_add(const uint8_t* data, uint32_t size) {
 	uint32_t crc;
 
-	if ((data == NULL) || (g_cps1.main_rom == NULL) || (g_cps1.gfx_rom == NULL)) {
+	if ((data == NULL) || (g_cps1.main_rom == NULL) || (g_cps1.gfx_rom == NULL) || (g_cps1.sound_rom == NULL) || (g_cps1.sample_rom == NULL)) {
 		return -1;
 	}
 	crc = cps1_crc32(data, size);
@@ -133,11 +180,21 @@ int cps1_romset_add(const uint8_t* data, uint32_t size) {
 				return -1;
 			}
 			cps1_load_main_rom(data, size, entry->offset);
-		} else {
+		} else if (entry->kind == CPS1_ROM_GFX) {
 			if (size != 0x80000u) {
 				return -1;
 			}
 			cps1_load_gfx_rom(data, size, entry->offset, entry->lane);
+		} else if (entry->kind == CPS1_ROM_SOUND) {
+			if (size != 0x20000u) {
+				return -1;
+			}
+			cps1_load_sound_rom(data, size);
+		} else {
+			if (size != 0x80000u) {
+				return -1;
+			}
+			memcpy(g_cps1.sample_rom + entry->offset, data, size);
 		}
 		cps1_found_mask |= (1u << i);
 		return 1;
@@ -153,6 +210,7 @@ int cps1_romset_finish(void) {
 		cps1_video_decode_gfx_rom();
 		cps1_gfx_decoded = 1;
 	}
+	cps1_qsound_decode_opcodes();
 	return 0;
 }
 

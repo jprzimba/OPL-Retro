@@ -10,7 +10,8 @@ Based on Open PS2 Loader 1.2.0 Beta.
 
 ### RETRO
 
-- Added a new MAME emulator core with initial video-only CPS1 support, starting with Cadillacs and Dinosaurs (dino).
+- Added a new MAME emulator core with initial CPS1 support, starting with Cadillacs and Dinosaurs (dino).
+- Added CPS1 QSound audio with a Kabuki-decrypted Z80 sound driver, QSound DL-1425 HLE DSP, exact 8 MHz/250 Hz timing and 48 kHz stereo output.
 - Added MAME controls for six buttons, Start, coin/Select, and an R2-toggled diagnostics overlay with FPS, CPU and CPS1 video state.
 - Fixed CPS1 visible-area cropping and graphics bitplane decoding, and optimized CPS1 tilemap/sprite rendering and 68000 CPU fast paths for PS2 performance.
 - Fixed CPS1 sprite ordering and CPS-B foreground tile priority masks so barrels, doors, walls and building fronts correctly occlude characters.

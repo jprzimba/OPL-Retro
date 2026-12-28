@@ -4,17 +4,19 @@ Initial MAME emulator core **built into OPL itself** (no external ELF).
 
 Current scope:
 
-- CPS1 video-only support.
+- CPS1 video and QSound audio support.
 - First supported set: Cadillacs and Dinosaurs World 930201 (`dino`).
-- Audio (Z80 / QSound) is not implemented yet.
+- Audio uses the Kabuki-decrypted QSound Z80 driver (8 MHz, 250 Hz timer IRQ) and a QSound DL-1425 HLE DSP with embedded mix/filter/ADPCM tables, resampled to 48 kHz stereo for `audsrv`.
 
 Source files:
 
 - `core/mame/cps1.c` - CPS1 bus, memory map, inputs, EEPROM and frame timing
 - `core/mame/cps1_m68k.c` - Motorola 68000 CPU core
 - `core/mame/cps1_video.c` - CPS-A/CPS-B, palette, tilemaps, sprites and RGB555 output
+- `core/mame/cps1_qsound.c` - Kabuki Z80/QSound scheduler, sample resampling and cycle timing
+- `core/mame/qsound.c` - QSound DL-1425 HLE DSP (voices, ADPCM, FIR, echo and delay lines)
 - `core/mame/cps1_rom.c` - archived ROM matching and loading
-- `core/mame/mame_ps2.c` - PS2 integration (archive loading and video output)
+- `core/mame/mame_ps2.c` - PS2 integration (archive loading, 48 kHz stereo audio and video output)
 - `core/mame/mame_titles.c` - MAME game title lookup from the bundled XML database
 - `core/mame/mame.xml` - CPS1 game title database extracted from the MAME Arcade XML database
 - `core/mame/cps1.h` - CPS1 machine state and internal APIs
