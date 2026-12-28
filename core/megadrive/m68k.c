@@ -2991,6 +2991,61 @@ static int m68k_fast_move_wait_loop(M68K *cpu, int max_cycles, uint32_t pc, uint
     return 1;
 }
 
+/* Fast-forward tight 68k wait loops of the form:
+ *   loop:
+ *     CMP.W (addr).W, Dn
+ *     BEQ.S loop
+ * Called after the dispatcher has added 8 cycles for the CMP opcode fetch
+ * and advanced PC past it. The operand is read from work RAM, which cannot
+ * change within one m68k_run() slice; while it equals Dn the BEQ always loops
+ * with identical flags. Each CMP.W (abs.W) costs 12 cycles (8 dispatch + 4
+ * extension) and BEQ.S costs 8 cycles, keeping slice timing exact. */
+static int m68k_fast_cmp_wait_loop(M68K *cpu, int max_cycles, uint32_t pc, uint16_t op)
+{
+    uint16_t branch;
+    int reg;
+    int32_t disp;
+    uint32_t addr;
+    uint32_t val;
+    int rem, pairs, r;
+
+    reg = (op >> 9) & 7;
+    branch = md_read16(pc + 4);
+    if ((branch & 0xFF00u) != 0x6700u)
+        return 0;
+    if ((branch & 0xFFu) == 0)
+        return 0;
+    disp = (int8_t)(branch & 0xFFu);
+    if (((pc + 6 + (uint32_t)disp) & 0xFFFFFFu) != (pc & 0xFFFFFFu))
+        return 0;
+    addr = (uint32_t)(int32_t)(int16_t)md_read16(pc + 2);
+    if ((addr & 0xFFFFFFu) < 0xE00000u)
+        return 0;
+    val = md_read16(addr);
+    if (val != (cpu->d[reg] & 0xFFFFu))
+        return 0;
+
+    cmp_flags(cpu, cpu->d[reg] & 0xFFFFu, val, 1);
+    cpu->cycles += 4;
+    cpu->pc = pc + 4;
+    rem = max_cycles - cpu->cycles;
+    if (rem <= 0)
+        return 1;
+    pairs = rem / 20;
+    r = rem % 20;
+    if (r == 0) {
+        cpu->cycles += pairs * 20;
+        cpu->pc = pc + 4;
+    } else if (r <= 8) {
+        cpu->cycles += pairs * 20 + 8;
+        cpu->pc = pc;
+    } else {
+        cpu->cycles += pairs * 20 + 20;
+        cpu->pc = pc + 4;
+    }
+    return 1;
+}
+
 /* Fast-forward tight 68k polling loops of the form:
  *   TST.B (addr).W
  *   BNE.S  back to TST.B
@@ -3305,9 +3360,14 @@ void m68k_run(int max_cycles)
                     break;
                 case 0x8:
                 case 0x9:
-                case 0xB:
                 case 0xC:
                 case 0xD:
+                    if (!m68k_fast_alu(cpu, op))
+                        exec_op(cpu, op, op_pc);
+                    break;
+                case 0xB:
+                    if (((op & 0xF1FFu) == 0xB078u) && m68k_fast_cmp_wait_loop(cpu, max_cycles, op_pc, op))
+                        break;
                     if (!m68k_fast_alu(cpu, op))
                         exec_op(cpu, op, op_pc);
                     break;

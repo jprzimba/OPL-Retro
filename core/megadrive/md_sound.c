@@ -1549,6 +1549,29 @@ static MD_ALWAYS_INLINE int z80_exec(int prefix, uint8_t op, int budget)
             case 0x7C:
                 z80.a = z80.h;
                 return 4;
+            case 0xD9: {
+                uint8_t t;
+
+                t = z80.b;
+                z80.b = z80.b2;
+                z80.b2 = t;
+                t = z80.c;
+                z80.c = z80.c2;
+                z80.c2 = t;
+                t = z80.d;
+                z80.d = z80.d2;
+                z80.d2 = t;
+                t = z80.e;
+                z80.e = z80.e2;
+                z80.e2 = t;
+                t = z80.h;
+                z80.h = z80.h2;
+                z80.h2 = t;
+                t = z80.l;
+                z80.l = z80.l2;
+                z80.l2 = t;
+                return 4;
+            }
             case 0x86:
                 z80.a = z80_add_fast(z80_rd_fast(z80_hl()));
                 return 7;
@@ -1900,6 +1923,88 @@ static MD_NOINLINE int z80_fast_poll(int *leftp)
     return 1;
 }
 
+/* Recognize the common driver idle loop:
+ *   loop: EXX; LD A,B; OR C; JR Z,broker; <work>; broker: EXX; LD A,(nn); OR A; JR Z,loop
+ * When the shadow BC pair is zero and the mailbox byte is zero, each full
+ * iteration only consumes 57 cycles and leaves A=0 / flags from OR 0. */
+static MD_NOINLINE int z80_wait_loop_start(uint16_t pc, uint8_t op, uint16_t *addr_out, int *current_bc_out)
+{
+    uint16_t c, t;
+    uint8_t b1;
+    int check_current;
+
+    if (pc >= 0x4000)
+        return -1;
+    if (op == 0xD9) {
+        b1 = z80_code_byte((uint16_t)(pc + 1));
+        if (b1 == 0x78) {
+            c = pc;
+        } else if (b1 == 0x3A) {
+            t = pc;
+            c = (uint16_t)(t + 7 + (int8_t)z80_code_byte((uint16_t)(t + 6)));
+        } else {
+            return -1;
+        }
+    } else if (op == 0x78) {
+        if (z80_code_byte((uint16_t)(pc + 1)) != 0xB1)
+            return -1;
+        c = (uint16_t)(pc - 1);
+    } else if (op == 0xB1) {
+        c = (uint16_t)(pc - 2);
+    } else if (op == 0x3A) {
+        t = (uint16_t)(pc - 1);
+        c = (uint16_t)(t + 7 + (int8_t)z80_code_byte((uint16_t)(t + 6)));
+    } else if (op == 0xB7) {
+        t = (uint16_t)(pc - 4);
+        c = (uint16_t)(t + 7 + (int8_t)z80_code_byte((uint16_t)(t + 6)));
+    } else if (op == 0x28) {
+        if ((z80_code_byte((uint16_t)(pc - 3)) == 0xD9) && (z80_code_byte((uint16_t)(pc - 2)) == 0x78) &&
+            (z80_code_byte((uint16_t)(pc - 1)) == 0xB1)) {
+            c = (uint16_t)(pc - 3);
+        } else {
+            t = (uint16_t)(pc - 5);
+            c = (uint16_t)(t + 7 + (int8_t)z80_code_byte((uint16_t)(t + 6)));
+        }
+    } else {
+        return -1;
+    }
+
+    if ((c >= 0x4000) || (z80_code_byte(c) != 0xD9) || (z80_code_byte((uint16_t)(c + 1)) != 0x78) ||
+        (z80_code_byte((uint16_t)(c + 2)) != 0xB1) || (z80_code_byte((uint16_t)(c + 3)) != 0x28))
+        return -1;
+    t = (uint16_t)(c + 5 + (int8_t)z80_code_byte((uint16_t)(c + 4)));
+    if ((t >= 0x4000) || (z80_code_byte(t) != 0xD9) || (z80_code_byte((uint16_t)(t + 1)) != 0x3A) ||
+        (z80_code_byte((uint16_t)(t + 4)) != 0xB7) || (z80_code_byte((uint16_t)(t + 5)) != 0x28))
+        return -1;
+    if ((uint16_t)(t + 7 + (int8_t)z80_code_byte((uint16_t)(t + 6))) != c)
+        return -1;
+    if ((pc != c) && (pc != (uint16_t)(c + 1)) && (pc != (uint16_t)(c + 2)) && (pc != (uint16_t)(c + 3)) &&
+        (pc != t) && (pc != (uint16_t)(t + 1)) && (pc != (uint16_t)(t + 4)) && (pc != (uint16_t)(t + 5)))
+        return -1;
+    *addr_out = (uint16_t)(z80_code_byte((uint16_t)(t + 2)) | ((uint16_t)z80_code_byte((uint16_t)(t + 3)) << 8));
+    if (*addr_out >= 0x4000)
+        return -1;
+    check_current = ((pc == (uint16_t)(c + 1)) || (pc == (uint16_t)(c + 2)) || (pc == (uint16_t)(c + 3)) ||
+                     (pc == t));
+    *current_bc_out = check_current;
+    return (int)c;
+}
+
+static MD_NOINLINE int z80_fast_wait_loop(int *leftp, uint16_t addr, int check_current)
+{
+    int left = *leftp;
+    int k;
+    int bc_zero = check_current ? ((z80.b == 0) && (z80.c == 0)) : ((z80.b2 == 0) && (z80.c2 == 0));
+
+    if ((left < 57) || !bc_zero || (g_md.zram[addr & 0x1FFF] != 0))
+        return 0;
+    k = left / 57;
+    *leftp = left - k * 57;
+    z80.a = 0;
+    (void)z80_or_fast(0);
+    return 1;
+}
+
 static MD_ALWAYS_INLINE int z80_take_interrupt(void)
 {
     z80.irq_pending = 0;
@@ -1945,6 +2050,14 @@ static MD_NOINLINE void z80_run_cycles(int cycles)
                 z80_cycle_carry = left;
                 return;
             }
+        }
+        if ((op0 == 0xD9) || (op0 == 0x78) || (op0 == 0xB1) || (op0 == 0x3A) || (op0 == 0xB7) ||
+            ((op0 == 0x28) && (pc > 0))) {
+            uint16_t wait_addr;
+            int check_current;
+
+            if (z80_wait_loop_start(pc, op0, &wait_addr, &check_current) >= 0)
+                (void)z80_fast_wait_loop(&left, wait_addr, check_current);
         }
     }
 
