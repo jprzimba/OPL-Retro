@@ -3238,6 +3238,7 @@ void m68k_run(int max_cycles)
         {
             uint32_t op_pc = cpu->pc;
             uint32_t faddr = op_pc & 0xFFFFFFu;
+            uint32_t line;
             uint16_t op;
 
             if (faddr < 0x400000u) {
@@ -3273,23 +3274,28 @@ void m68k_run(int max_cycles)
                 op = md_read16(op_pc);
             }
 
-            if ((op == 0x46FCu) && m68k_fast_sr_jsr_idle_loop(cpu, max_cycles, op_pc))
-                continue;
-            if ((op == 0xE7F9u) && m68k_fast_idle_loop(cpu, max_cycles, op_pc))
-                continue;
-            if (((op & 0xF1FFu) == 0x2038u) && m68k_fast_move_wait_loop(cpu, max_cycles, op_pc, op))
-                continue;
-            if (((op & 0xFFF8u) == 0x51C8u) && m68k_fast_dbf_self_loop(cpu, max_cycles, op_pc, op))
-                continue;
-            if (((op == 0x4A38u) || (op == 0x4A39u) || (op == 0x4A79u)) &&
-                m68k_fast_tst_poll_loop(cpu, max_cycles, op_pc, op))
-                continue;
-            if ((op == 0x4E71u) && m68k_fast_nop_dbf_loop(cpu, max_cycles, op_pc))
-                continue;
+            /* Every loop gate below only matches opcodes in lines 2, 4, 5
+             * and E, so skip the whole chain for all other opcode lines. */
+            line = (op >> 12) & 0xF;
+            if ((line == 2u) || (line == 4u) || (line == 5u) || (line == 0xEu)) {
+                if ((op == 0x46FCu) && m68k_fast_sr_jsr_idle_loop(cpu, max_cycles, op_pc))
+                    continue;
+                if ((op == 0xE7F9u) && m68k_fast_idle_loop(cpu, max_cycles, op_pc))
+                    continue;
+                if (((op & 0xF1FFu) == 0x2038u) && m68k_fast_move_wait_loop(cpu, max_cycles, op_pc, op))
+                    continue;
+                if (((op & 0xFFF8u) == 0x51C8u) && m68k_fast_dbf_self_loop(cpu, max_cycles, op_pc, op))
+                    continue;
+                if (((op == 0x4A38u) || (op == 0x4A39u) || (op == 0x4A79u)) &&
+                    m68k_fast_tst_poll_loop(cpu, max_cycles, op_pc, op))
+                    continue;
+                if ((op == 0x4E71u) && m68k_fast_nop_dbf_loop(cpu, max_cycles, op_pc))
+                    continue;
+            }
 
             cpu->cycles += 8; /* loop dispatch + fetch16 */
             cpu->pc += 2;
-            switch ((op >> 12) & 0xF) {
+            switch (line) {
                 case 0x0:
                     if (op & 0x0100u) {
                         if (((op & 0x0038u) != 0x0008u) && m68k_fast_bit(cpu, op, 1))
