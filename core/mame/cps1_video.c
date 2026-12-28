@@ -28,24 +28,20 @@
 #define CPS1_STARS2_Y_REG 15
 #define CPS1_VIDEOCONTROL_REG 17
 
-#define CPS1_LAYER_CONTROL_INDEX 5
-#define CPS1_PALETTE_CONTROL_INDEX 2
-
 /* Visible 384x224 crop position within the CPS1 512x262 raw screen. */
 #define CPS1_RAW_X_OFFSET 64
 #define CPS1_RAW_Y_OFFSET 16
 
 #define CPS1_TILE_DESC_MAX 64
 
-static const uint8_t cps1_priority_index[4] = { 6, 7, 0, 1 };
 static uint8_t cps1_fg_prio[CPS1_SCREEN_WIDTH * CPS1_SCREEN_HEIGHT];
 static uint32_t cps1_spread4[256];
 static int cps1_spread4_ready;
 static uint8_t cps1_pri_table[4][16];
 /* Per-tile blank (all pen 15) cache: 2 bits per tile code (0 unknown, 1 blank, 2 opaque data). */
 static uint8_t cps1_blank_cache_l1[0x20000 / 4];
-static uint8_t cps1_blank_cache_l2[0x08000 / 4];
-static uint8_t cps1_blank_cache_l3[0x02000 / 4];
+static uint8_t cps1_blank_cache_l2[0x0c000 / 4];
+static uint8_t cps1_blank_cache_l3[0x03000 / 4];
 
 typedef struct
 {
@@ -128,8 +124,13 @@ void cps1_video_reset(void) {
 /* Rebuild the per-group pen priority tables from the CPS-B priority masks.
    A tile pen has foreground priority over sprites when its CPS-B mask bit is set. */
 static void cps1_update_priority_tables(void) {
+	const Cps1MachineConfig* cfg = g_cps1.config;
+
+	if (cfg == NULL) {
+		return;
+	}
 	for (int group = 0; group < 4; group++) {
-		uint16_t priority_mask = g_cps1.cps_b_regs[cps1_priority_index[group]];
+		uint16_t priority_mask = g_cps1.cps_b_regs[cfg->priority[group] >> 1];
 
 		for (int pen = 0; pen < 16; pen++) {
 			cps1_pri_table[group][pen] = (uint8_t)((priority_mask >> pen) & 1u);
@@ -156,14 +157,23 @@ void cps1_update_video_bases(void) {
 	g_cps1.star_x[1] = g_cps1.cps_a_regs[CPS1_STARS2_X_REG];
 	g_cps1.star_y[1] = g_cps1.cps_a_regs[CPS1_STARS2_Y_REG];
 
-	g_cps1.layer_control = g_cps1.cps_b_regs[CPS1_LAYER_CONTROL_INDEX];
 	g_cps1.video_control = g_cps1.cps_a_regs[CPS1_VIDEOCONTROL_REG];
 	g_cps1.flip_screen = (uint8_t)((g_cps1.video_control >> 15) & 1u);
+	{
+		const Cps1MachineConfig* cfg = g_cps1.config;
 
-	/* dino's CPS-B-21 QS2 wiring enables all three tile layers together. */
-	g_cps1.layer_enabled[0] = ((g_cps1.layer_control & 0x16u) != 0);
-	g_cps1.layer_enabled[1] = ((g_cps1.layer_control & 0x16u) != 0) && ((g_cps1.video_control & 0x04u) != 0);
-	g_cps1.layer_enabled[2] = ((g_cps1.layer_control & 0x16u) != 0) && ((g_cps1.video_control & 0x08u) != 0);
+		if (cfg == NULL) {
+			g_cps1.layer_control = 0;
+			g_cps1.layer_enabled[0] = 0;
+			g_cps1.layer_enabled[1] = 0;
+			g_cps1.layer_enabled[2] = 0;
+			return;
+		}
+		g_cps1.layer_control = g_cps1.cps_b_regs[cfg->layer_control >> 1];
+		g_cps1.layer_enabled[0] = ((g_cps1.layer_control & cfg->layer_enable_mask[0]) != 0);
+		g_cps1.layer_enabled[1] = ((g_cps1.layer_control & cfg->layer_enable_mask[1]) != 0) && ((g_cps1.video_control & 0x04u) != 0);
+		g_cps1.layer_enabled[2] = ((g_cps1.layer_control & cfg->layer_enable_mask[2]) != 0) && ((g_cps1.video_control & 0x08u) != 0);
+	}
 }
 
 void cps1_latch_sprites(void) {
@@ -179,7 +189,7 @@ void cps1_rebuild_palette(void) {
 	uint32_t base = cps1_base_word(CPS1_PALETTE_BASE_REG, 0x400u);
 	const uint16_t* start = &g_cps1.gfxram[base];
 	const uint16_t* src = start;
-	uint16_t ctrl = g_cps1.cps_b_regs[CPS1_PALETTE_CONTROL_INDEX];
+	uint16_t ctrl = (g_cps1.config != NULL) ? g_cps1.cps_b_regs[g_cps1.config->palette_control >> 1] : 0x3fu;
 
 	for (int page = 0; page < 6; page++) {
 		if ((ctrl & (1u << page)) != 0) {
@@ -194,15 +204,21 @@ void cps1_rebuild_palette(void) {
 }
 
 static int cps1_map_tile_code(int layer, uint16_t code) {
+	const Cps1MachineConfig* cfg = g_cps1.config;
+
 	if (layer == 1) {
 		return (int)code;
 	}
 	if (layer == 2) {
-		return (code < 0x8000u) ? (int)code : -1;
+		uint16_t max_code = (cfg != NULL) ? cfg->layer2_max_code : 0x8000u;
+
+		return (code < max_code) ? (int)code : -1;
 	}
 	{
 		uint16_t masked = (uint16_t)(code & 0x3FFFu);
-		return (masked < 0x2000u) ? (int)masked : -1;
+		uint16_t max_code = (cfg != NULL) ? cfg->layer3_max_code : 0x2000u;
+
+		return (masked < max_code) ? (int)masked : -1;
 	}
 }
 
@@ -543,7 +559,7 @@ static void cps1_draw_tilemap(int layer, int prepare_high, uint16_t* framebuffer
 				int group = (attr >> 7) & 3;
 
 				if (prepare_high) {
-					uint16_t pri_reg = g_cps1.cps_b_regs[cps1_priority_index[group]];
+					uint16_t pri_reg = (g_cps1.config != NULL) ? g_cps1.cps_b_regs[g_cps1.config->priority[group] >> 1] : 0;
 
 					if (pri_reg != 0) {
 						desc->pri_tbl = cps1_pri_table[group];
@@ -693,7 +709,7 @@ static void cps1_draw_sprite_tile(int code, int color, int flipx, int flipy, int
 	int py0;
 	int py1;
 
-	if ((code < 0) || (code >= 0x8000)) {
+	if ((code < 0) || (code >= ((g_cps1.config != NULL) ? (int)g_cps1.config->sprite_max_code : 0x8000))) {
 		return;
 	}
 	if ((g_cps1.gfx_rom == NULL) || (g_cps1.gfx_rom_size < CPS1_GFX_SIZE)) {
@@ -785,7 +801,7 @@ static void cps1_draw_sprites(uint16_t* framebuffer, int stride) {
 		int flipx = (attr & 0x20) != 0;
 		int flipy = (attr & 0x40) != 0;
 
-		if (code >= 0x8000) {
+		if (code >= ((g_cps1.config != NULL) ? (int)g_cps1.config->sprite_max_code : 0x8000)) {
 			continue;
 		}
 		if ((attr & 0xFF00) != 0) {

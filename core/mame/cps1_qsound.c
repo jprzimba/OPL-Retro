@@ -55,6 +55,8 @@ static int qsound_irq_accum;
 static int qsound_z80_bank;
 static int z80_wait_loop_ready;
 static int z80_cmd_loop_ready;
+static int z80_ready_wait_ready;
+static int z80_shl_loop_ready;
 static int z80_mul_table_ready;
 
 /* QSound DSP output generation is batched once per video frame. During the
@@ -1344,96 +1346,27 @@ static CPS_NOINLINE int z80_exec(uint8_t op, int budget) {
 			case 0xE6:
 				z80.regs[7] = z80_and_fast(z80_fetch8_fast());
 				return 7;
-			case 0xF1: {
-				uint16_t v = z80_pop16();
-
-				z80.regs[7] = (uint8_t)(v >> 8);
-				z80.f = (uint8_t)v;
-				return 10;
-			}
 			case 0xF3:
 				z80.iff1 = 0;
 				z80.iff2 = 0;
 				return 4;
-			case 0xF5:
-				z80_push16((uint16_t)(((uint16_t)z80.regs[7] << 8) | z80.f));
-				return 11;
 			case 0xFB:
 				z80.iff1 = 1;
 				z80.iff2 = 1;
 				z80.after_ei = 1;
 				return 4;
-			case 0x13:
-				z80_set_de((uint16_t)(z80_de() + 1));
-				return 6;
-			case 0x21:
-				z80_set_hl(z80_fetch16_fast());
-				return 10;
-			case 0x30: {
-				int8_t d = (int8_t)z80_fetch8_fast();
-
-				if (!(z80.f & ZF_C)) {
-					z80.pc = (uint16_t)(z80.pc + (int)d);
-					return 12;
-				}
-				return 7;
-			}
 			case 0x36:
 				z80_wr_fast(z80_hl(), z80_fetch8_fast());
 				return 10;
-			case 0x38: {
-				int8_t d = (int8_t)z80_fetch8_fast();
-
-				if (z80.f & ZF_C) {
-					z80.pc = (uint16_t)(z80.pc + (int)d);
-					return 12;
-				}
-				return 7;
-			}
-			case 0xC2: {
-				uint16_t nn = z80_fetch16_fast();
-
-				if (!(z80.f & ZF_Z)) {
-					z80.pc = nn;
-				}
-				return 10;
-			}
 			case 0xC6:
 				z80.regs[7] = z80_add_fast(z80_fetch8_fast());
 				return 7;
-			case 0xFA: {
-				uint16_t nn = z80_fetch16_fast();
-
-				if (z80.f & ZF_S) {
-					z80.pc = nn;
-				}
-				return 10;
-			}
-			case 0x20: {
-				int8_t d = (int8_t)z80_fetch8_fast();
-				if (!(z80.f & ZF_Z)) {
-					z80.pc = (uint16_t)(z80.pc + (int)d);
-					return 12;
-				}
-				return 7;
-			}
 			case 0x22: {
 				uint16_t nn = z80_fetch16_fast();
 				uint16_t v = z80_hl();
 				z80_wr_fast(nn, (uint8_t)v);
 				z80_wr_fast((uint16_t)(nn + 1), (uint8_t)(v >> 8));
 				return 16;
-			}
-			case 0x23:
-				z80_set_hl((uint16_t)(z80_hl() + 1));
-				return 6;
-			case 0x28: {
-				int8_t d = (int8_t)z80_fetch8_fast();
-				if (z80.f & ZF_Z) {
-					z80.pc = (uint16_t)(z80.pc + (int)d);
-					return 12;
-				}
-				return 7;
 			}
 			case 0x2A: {
 				uint16_t nn = z80_fetch16_fast();
@@ -1452,14 +1385,20 @@ static CPS_NOINLINE int z80_exec(uint8_t op, int budget) {
 				uint16_t nn = z80_fetch16_fast();
 
 				z80.regs[7] = z80_rd_fast(nn);
+				if ((nn == 0xD007u) && (z80.regs[7] == 0) && (z80.pc == 0x0A17u) && z80_ready_wait_ready && ((qsound_control.state == QS_STATE_NORMAL1) || (qsound_control.state == QS_STATE_NORMAL2)) && !z80.irq_pending && !z80_after_ei_grace) {
+					int d = (CPS1_QSOUND_SAMPLE_UNITS - qsound_sample_accum + (CPS1_QSOUND_CYCLES_UNITS - 1)) / CPS1_QSOUND_CYCLES_UNITS;
+					int loops = (d + 28) / 29;
+					int total = (loops * 29) + 24;
+
+					if ((qsound_irq_accum + total) < CPS1_Z80_IRQ_PERIOD) {
+						z80.regs[7] = 1;
+						z80.f = (uint8_t)((z80.f & (ZF_S | ZF_Z | ZF_P)) | ZF_C);
+						z80.pc = 0x0A1Au;
+						return total;
+					}
+				}
 				return 13;
 			}
-			case 0x3D:
-				z80.regs[7] = z80_dec8_val(z80.regs[7]);
-				return 4;
-			case 0x3E:
-				z80.regs[7] = z80_fetch8_fast();
-				return 7;
 			case 0xD9: {
 				uint8_t t;
 
@@ -1506,6 +1445,21 @@ static CPS_NOINLINE int z80_exec(uint8_t op, int budget) {
 		}
 	}
 
+	if ((op & 0xE7u) == 0x20u) { /* JR cc */
+		int8_t d = (int8_t)z80_fetch8_fast();
+
+		if (z80_cond((op >> 3) & 3)) {
+			z80.pc = (uint16_t)(z80.pc + (int)d);
+			return 12;
+		}
+		return 7;
+	}
+	if (op == 0x18u) { /* JR */
+		int8_t d = (int8_t)z80_fetch8_fast();
+
+		z80.pc = (uint16_t)(z80.pc + (int)d);
+		return 12;
+	}
 	if ((op & 0xC7) == 0x06 && y != 6) {
 		z80_set_reg8(0, y, z80_fetch8_fast());
 		return 7;
@@ -1618,10 +1572,31 @@ static CPS_NOINLINE int z80_exec(uint8_t op, int budget) {
 			int r = (op >> 3) & 7;
 
 			if (r != 6) {
-				uint8_t v = z80_get_reg8(0, r);
+				if ((op == 0x3Du) && (z80.pc == 0x13C0u) && z80_shl_loop_ready && !z80.irq_pending && !z80_after_ei_grace) {
+					uint8_t a = z80.regs[7];
+					int shifts = (a <= 128u) ? (int)a : 0;
+					int cyc = (shifts * 35) + 14;
 
-				v = ((op & 7u) == 4u) ? z80_inc8_val(v) : z80_dec8_val(v);
-				z80_set_reg8(0, r, v);
+					if ((qsound_irq_accum + cyc) < CPS1_Z80_IRQ_PERIOD) {
+						uint16_t hl = z80_hl();
+
+						if (shifts >= 16) {
+							hl = 0;
+						} else if (shifts > 0) {
+							hl = (uint16_t)(hl << shifts);
+						}
+						z80.regs[7] = z80_dec8_val((a <= 128u) ? 0u : a);
+						z80_set_hl(hl);
+						z80.pc = 0x13C7u;
+						return cyc;
+					}
+				}
+				{
+					uint8_t v = z80_get_reg8(0, r);
+
+					v = ((op & 7u) == 4u) ? z80_inc8_val(v) : z80_dec8_val(v);
+					z80_set_reg8(0, r, v);
+				}
 				return 4;
 			}
 		}
@@ -2051,17 +2026,42 @@ static int kabuki_bytedecode(int src, int swap_key1, int swap_key2, int xor_key,
 	return src;
 }
 
+typedef struct
+{
+	uint32_t swap_key1;
+	uint32_t swap_key2;
+	int addr_key;
+	int xor_key;
+} CPS1KabukiKey;
+
+/* Kabuki keys from MAME kabuki.cpp for the four CPS1 QSound drivers. */
+static const CPS1KabukiKey cps1_kabuki_keys[] = {
+	{ 0x76543210u, 0x24601357u, 0x4343, 0x43 }, /* dino */
+	{ 0x01234567u, 0x54163072u, 0x5151, 0x51 }, /* wof */
+	{ 0x67452103u, 0x75316024u, 0x2222, 0x22 }, /* punisher */
+	{ 0x54321076u, 0x65432107u, 0x3131, 0x19 } /* slammast */
+};
+
 void cps1_qsound_decode_opcodes(void) {
-	if ((g_cps1.sound_rom == NULL) || (g_cps1.sound_opcodes == NULL)) {
+	const CPS1KabukiKey* key;
+
+	if ((g_cps1.sound_rom == NULL) || (g_cps1.sound_opcodes == NULL) || (g_cps1.config == NULL)) {
 		return;
 	}
+	if (g_cps1.config->kabuki_id >= (sizeof(cps1_kabuki_keys) / sizeof(cps1_kabuki_keys[0]))) {
+		return;
+	}
+	key = &cps1_kabuki_keys[g_cps1.config->kabuki_id];
 	for (int addr = 0; addr < CPS1_Z80_OPCODE_SIZE; addr++) {
 		uint8_t raw = g_cps1.sound_rom[addr];
-		int opcode_select = addr + 0x4343;
-		int data_select = ((addr ^ 0x1FC0) + 0x4343) + 1;
+		int opcode_select = addr + key->addr_key;
+		int data_select = ((addr ^ 0x1FC0) + key->addr_key) + 1;
 
-		g_cps1.sound_opcodes[addr] = (uint8_t)kabuki_bytedecode(raw, 0x76543210, 0x24601357, 0x43, opcode_select);
-		g_cps1.sound_rom[addr] = (uint8_t)kabuki_bytedecode(raw, 0x76543210, 0x24601357, 0x43, data_select);
+		if (g_cps1.sound_raw != NULL) {
+			g_cps1.sound_raw[addr] = raw;
+		}
+		g_cps1.sound_opcodes[addr] = (uint8_t)kabuki_bytedecode(raw, key->swap_key1, key->swap_key2, key->xor_key, opcode_select);
+		g_cps1.sound_rom[addr] = (uint8_t)kabuki_bytedecode(raw, key->swap_key1, key->swap_key2, key->xor_key, data_select);
 	}
 }
 
@@ -2090,6 +2090,8 @@ void cps1_qsound_reset(void) {
 	z80_wait_loop_ready = ((g_cps1.sound_rom != NULL) && (g_cps1.sound_opcodes != NULL) && (g_cps1.sound_opcodes[0x00BE] == 0x21u) && (g_cps1.sound_rom[0x00BF] == 0x05u) && (g_cps1.sound_rom[0x00C0] == 0xF0u) && (g_cps1.sound_opcodes[0x00C1] == 0x3Au) && (g_cps1.sound_rom[0x00C2] == 0x04u) && (g_cps1.sound_rom[0x00C3] == 0xF0u) && (g_cps1.sound_opcodes[0x00C4] == 0xBEu) && (g_cps1.sound_opcodes[0x00C5] == 0xCAu) && (g_cps1.sound_rom[0x00C6] == 0xBEu) && (g_cps1.sound_rom[0x00C7] == 0x00u));
 	z80_cmd_loop_ready = ((g_cps1.sound_rom != NULL) && (g_cps1.sound_opcodes != NULL) && (g_cps1.sound_opcodes[0x00A1] == 0x3Au) && (g_cps1.sound_rom[0x00A2] == 0xFFu) && (g_cps1.sound_rom[0x00A3] == 0xCFu) && (g_cps1.sound_opcodes[0x00A4] == 0xFEu) && (g_cps1.sound_rom[0x00A5] == 0xFFu) && (g_cps1.sound_opcodes[0x00A6] == 0xC2u) && (g_cps1.sound_rom[0x00A7] == 0xA1u) && (g_cps1.sound_rom[0x00A8] == 0x00u));
 	z80_mul_table_ready = ((g_cps1.sound_rom != NULL) && (g_cps1.sound_opcodes != NULL) && (g_cps1.sound_opcodes[0x29CB] == 0x22u) && (g_cps1.sound_rom[0x29CC] == 0x00u) && (g_cps1.sound_rom[0x29CD] == 0xF0u) && (g_cps1.sound_opcodes[0x29CE] == 0xEDu) && (g_cps1.sound_opcodes[0x29CF] == 0x53u) && (g_cps1.sound_rom[0x29D0] == 0x02u) && (g_cps1.sound_rom[0x29D1] == 0xF0u) && (g_cps1.sound_rom[0x29D9] == 0x81u) && (g_cps1.sound_rom[0x29DA] == 0x2Au) && (g_cps1.sound_opcodes[0x2A7B] == 0xCBu) && (g_cps1.sound_opcodes[0x2A7C] == 0x10u) && (g_cps1.sound_opcodes[0x2A7E] == 0x09u) && (g_cps1.sound_opcodes[0x2A7F] == 0xC9u));
+	z80_ready_wait_ready = ((g_cps1.sound_opcodes != NULL) && (g_cps1.sound_rom != NULL) && (g_cps1.sound_opcodes[0x0A14] == 0x3Au) && (g_cps1.sound_rom[0x0A15] == 0x07u) && (g_cps1.sound_rom[0x0A16] == 0xD0u) && (g_cps1.sound_opcodes[0x0A17] == 0x07u) && (g_cps1.sound_opcodes[0x0A18] == 0x30u) && (g_cps1.sound_rom[0x0A19] == 0xFAu));
+	z80_shl_loop_ready = ((g_cps1.sound_opcodes != NULL) && (g_cps1.sound_rom != NULL) && (g_cps1.sound_opcodes[0x13BF] == 0x3Du) && (g_cps1.sound_opcodes[0x13C0] == 0xFAu) && (g_cps1.sound_rom[0x13C1] == 0xC7u) && (g_cps1.sound_rom[0x13C2] == 0x13u) && (g_cps1.sound_opcodes[0x13C3] == 0x29u) && (g_cps1.sound_opcodes[0x13C4] == 0xC3u) && (g_cps1.sound_rom[0x13C5] == 0xBFu) && (g_cps1.sound_rom[0x13C6] == 0x13u));
 }
 
 void cps1_qsound_run_cycles(int z80_cycles) {

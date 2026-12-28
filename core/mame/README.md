@@ -5,7 +5,12 @@ Initial MAME emulator core **built into OPL itself** (no external ELF).
 Current scope:
 
 - CPS1 video and QSound audio support.
-- First supported set: Cadillacs and Dinosaurs World 930201 (`dino`).
+- Supported QSound sets:
+  - Cadillacs and Dinosaurs: `dino`, `dinou`, `dinoa`, `dinoj`
+  - Warriors of Fate / Sangokushi II: `wof`, `wofr1`, `wofu`, `wofa`, `wofj`
+  - The Punisher: `punisher`, `punisheru`, `punisherh`, `punisherj`
+  - Saturday Night Slam Masters / Muscle Bomber: `slammast`, `slammastu`, `mbomberj`, `mbombrd`, `mbombrdj`
+- Split clone sets automatically load their parent archive from the same folder when present.
 - Audio uses the Kabuki-decrypted QSound Z80 driver (8 MHz, 250 Hz timer IRQ) and a QSound DL-1425 HLE DSP with embedded mix/filter/ADPCM tables, resampled to 48 kHz stereo for `audsrv`.
 
 Source files:
@@ -24,8 +29,9 @@ Source files:
 
 ## Usage
 
-1. Copy the `dino.zip` ROM set to `RETRO/mame`.
+1. Copy one or more supported CPS1 QSound ROM archives (for example `dino.zip` or `wofa.zip` plus its `wof.zip` parent) to `RETRO/mame`.
 2. In the **RETRO** tab of OPL, select `mame`, then the game and press X/Cross.
+3. Press R2 in-game to toggle the diagnostics overlay. It also shows averaged per-frame profiling: 68000, Z80, QSound DSP, rendering, audio and audio-wait times in milliseconds, plus total frame time.
 
 ## Controls
 
@@ -43,4 +49,4 @@ Source files:
 | Diagnostics overlay | R2 |
 | Exit game | Start + Select |
 
-Cadillacs and Dinosaurs uses buttons 1-3; buttons 4-6 are mapped for future CPS1/MAME games. The diagnostics overlay shows CPU state, CPS1 video registers and current FPS.
+Cadillacs and Dinosaurs, Warriors of Fate and The Punisher use buttons 1-6 as mapped above; Slam Masters uses buttons 1-3. The diagnostics overlay shows CPU state, CPS1 video registers, current FPS and per-frame profiling.

@@ -1,8 +1,16 @@
 #include "cps1.h"
 
 #include <string.h>
+#if defined(_EE)
+	#include <timer.h>
+#endif
 
 Cps1State g_cps1;
+
+int cps1_profile_enabled;
+uint64_t cps1_profile_m68k;
+uint64_t cps1_profile_z80;
+uint64_t cps1_profile_dsp;
 
 #define CPS1_CPU_CYCLES_PER_LINE 768
 #define CPS1_SCANLINES 262
@@ -194,12 +202,35 @@ uint16_t cps1_read16(uint32_t address) {
 		return g_cps1.cps_a_regs[(addr - 0x800100u) >> 1];
 	}
 	if ((addr >= 0x800140u) && (addr < 0x800180u)) {
+		const Cps1MachineConfig* cfg = g_cps1.config;
+		uint32_t offset = (addr - 0x800140u) >> 1;
+
+		if (cfg != NULL) {
+			if ((cfg->cpsb_addr >= 0) && (offset == (uint32_t)(cfg->cpsb_addr >> 1))) {
+				return (uint16_t)cfg->cpsb_value;
+			}
+			if ((cfg->mult_result_lo >= 0) && (offset == (uint32_t)(cfg->mult_result_lo >> 1))) {
+				uint32_t product = (uint32_t)g_cps1.cps_b_regs[cfg->mult_factor1 >> 1] * (uint32_t)g_cps1.cps_b_regs[cfg->mult_factor2 >> 1];
+
+				return (uint16_t)product;
+			}
+			if ((cfg->mult_result_hi >= 0) && (offset == (uint32_t)(cfg->mult_result_hi >> 1))) {
+				uint32_t product = (uint32_t)g_cps1.cps_b_regs[cfg->mult_factor1 >> 1] * (uint32_t)g_cps1.cps_b_regs[cfg->mult_factor2 >> 1];
+
+				return (uint16_t)(product >> 16);
+			}
+		}
 		return 0xFFFF;
 	}
 	if ((addr >= 0x900000u) && (addr <= 0x92FFFFu)) {
 		return g_cps1.gfxram[(addr - 0x900000u) >> 1];
 	}
 	if ((addr >= 0xF00000u) && (addr <= 0xF0FFFFu)) {
+		uint32_t offset = (addr - 0xF00000u) >> 1;
+
+		if ((g_cps1.sound_raw != NULL) && (offset < CPS1_Z80_OPCODE_SIZE)) {
+			return (uint16_t)(g_cps1.sound_raw[offset] | 0xFF00u);
+		}
 		return 0x0000;
 	}
 	if ((addr >= 0xF18000u) && (addr <= 0xF19FFFu)) {
@@ -386,19 +417,47 @@ void cps1_reset(void) {
 }
 
 void cps1_run_frame(void) {
+#ifdef _EE
+	int profile = cps1_profile_enabled;
+#endif
 	for (int line = 0; line < CPS1_SCANLINES; line++) {
+#ifdef _EE
+		uint64_t t0 = profile ? GetTimerSystemTime() : 0;
+#endif
 		if (line == CPS1_VBLANK_LINE) {
 			cps1_update_video_bases();
 			cps1_latch_sprites();
 			cps1_m68k_set_irq(2);
 		}
 		cps1_m68k_run(CPS1_CPU_CYCLES_PER_LINE);
+#ifdef _EE
+		if (profile) {
+			uint64_t now = GetTimerSystemTime();
+			cps1_profile_m68k += now - t0;
+			t0 = now;
+		}
+#endif
 		cps1_qsound_run_cycles((CPS1_CPU_CYCLES_PER_LINE * 8) / 12);
+#ifdef _EE
+		if (profile) {
+			cps1_profile_z80 += GetTimerSystemTime() - t0;
+		}
+#endif
 		if (g_cps1.cpu.fault) {
 			g_cps1.fault = 1;
 			break;
 		}
 	}
+#ifdef _EE
+	{
+		uint64_t t0 = profile ? GetTimerSystemTime() : 0;
+		cps1_qsound_end_frame();
+		if (profile) {
+			cps1_profile_dsp += GetTimerSystemTime() - t0;
+		}
+	}
+#else
 	cps1_qsound_end_frame();
+#endif
 	g_cps1.frame_count++;
 }

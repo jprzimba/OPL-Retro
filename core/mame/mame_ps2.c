@@ -13,6 +13,7 @@
 #include "mame_font5x7.h"
 
 #include <time.h>
+#include <timer.h>
 #include <sys/stat.h>
 #include <audsrv.h>
 #include <archive.h>
@@ -36,6 +37,7 @@ static mame_archive_io_t mame_archive_io;
 static uint16_t mame_framebuffer[MAME_FB_TEX_WIDTH * MAME_FB_TEX_HEIGHT] __attribute__((aligned(64)));
 static int16_t mame_audio_buffer[MAME_AUDIO_MAX_SAMPLES * 2] __attribute__((aligned(64)));
 static char mame_last_error[256];
+static uint32_t mame_prof_tenths[7];
 
 const char* mame_get_error(void) {
 	return mame_last_error;
@@ -211,11 +213,108 @@ static int mame_archive_entry_has_stem(const char* entry_name, const char* stem)
 	return (base[i] == '\0') || (base[i] == '.');
 }
 
+typedef struct
+{
+	const char* stem;
+	const char* set;
+} mame_archive_stem_entry_t;
+
+static const mame_archive_stem_entry_t mame_archive_stem_sets[] = {
+	{ "cde_21a", "dino" },
+	{ "cde_22a", "dino" },
+	{ "cde_23a", "dino" },
+	{ "cdj_21a", "dinoj" },
+	{ "cdj_22a", "dinoj" },
+	{ "cdj_23a", "dinoj" },
+	{ "cdt_21", "dinoa" },
+	{ "cdt_22", "dinoa" },
+	{ "cdt_23", "dinoa" },
+	{ "cdu_21a", "dinou" },
+	{ "cdu_22a", "dinou" },
+	{ "cdu_23a", "dinou" },
+	{ "mbde_20", "mbombrd" },
+	{ "mbde_21", "mbombrd" },
+	{ "mbde_24", "mbombrd" },
+	{ "mbde_25", "mbombrd" },
+	{ "mbde_26", "mbombrd" },
+	{ "mbde_27", "mbombrd" },
+	{ "mbde_28", "mbombrd" },
+	{ "mbde_29", "mbombrd" },
+	{ "mbde_30", "mbombrd" },
+	{ "mbde_31", "mbombrd" },
+	{ "mbdj_20", "mbombrdj" },
+	{ "mbdj_21", "mbombrdj" },
+	{ "mbdj_24", "mbombrdj" },
+	{ "mbdj_25", "mbombrdj" },
+	{ "mbdj_26", "mbombrdj" },
+	{ "mbdj_27", "mbombrdj" },
+	{ "mbdj_28", "mbombrdj" },
+	{ "mbdj_29", "mbombrdj" },
+	{ "mbdj_30", "mbombrdj" },
+	{ "mbdj_31", "mbombrdj" },
+	{ "mbe_20a", "slammast" },
+	{ "mbe_21a", "slammast" },
+	{ "mbe_23e", "slammast" },
+	{ "mbe_24b", "slammast" },
+	{ "mbe_25b", "slammast" },
+	{ "mbe_28b", "slammast" },
+	{ "mbe_29b", "slammast" },
+	{ "mbj_20a", "mbomberj" },
+	{ "mbj_21a", "mbomberj" },
+	{ "mbj_22b", "mbomberj" },
+	{ "mbj_23e", "mbomberj" },
+	{ "mbu_20a", "slammastu" },
+	{ "mbu_21a", "slammastu" },
+	{ "mbu_23e", "slammastu" },
+	{ "mbu_24b", "slammastu" },
+	{ "mbu_25b", "slammastu" },
+	{ "mbu_28b", "slammastu" },
+	{ "mbu_29b", "slammastu" },
+	{ "ps_21", "punisher" },
+	{ "pse_24", "punisher" },
+	{ "pse_25", "punisher" },
+	{ "pse_26", "punisher" },
+	{ "pse_27", "punisher" },
+	{ "pse_28", "punisher" },
+	{ "pse_29", "punisher" },
+	{ "pse_30", "punisher" },
+	{ "pse_31", "punisher" },
+	{ "psh_24", "punisherh" },
+	{ "psh_25", "punisherh" },
+	{ "psh_26", "punisherh" },
+	{ "psh_27", "punisherh" },
+	{ "psh_28", "punisherh" },
+	{ "psh_29", "punisherh" },
+	{ "psh_30", "punisherh" },
+	{ "psh_31", "punisherh" },
+	{ "psj_21", "punisherj" },
+	{ "psj_22", "punisherj" },
+	{ "psj_23", "punisherj" },
+	{ "psu_24", "punisheru" },
+	{ "psu_25", "punisheru" },
+	{ "psu_26", "punisheru" },
+	{ "psu_27", "punisheru" },
+	{ "psu_28", "punisheru" },
+	{ "psu_29", "punisheru" },
+	{ "psu_30", "punisheru" },
+	{ "psu_31", "punisheru" },
+	{ "tk2a_22c", "wofa" },
+	{ "tk2a_23c", "wofa" },
+	{ "tk2e_22b", "wofr1" },
+	{ "tk2e_22c", "wof" },
+	{ "tk2e_23b", "wofr1" },
+	{ "tk2e_23c", "wof" },
+	{ "tk2j_22c", "wofj" },
+	{ "tk2j_23c", "wofj" },
+	{ "tk2u_22c", "wofu" },
+	{ "tk2u_23c", "wofu" },
+};
+
 const char* mame_get_archive_title(const char* archive_path) {
 	struct archive* a;
 	struct archive_entry* entry;
 	mame_archive_io_t* io = &mame_archive_io;
-	unsigned int seen = 0;
+	const char* set_name = NULL;
 	int result;
 
 	if (archive_path == NULL) {
@@ -225,7 +324,7 @@ const char* mame_get_archive_title(const char* archive_path) {
 	if (a == NULL) {
 		return NULL;
 	}
-	while (1) {
+	while (set_name == NULL) {
 		result = archive_read_next_header(a, &entry);
 		if ((result != ARCHIVE_OK) && (result != ARCHIVE_WARN)) {
 			break;
@@ -236,54 +335,19 @@ const char* mame_get_archive_title(const char* archive_path) {
 		{
 			const char* name = archive_entry_pathname(entry);
 
-			if (mame_archive_entry_has_stem(name, "cde_21a")) {
-				seen |= 1u << 0;
-			} else if (mame_archive_entry_has_stem(name, "cde_22a")) {
-				seen |= 1u << 1;
-			} else if (mame_archive_entry_has_stem(name, "cde_23a")) {
-				seen |= 1u << 2;
-			} else if (mame_archive_entry_has_stem(name, "cdu_21a")) {
-				seen |= 1u << 3;
-			} else if (mame_archive_entry_has_stem(name, "cdu_22a")) {
-				seen |= 1u << 4;
-			} else if (mame_archive_entry_has_stem(name, "cdu_23a")) {
-				seen |= 1u << 5;
-			} else if (mame_archive_entry_has_stem(name, "cdt_21")) {
-				seen |= 1u << 6;
-			} else if (mame_archive_entry_has_stem(name, "cdt_22")) {
-				seen |= 1u << 7;
-			} else if (mame_archive_entry_has_stem(name, "cdt_23")) {
-				seen |= 1u << 8;
-			} else if (mame_archive_entry_has_stem(name, "cdj_21a")) {
-				seen |= 1u << 9;
-			} else if (mame_archive_entry_has_stem(name, "cdj_22a")) {
-				seen |= 1u << 10;
-			} else if (mame_archive_entry_has_stem(name, "cdj_23a")) {
-				seen |= 1u << 11;
+			for (size_t i = 0; i < (sizeof(mame_archive_stem_sets) / sizeof(mame_archive_stem_sets[0])); i++) {
+				if (mame_archive_entry_has_stem(name, mame_archive_stem_sets[i].stem)) {
+					set_name = mame_archive_stem_sets[i].set;
+					break;
+				}
 			}
-		}
-		if ((seen & 0x007u) == 0x007u) {
-			mame_archive_release(a, io);
-			return mame_get_game_title("dino");
-		}
-		if ((seen & 0x038u) == 0x038u) {
-			mame_archive_release(a, io);
-			return mame_get_game_title("dinou");
-		}
-		if ((seen & 0x1C0u) == 0x1C0u) {
-			mame_archive_release(a, io);
-			return mame_get_game_title("dinoa");
-		}
-		if ((seen & 0xE00u) == 0xE00u) {
-			mame_archive_release(a, io);
-			return mame_get_game_title("dinoj");
 		}
 	}
 	mame_archive_release(a, io);
-	return NULL;
+	return (set_name != NULL) ? mame_get_game_title(set_name) : NULL;
 }
 
-static int mame_load_romset(const char* path) {
+static int mame_load_archive_into_romset(const char* path, int* matched_out) {
 	struct archive* a;
 	struct archive_entry* entry;
 	mame_archive_io_t* io = &mame_archive_io;
@@ -355,12 +419,104 @@ static int mame_load_romset(const char* path) {
 
 	free(buffer);
 	mame_archive_release(a, io);
+	*matched_out += matched;
+	return 0;
+}
 
+static void mame_archive_stem(const char* path, char* out, size_t out_size) {
+	const char* base = path;
+	const char* end;
+	size_t length;
+
+	for (const char* p = path; *p != '\0'; p++) {
+		if ((*p == '/') || (*p == '\\')) {
+			base = p + 1;
+		}
+	}
+	end = base;
+	for (const char* p = base; *p != '\0'; p++) {
+		if (*p == '.') {
+			end = p;
+		}
+	}
+	length = (size_t)(end - base);
+	if (length >= out_size) {
+		length = out_size - 1u;
+	}
+	for (size_t i = 0; i < length; i++) {
+		char c = base[i];
+
+		if ((c >= 'A') && (c <= 'Z')) {
+			c = (char)(c - 'A' + 'a');
+		}
+		out[i] = c;
+	}
+	out[length] = '\0';
+}
+
+static int mame_build_parent_path(const char* path, const char* parent, char* out, size_t out_size) {
+	const char* slash = NULL;
+	const char* base = path;
+	const char* extension = NULL;
+	size_t dir_len;
+	struct stat st;
+
+	for (const char* p = path; *p != '\0'; p++) {
+		if ((*p == '/') || (*p == '\\')) {
+			slash = p;
+		}
+	}
+	if (slash != NULL) {
+		dir_len = (size_t)(slash - path + 1);
+		base = slash + 1;
+	} else {
+		dir_len = 0;
+	}
+	for (const char* p = base; *p != '\0'; p++) {
+		if (*p == '.') {
+			extension = p;
+		}
+	}
+	if (extension != NULL) {
+		snprintf(out, out_size, "%.*s%s%s", (int)dir_len, path, parent, extension);
+		if (stat(out, &st) == 0) {
+			return 0;
+		}
+	}
+	snprintf(out, out_size, "%.*s%s.zip", (int)dir_len, path, parent);
+	if (stat(out, &st) == 0) {
+		return 0;
+	}
+	return -1;
+}
+
+static int mame_load_romset(const char* path) {
+	char set_name[64];
+	char parent_path[256];
+	int matched = 0;
+	int result;
+	const char* parent;
+
+	mame_archive_stem(path, set_name, sizeof(set_name));
+	cps1_romset_begin();
+	cps1_romset_set_target(set_name);
+	parent = cps1_romset_parent(set_name);
+	if ((parent != NULL) && (mame_build_parent_path(path, parent, parent_path, sizeof(parent_path)) == 0)) {
+		LOG("MAME: Loading parent ROM archive '%s' for set '%s'\n", parent_path, set_name);
+		result = mame_load_archive_into_romset(parent_path, &matched);
+		if (result != 0) {
+			return result;
+		}
+	}
+	result = mame_load_archive_into_romset(path, &matched);
+	if (result != 0) {
+		return result;
+	}
 	if (cps1_romset_finish() != 0) {
-		snprintf(mame_last_error, sizeof(mame_last_error), "Incomplete CPS1 ROM set for Cadillacs and Dinosaurs (found %08X, required %08X)", (unsigned int)cps1_romset_found_mask(), (unsigned int)cps1_romset_required_mask());
+		snprintf(mame_last_error, sizeof(mame_last_error), "Incomplete or unsupported CPS1 ROM set: %s (matched %u of %u required entries)", path, (unsigned int)cps1_romset_found_count(), (unsigned int)cps1_romset_required_count());
 		return -6;
 	}
-	LOG("MAME: Loaded %d CPS1 ROM entries from %s\n", matched, path);
+	LOG("MAME: Loaded %s (%d ROM entries) from %s\n", cps1_romset_name(), matched, path);
 	return 0;
 }
 
@@ -450,6 +606,18 @@ static char* mame_fmt_hex(char* p, uint32_t v, int digits) {
 	return p;
 }
 
+static char* mame_fmt_tenths(char* p, uint32_t v) {
+	uint32_t whole = v / 10u;
+
+	if (whole > 999u) {
+		whole = 999u;
+	}
+	p = mame_fmt_dec(p, whole);
+	*p++ = '.';
+	*p++ = (char)('0' + (v % 10u));
+	return p;
+}
+
 static void mame_draw_diagnostics(uint16_t* fb, int fb_width, const char* rom_name, int rom_size, uint32_t frame, int fps_tenths) {
 	const uint16_t bg = 0x8000;
 	const uint16_t fg = 0xFFFF;
@@ -530,6 +698,30 @@ static void mame_draw_diagnostics(uint16_t* fb, int fb_width, const char* rom_na
 	mame_fb_text(fb, fb_width, 4, y, max_x, line, fg);
 	y += line_height;
 
+	p = line;
+	p = mame_fmt_str(p, "M68:");
+	p = mame_fmt_tenths(p, mame_prof_tenths[0]);
+	p = mame_fmt_str(p, " Z80:");
+	p = mame_fmt_tenths(p, mame_prof_tenths[1]);
+	p = mame_fmt_str(p, " DSP:");
+	p = mame_fmt_tenths(p, mame_prof_tenths[2]);
+	p = mame_fmt_str(p, " REN:");
+	p = mame_fmt_tenths(p, mame_prof_tenths[3]);
+	*p = '\0';
+	mame_fb_text(fb, fb_width, 4, y, max_x, line, fg);
+	y += line_height;
+
+	p = line;
+	p = mame_fmt_str(p, "AUD:");
+	p = mame_fmt_tenths(p, mame_prof_tenths[4]);
+	p = mame_fmt_str(p, " WAI:");
+	p = mame_fmt_tenths(p, mame_prof_tenths[5]);
+	p = mame_fmt_str(p, " TOT:");
+	p = mame_fmt_tenths(p, mame_prof_tenths[6]);
+	*p = '\0';
+	mame_fb_text(fb, fb_width, 4, y, max_x, line, fg);
+	y += line_height;
+
 	mame_fb_text(fb, fb_width, 4, y, max_x, "R2:diag START+SELECT:exit", fg);
 }
 
@@ -587,6 +779,16 @@ int mame_run(const char* rom_path) {
 	int fps_tenths = 0;
 	int fps_frames = 0;
 	int audio_frac = 0;
+	int prof_was_visible = 0;
+	uint64_t prof_window_start = 0;
+	uint64_t prof_acc_m68k = 0;
+	uint64_t prof_acc_z80 = 0;
+	uint64_t prof_acc_dsp = 0;
+	uint64_t prof_acc_render = 0;
+	uint64_t prof_acc_audio = 0;
+	uint64_t prof_acc_wait = 0;
+	uint64_t prof_acc_total = 0;
+	int prof_frames = 0;
 	clock_t fps_start = clock();
 	struct stat st;
 
@@ -656,8 +858,16 @@ int mame_run(const char* rom_path) {
 		}
 	}
 	audsrv_set_volume(100);
+	cps1_profile_enabled = 0;
+	memset(mame_prof_tenths, 0, sizeof(mame_prof_tenths));
 
 	while (1) {
+		uint64_t frame_t0 = 0;
+		uint64_t before_m68k = 0;
+		uint64_t before_z80 = 0;
+		uint64_t before_dsp = 0;
+		int prof;
+
 		readPads();
 
 		if (getKeyPressed(KEY_START) && getKeyPressed(KEY_SELECT)) {
@@ -666,9 +876,42 @@ int mame_run(const char* rom_path) {
 		if (getKeyOn(KEY_R2)) {
 			diag_visible = !diag_visible;
 		}
+		prof = diag_visible;
+		if (prof && !prof_was_visible) {
+			prof_window_start = GetTimerSystemTime();
+			prof_acc_m68k = 0;
+			prof_acc_z80 = 0;
+			prof_acc_dsp = 0;
+			prof_acc_render = 0;
+			prof_acc_audio = 0;
+			prof_acc_wait = 0;
+			prof_acc_total = 0;
+			prof_frames = 0;
+			mame_prof_tenths[0] = mame_prof_tenths[1] = mame_prof_tenths[2] = 0;
+			mame_prof_tenths[3] = mame_prof_tenths[4] = mame_prof_tenths[5] = mame_prof_tenths[6] = 0;
+		}
+		prof_was_visible = prof;
+		cps1_profile_enabled = prof;
+		if (prof) {
+			frame_t0 = GetTimerSystemTime();
+			before_m68k = cps1_profile_m68k;
+			before_z80 = cps1_profile_z80;
+			before_dsp = cps1_profile_dsp;
+		}
 		mame_update_input();
 		cps1_run_frame();
-		cps1_render_frame(mame_framebuffer, MAME_FB_TEX_WIDTH);
+		if (prof) {
+			prof_acc_m68k += cps1_profile_m68k - before_m68k;
+			prof_acc_z80 += cps1_profile_z80 - before_z80;
+			prof_acc_dsp += cps1_profile_dsp - before_dsp;
+		}
+		{
+			uint64_t render_t0 = prof ? GetTimerSystemTime() : 0;
+			cps1_render_frame(mame_framebuffer, MAME_FB_TEX_WIDTH);
+			if (prof) {
+				prof_acc_render += GetTimerSystemTime() - render_t0;
+			}
+		}
 		frame++;
 		fps_frames++;
 		{
@@ -690,6 +933,8 @@ int mame_run(const char* rom_path) {
 		{
 			int samples = 804;
 			int bytes;
+			uint64_t audio_t0 = prof ? GetTimerSystemTime() : 0;
+			uint64_t wait_t0;
 
 			audio_frac += 108;
 			samples += audio_frac / 125;
@@ -699,14 +944,47 @@ int mame_run(const char* rom_path) {
 			}
 			bytes = samples * 4;
 			cps1_qsound_fill_audio(mame_audio_buffer, samples);
+			wait_t0 = prof ? GetTimerSystemTime() : 0;
 			audsrv_wait_audio(bytes);
+			if (prof) {
+				prof_acc_wait += GetTimerSystemTime() - wait_t0;
+			}
 			audsrv_play_audio((const char*)mame_audio_buffer, bytes);
+			if (prof) {
+				prof_acc_audio += GetTimerSystemTime() - audio_t0;
+			}
 		}
 
 		rmStartFrameNoClear();
 		fbtex.Vram = 0;
 		rmDrawPixmapRegion(&fbtex, 0, 0, 640, 480, 0, 0, MAME_FB_TEX_WIDTH, MAME_FB_TEX_HEIGHT, gDefaultCol);
 		rmEndFrame();
+		if (prof) {
+			uint64_t now = GetTimerSystemTime();
+
+			prof_acc_total += now - frame_t0;
+			prof_frames++;
+			if ((now - prof_window_start) >= 73728000ull) {
+				uint64_t scale = (uint64_t)prof_frames * 147456ull;
+
+				mame_prof_tenths[0] = (uint32_t)((prof_acc_m68k * 10ull) / scale);
+				mame_prof_tenths[1] = (uint32_t)((prof_acc_z80 * 10ull) / scale);
+				mame_prof_tenths[2] = (uint32_t)((prof_acc_dsp * 10ull) / scale);
+				mame_prof_tenths[3] = (uint32_t)((prof_acc_render * 10ull) / scale);
+				mame_prof_tenths[4] = (uint32_t)((prof_acc_audio * 10ull) / scale);
+				mame_prof_tenths[5] = (uint32_t)((prof_acc_wait * 10ull) / scale);
+				mame_prof_tenths[6] = (uint32_t)((prof_acc_total * 10ull) / scale);
+				prof_window_start = now;
+				prof_acc_m68k = 0;
+				prof_acc_z80 = 0;
+				prof_acc_dsp = 0;
+				prof_acc_render = 0;
+				prof_acc_audio = 0;
+				prof_acc_wait = 0;
+				prof_acc_total = 0;
+				prof_frames = 0;
+			}
+		}
 	}
 
 	audsrv_stop_audio();

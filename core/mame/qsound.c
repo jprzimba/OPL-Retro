@@ -682,9 +682,7 @@ void qsound_init(QSound* q, const uint8_t* sample_rom, uint32_t sample_rom_size)
 	qsound_build_tables();
 	memset(q, 0, sizeof(*q));
 	q->rom_data = sample_rom;
-	if (sample_rom_size >= 0x200000u) {
-		q->rom_mask = 0x1FFFFFu;
-	} else if (sample_rom_size > 0u) {
+	if (sample_rom_size > 0u) {
 		uint32_t mask = 1u;
 
 		while ((mask << 1) < sample_rom_size) {

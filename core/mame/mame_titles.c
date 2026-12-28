@@ -20,6 +20,10 @@ static const mame_title_entry_t mame_fallback_titles[] = {
 	{ "dinoa", "Cadillacs and Dinosaurs (Asia TW 930223)" },
 	{ "dinoj", "Cadillacs: Kyouryuu Shin Seiki (Japan 930201)" },
 	{ "dinohunt", "Dinosaur Hunter (Chinese bootleg of Cadillacs and Dinosaurs)" },
+	{ "punishrj", "The Punisher (Japan 930422)" },
+	{ "punishru", "The Punisher (USA 930422)" },
+	{ "punishrh", "The Punisher (Hispanic 930422)" },
+	{ "slammasu", "Saturday Night Slam Masters (USA 930713)" },
 };
 
 static char mame_xml_title[MAME_XML_TITLE_MAX];
