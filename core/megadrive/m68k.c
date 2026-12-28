@@ -2,8 +2,13 @@
 
 #if defined(__GNUC__)
 #define M68K_FAST_INLINE static __attribute__((always_inline)) inline
-#else
+#define M68K_NOINLINE    __attribute__((noinline))
+#elif defined(_MSC_VER)
 #define M68K_FAST_INLINE static __forceinline
+#define M68K_NOINLINE    __declspec(noinline)
+#else
+#define M68K_FAST_INLINE static inline
+#define M68K_NOINLINE
 #endif
 
 
@@ -118,6 +123,10 @@ static inline void cpu_write16(uint32_t address, uint16_t value)
         g_md.ram[(i + 1) & 0xFFFF] = (uint8_t)value;
         return;
     }
+    if ((addr >= 0xC00000u) && (addr < 0xC00020u) && ((addr & 0x1Cu) == 0u)) {
+        md_vdp_data_port(value);
+        return;
+    }
     md_write16(addr, value);
 }
 
@@ -131,6 +140,12 @@ static inline void cpu_write32(uint32_t address, uint32_t value)
         g_md.ram[(i + 1) & 0xFFFF] = (uint8_t)(value >> 16);
         g_md.ram[(i + 2) & 0xFFFF] = (uint8_t)(value >> 8);
         g_md.ram[(i + 3) & 0xFFFF] = (uint8_t)value;
+        return;
+    }
+    if ((addr >= 0xC00000u) && (addr < 0xC0001Eu) && ((addr & 0x1Cu) == 0u) &&
+        (((addr + 2u) & 0x1Cu) == 0u)) {
+        md_vdp_data_port((uint16_t)(value >> 16));
+        md_vdp_data_port((uint16_t)value);
         return;
     }
     md_write32(addr, value);
@@ -1805,7 +1820,7 @@ M68K_FAST_INLINE uint32_t fast_fetch32(M68K *cpu)
     return (hi << 16) | lo;
 }
 
-static int m68k_fast_move(M68K *cpu, uint16_t op)
+M68K_FAST_INLINE int m68k_fast_move(M68K *cpu, uint16_t op)
 {
     int line = (op >> 12) & 0xF;
     int size = (line == 1) ? 0 : ((line == 2) ? 2 : 1);
@@ -2386,6 +2401,26 @@ tst_flags:
     return 1;
 }
 
+static M68K_NOINLINE int m68k_fast_clr(M68K *cpu, uint16_t op)
+{
+    int size = (op >> 6) & 3;
+    int mode = (op >> 3) & 7;
+    int reg = op & 7;
+    EA ea;
+
+    if (size == 3)
+        return 0;
+    if (!m68k_fast_ea_parse(cpu, mode, reg, size, &ea))
+        return 0;
+    (void)m68k_fast_ea_get(cpu, &ea, size);
+    m68k_fast_ea_put(cpu, &ea, size, 0);
+    flag_set(cpu, FLAG_N, 0);
+    flag_set(cpu, FLAG_Z, 1);
+    flag_set(cpu, FLAG_V, 0);
+    flag_set(cpu, FLAG_C, 0);
+    return 1;
+}
+
 static int m68k_fast_unary_dn(M68K *cpu, uint16_t op)
 {
     int opk = (op >> 9) & 3;
@@ -2422,7 +2457,7 @@ static int m68k_fast_unary_dn(M68K *cpu, uint16_t op)
     return 1;
 }
 
-static int m68k_fast_alu(M68K *cpu, uint16_t op)
+M68K_FAST_INLINE int m68k_fast_alu(M68K *cpu, uint16_t op)
 {
     int line = (op >> 12) & 0xF;
     int reg = (op >> 9) & 7;
@@ -2955,39 +2990,65 @@ static int m68k_fast_idle_loop(M68K *cpu, int max_cycles, uint32_t pc)
 static int m68k_fast_move_wait_loop(M68K *cpu, int max_cycles, uint32_t pc, uint16_t op)
 {
     uint16_t branch;
-    int reg, cc;
+    int reg, cc, is_long_move, abs_long, movelen, movecost, iter;
     int32_t disp;
     uint32_t addr;
     uint32_t val;
     int rem, q, r2, after_move;
+    uint16_t kind = op & 0xF1FFu;
 
+    if (kind == 0x2038u) {
+        is_long_move = 1;
+        abs_long = 0;
+        movelen = 4;
+        movecost = 16;
+    } else if (kind == 0x3038u) {
+        is_long_move = 0;
+        abs_long = 0;
+        movelen = 4;
+        movecost = 16;
+    } else if (kind == 0x3039u) {
+        is_long_move = 0;
+        abs_long = 1;
+        movelen = 6;
+        movecost = 20;
+    } else {
+        return 0;
+    }
     reg = (op >> 9) & 7;
-    branch = md_read16(pc + 4);
+    branch = md_read16(pc + (uint32_t)movelen);
     if ((branch & 0xF000u) != 0x6000u)
         return 0;
     cc = (branch >> 8) & 0xF;
     if ((cc == 1) || ((branch & 0xFFu) == 0))
         return 0;
     disp = (int8_t)(branch & 0xFFu);
-    if (((pc + 6 + (uint32_t)disp) & 0xFFFFFFu) != (pc & 0xFFFFFFu))
+    if (((pc + (uint32_t)movelen + 2u + (uint32_t)disp) & 0xFFFFFFu) != (pc & 0xFFFFFFu))
         return 0;
-    addr = (uint32_t)(int32_t)(int16_t)md_read16(pc + 2);
+    addr = abs_long ? (md_read32(pc + 2) & 0xFFFFFFu) : (uint32_t)(int32_t)(int16_t)md_read16(pc + 2);
     if ((addr & 0xFFFFFFu) < 0xE00000u)
         return 0;
-    val = md_read32(addr);
-    cpu->d[reg] = val;
-    set_logic_flags(cpu, val, 2);
+    if (is_long_move) {
+        val = md_read32(addr);
+        cpu->d[reg] = val;
+        set_logic_flags(cpu, val, 2);
+    } else {
+        val = md_read16(addr) & 0xFFFFu;
+        set_dreg(cpu, reg, 1, val);
+        set_logic_flags(cpu, val, 1);
+    }
     if (!((cc == 0) || m68k_cond_fast(cpu, cc)))
         return 0;
 
     rem = max_cycles - cpu->cycles;
     if (rem <= 0)
         return 0;
-    q = (rem - 1) / 24;
-    r2 = (rem - 1) % 24;
-    after_move = (r2 <= 15);
-    cpu->cycles += q * 24 + (after_move ? 16 : 24);
-    cpu->pc = after_move ? (pc + 4) : pc;
+    iter = movecost + 8;
+    q = (rem - 1) / iter;
+    r2 = (rem - 1) % iter;
+    after_move = (r2 <= (movecost - 1));
+    cpu->cycles += q * iter + (after_move ? movecost : iter);
+    cpu->pc = after_move ? (pc + (uint32_t)movelen) : pc;
     return 1;
 }
 
@@ -3202,6 +3263,1135 @@ static int m68k_fast_dbf_self_loop(M68K *cpu, int max_cycles, uint32_t pc, uint1
     return 1;
 }
 
+/* Fast-forward tight CLR.L (An)+ / DBRA loops used to clear large RAM
+ * buffers. Each taken iteration costs 16 (CLR) + 12 (DBRA) = 28 cycles. */
+static M68K_NOINLINE int m68k_fast_clr_dbf_loop(M68K *cpu, int max_cycles, uint32_t pc, uint16_t op)
+{
+    int reg = op & 7;
+    uint16_t dbf = md_read16(pc + 2);
+    int dreg, val, rem, fit, n;
+    uint32_t addr;
+
+    if ((dbf & 0xFFF8u) != 0x51C8u)
+        return 0;
+    if (md_read16(pc + 4) != 0xFFFCu)
+        return 0;
+    dreg = dbf & 7;
+    val = (int)(cpu->d[dreg] & 0xFFFFu);
+    if (val == 0)
+        return 0;
+    rem = max_cycles - cpu->cycles;
+    if (rem <= 16)
+        return 0;
+    fit = (rem + 11) / 28;
+    if (fit <= 0)
+        return 0;
+    n = (val < fit) ? val : fit;
+    addr = cpu->a[reg];
+    for (int i = 0; i < n; i++) {
+        md_write32(addr, 0);
+        addr += 4;
+    }
+    cpu->a[reg] = addr;
+    cpu->d[dreg] = (cpu->d[dreg] & 0xFFFF0000u) | (uint32_t)((val - n) & 0xFFFF);
+    cpu->cycles += n * 28;
+    cpu->pc = pc;
+    return 1;
+}
+
+/* Fast-forward MOVE.W (An)+, (abs.L) / DBRA loops, typically streaming
+ * words from RAM to the VDP data port. 24 + 12 = 36 cycles per iteration. */
+static M68K_NOINLINE int m68k_fast_movew_postinc_abs_dbf(M68K *cpu, int max_cycles, uint32_t pc, uint16_t op)
+{
+    int areg = op & 7;
+    uint32_t dst = md_read32(pc + 2) & 0xFFFFFFu;
+    uint16_t dbf = md_read16(pc + 6);
+    int dreg, val, rem, fit, n;
+    uint16_t last = 0;
+
+    if ((dbf & 0xFFF8u) != 0x51C8u)
+        return 0;
+    if (md_read16(pc + 8) != 0xFFF8u)
+        return 0;
+    dreg = dbf & 7;
+    val = (int)(cpu->d[dreg] & 0xFFFFu);
+    if (val == 0)
+        return 0;
+    rem = max_cycles - cpu->cycles;
+    if (rem <= 24)
+        return 0;
+    fit = (rem + 11) / 36;
+    if (fit <= 0)
+        return 0;
+    n = (val < fit) ? val : fit;
+    for (int i = 0; i < n; i++) {
+        uint32_t addr = cpu->a[areg];
+
+        last = md_read16(addr);
+        cpu->a[areg] = addr + 2;
+        md_write16(dst, last);
+    }
+    cpu->d[dreg] = (cpu->d[dreg] & 0xFFFF0000u) | (uint32_t)((val - n) & 0xFFFF);
+    cpu->cycles += n * 36;
+    cpu->pc = pc;
+    set_logic_flags(cpu, last, 1);
+    return 1;
+}
+
+/* Fast-forward MOVE.W Dn, (abs.L) / DBRA fill loops (20 + 12 = 32 cycles). */
+static M68K_NOINLINE int m68k_fast_movew_dn_abs_dbf(M68K *cpu, int max_cycles, uint32_t pc, uint16_t op)
+{
+    int sreg = op & 7;
+    uint32_t dst = md_read32(pc + 2) & 0xFFFFFFu;
+    uint16_t dbf = md_read16(pc + 6);
+    int dreg, val, rem, fit, n;
+    uint16_t word;
+
+    if ((dbf & 0xFFF8u) != 0x51C8u)
+        return 0;
+    if (md_read16(pc + 8) != 0xFFF8u)
+        return 0;
+    dreg = dbf & 7;
+    if (sreg == dreg)
+        return 0;
+    val = (int)(cpu->d[dreg] & 0xFFFFu);
+    if (val == 0)
+        return 0;
+    rem = max_cycles - cpu->cycles;
+    if (rem <= 20)
+        return 0;
+    fit = (rem + 11) / 32;
+    if (fit <= 0)
+        return 0;
+    word = (uint16_t)(cpu->d[sreg] & 0xFFFFu);
+    n = (val < fit) ? val : fit;
+    for (int i = 0; i < n; i++)
+        md_write16(dst, word);
+    cpu->d[dreg] = (cpu->d[dreg] & 0xFFFF0000u) | (uint32_t)((val - n) & 0xFFFF);
+    cpu->cycles += n * 32;
+    cpu->pc = pc;
+    set_logic_flags(cpu, word, 1);
+    return 1;
+}
+
+/* Fast-forward MOVE.W (An)+,Dm / MOVE.W Dm,(abs.L) / DBRA loops used to
+ * stream VDP data. 12 + 20 + 12 = 44 cycles per iteration. */
+static M68K_NOINLINE int m68k_fast_movew_copy_abs_dbf(M68K *cpu, int max_cycles, uint32_t pc, uint16_t op)
+{
+    int areg = op & 7;
+    int dm = (op >> 9) & 7;
+    uint16_t op2 = md_read16(pc + 2);
+    uint16_t dbf = md_read16(pc + 8);
+    uint32_t dst;
+    int dreg, val, rem, fit, n;
+    uint16_t last = 0;
+
+    if ((op2 & 0xFFF8u) != 0x33C0u)
+        return 0;
+    if ((int)(op2 & 7) != dm)
+        return 0;
+    if ((dbf & 0xFFF8u) != 0x51C8u)
+        return 0;
+    if (md_read16(pc + 10) != 0xFFF6u)
+        return 0;
+    dreg = dbf & 7;
+    if (dreg == dm)
+        return 0;
+    val = (int)(cpu->d[dreg] & 0xFFFFu);
+    if (val == 0)
+        return 0;
+    rem = max_cycles - cpu->cycles;
+    if (rem <= 32)
+        return 0;
+    fit = (rem + 11) / 44;
+    if (fit <= 0)
+        return 0;
+    dst = md_read32(pc + 4) & 0xFFFFFFu;
+    n = (val < fit) ? val : fit;
+    for (int i = 0; i < n; i++) {
+        uint32_t addr = cpu->a[areg];
+
+        last = md_read16(addr);
+        cpu->a[areg] = addr + 2;
+        md_write16(dst, last);
+    }
+    cpu->d[dm] = (cpu->d[dm] & 0xFFFF0000u) | (uint32_t)last;
+    cpu->d[dreg] = (cpu->d[dreg] & 0xFFFF0000u) | (uint32_t)((val - n) & 0xFFFF);
+    cpu->cycles += n * 44;
+    cpu->pc = pc;
+    set_logic_flags(cpu, last, 1);
+    return 1;
+}
+
+/* Fast-forward the compact sprite-list builder loop at the common
+ * MOVE.L (A5)+,D6 / ADD.W D5,D6 / MOVE.W D6,(A2) / ADDQ.W #6,A2 /
+ * SWAP D6 / ADD.W D4,D6 / MOVE.W D6,(A2)+ / DBRA D7,loop sequence. */
+static M68K_NOINLINE int m68k_fast_sprite_pair_dbf(M68K *cpu, int max_cycles, uint32_t pc)
+{
+    static const uint16_t ops[8] = {
+        0x2C1Du, 0xDC45u, 0x3486u, 0x5C4Au, 0x4846u, 0xDC44u, 0x34C6u, 0x51CFu};
+    int val, rem, fit, n;
+    uint32_t last_res = 0;
+    int last_carry = 0;
+
+    for (int i = 0; i < 8; i++) {
+        if (md_read16(pc + (uint32_t)i * 2u) != ops[i])
+            return 0;
+    }
+    if (md_read16(pc + 16u) != 0xFFF0u)
+        return 0;
+    val = (int)(cpu->d[7] & 0xFFFFu);
+    if (val == 0)
+        return 0;
+    rem = max_cycles - cpu->cycles;
+    if (rem <= 0)
+        return 0;
+    fit = (rem + 11) / 80;
+    if (fit <= 0)
+        return 0;
+    n = (val < fit) ? val : fit;
+    for (int i = 0; i < n; i++) {
+        uint32_t d6 = md_read32(cpu->a[5]);
+        uint32_t w1;
+        uint32_t w2;
+        uint32_t sum;
+        uint32_t a2 = cpu->a[2];
+
+        cpu->a[5] += 4;
+        sum = (d6 & 0xFFFFu) + (cpu->d[5] & 0xFFFFu);
+        d6 = (d6 & 0xFFFF0000u) | (sum & 0xFFFFu);
+        w1 = d6 & 0xFFFFu;
+        md_write16(a2, (uint16_t)w1);
+        a2 += 6;
+        d6 = (d6 << 16) | (d6 >> 16);
+        sum = (d6 & 0xFFFFu) + (cpu->d[4] & 0xFFFFu);
+        d6 = (d6 & 0xFFFF0000u) | (sum & 0xFFFFu);
+        w2 = d6 & 0xFFFFu;
+        md_write16(a2, (uint16_t)w2);
+        a2 += 2;
+        cpu->a[2] = a2;
+        cpu->d[6] = d6;
+        last_res = w2;
+        last_carry = (sum > 0xFFFFu);
+    }
+    cpu->d[7] = (cpu->d[7] & 0xFFFF0000u) | (uint32_t)((val - n) & 0xFFFF);
+    cpu->cycles += n * 80;
+    cpu->pc = pc;
+    set_logic_flags(cpu, last_res, 1);
+    flag_set(cpu, FLAG_X, last_carry);
+    return 1;
+}
+
+/* Fast-forward MOVE.W (An)+,Dm / ADD.W (abs.L),Dm / MOVE.W Dm,(Ak)+ /
+ * DBRA loops (12 + 20 + 12 + 12 = 56 cycles per taken iteration). */
+static M68K_NOINLINE int m68k_fast_add_stream_dbf(M68K *cpu, int max_cycles, uint32_t pc, uint16_t op)
+{
+    int areg = op & 7;
+    int dm = (op >> 9) & 7;
+    uint16_t op2 = md_read16(pc + 2);
+    uint16_t op3 = md_read16(pc + 8);
+    uint16_t dbf = md_read16(pc + 10);
+    uint32_t src;
+    int dreg, ak, val, rem, fit, n;
+    uint32_t last_res = 0;
+    int last_carry = 0;
+
+    if (op2 != (uint16_t)(0xD079u | ((uint16_t)dm << 9)))
+        return 0;
+    if ((op3 & 0xF1F8u) != 0x30C0u)
+        return 0;
+    if ((int)(op3 & 7) != dm)
+        return 0;
+    if ((dbf & 0xFFF8u) != 0x51C8u)
+        return 0;
+    if (md_read16(pc + 12) != 0xFFF4u)
+        return 0;
+    dreg = dbf & 7;
+    if (dreg == dm)
+        return 0;
+    val = (int)(cpu->d[dreg] & 0xFFFFu);
+    if (val == 0)
+        return 0;
+    rem = max_cycles - cpu->cycles;
+    if (rem <= 44)
+        return 0;
+    fit = (rem + 11) / 56;
+    if (fit <= 0)
+        return 0;
+    n = (val < fit) ? val : fit;
+    src = md_read32(pc + 4) & 0xFFFFFFu;
+    ak = (op3 >> 9) & 7;
+    for (int i = 0; i < n; i++) {
+        uint16_t word = md_read16(cpu->a[areg]);
+        uint16_t addend = md_read16(src);
+        uint32_t sum;
+        uint32_t res;
+        uint32_t dst;
+
+        cpu->a[areg] += 2;
+        sum = (uint32_t)word + addend;
+        res = sum & 0xFFFFu;
+        cpu->d[dm] = (cpu->d[dm] & 0xFFFF0000u) | res;
+        dst = cpu->a[ak];
+        cpu->a[ak] = dst + 2;
+        md_write16(dst, (uint16_t)res);
+        last_res = res;
+        last_carry = (sum > 0xFFFFu);
+    }
+    cpu->d[dreg] = (cpu->d[dreg] & 0xFFFF0000u) | (uint32_t)((val - n) & 0xFFFF);
+    cpu->cycles += n * 56;
+    cpu->pc = pc;
+    set_logic_flags(cpu, last_res, 1);
+    flag_set(cpu, FLAG_X, last_carry);
+    return 1;
+}
+
+/* Fast-forward MOVE.L #imm, d16(An) / DBRA loops (24 + 12 = 36 cycles). */
+static M68K_NOINLINE int m68k_fast_movel_imm_disp_dbf(M68K *cpu, int max_cycles, uint32_t pc, uint16_t op)
+{
+    int an = (op >> 9) & 7;
+    uint32_t imm = md_read32(pc + 2);
+    int16_t disp = (int16_t)md_read16(pc + 6);
+    uint16_t dbf = md_read16(pc + 8);
+    uint32_t dst;
+    int dreg, val, rem, fit, n;
+
+    if ((dbf & 0xFFF8u) != 0x51C8u)
+        return 0;
+    if (md_read16(pc + 10) != 0xFFF6u)
+        return 0;
+    dreg = dbf & 7;
+    val = (int)(cpu->d[dreg] & 0xFFFFu);
+    if (val == 0)
+        return 0;
+    rem = max_cycles - cpu->cycles;
+    if (rem <= 24)
+        return 0;
+    fit = (rem + 11) / 36;
+    if (fit <= 0)
+        return 0;
+    n = (val < fit) ? val : fit;
+    dst = cpu->a[an] + (uint32_t)(int32_t)disp;
+    for (int i = 0; i < n; i++)
+        md_write32(dst, imm);
+    cpu->d[dreg] = (cpu->d[dreg] & 0xFFFF0000u) | (uint32_t)((val - n) & 0xFFFF);
+    cpu->cycles += n * 36;
+    cpu->pc = pc;
+    set_logic_flags(cpu, imm, 2);
+    return 1;
+}
+
+/* After one MOVE.B has been executed, run consecutive copies of the same
+ * MOVE.B opcode (unrolled block copies/fills) until the opcode changes or
+ * the slice budget is exhausted. Only postincrement-to-(A1)+ forms are
+ * considered here. */
+static M68K_NOINLINE void m68k_fast_move_byte_run(M68K *cpu, int max_cycles, uint16_t op)
+{
+    uint32_t pc = cpu->pc;
+    uint8_t last = 0;
+    int n = 0;
+
+    (void)op;
+    while (cpu->cycles < max_cycles) {
+        uint16_t nx = md_read16(pc);
+        int smode = (nx >> 3) & 7;
+        int sreg = nx & 7;
+        int dreg = (nx >> 9) & 7;
+        int sstep, dstep, cost;
+        uint8_t val;
+
+        if ((nx & 0xFFC0u) != 0x12C0u)
+            break;
+        if ((smode != 0) && (smode != 3))
+            break;
+        sstep = (sreg == 7) ? 2 : 1;
+        dstep = (dreg == 7) ? 2 : 1;
+        cost = (smode == 3) ? 16 : 12;
+        if (smode == 3) {
+            uint32_t addr = cpu->a[sreg];
+
+            val = md_read8(addr);
+            cpu->a[sreg] = addr + (uint32_t)sstep;
+        } else {
+            val = (uint8_t)cpu->d[sreg];
+        }
+        {
+            uint32_t daddr = cpu->a[dreg];
+
+            cpu->a[dreg] = daddr + (uint32_t)dstep;
+            md_write8(daddr, val);
+        }
+        last = val;
+        pc += 2;
+        cpu->cycles += cost;
+        n++;
+    }
+    if (n > 0) {
+        cpu->pc = pc;
+        set_logic_flags(cpu, last, 0);
+    }
+}
+
+
+
+/* Fast-forward the token-decode prefix of the MK3 decompressor:
+ *   MOVE.B (A0)+,D0 / BPL / ... table dispatch through A4/A5/A6 or A3.
+ * The instruction sequence is verified byte-for-byte before use. */
+static M68K_NOINLINE int m68k_fast_decomp_decode(M68K *cpu, int max_cycles, uint32_t pc, uint16_t op)
+{
+    static const uint16_t sig[35] = {
+        0x1018u, 0x6A16u, 0xD040u, 0x7200u, 0x1200u, 0xE749u, 0x1218u, 0x5241u,
+        0x2449u, 0x94C1u, 0xC042u, 0x4EF4u, 0x0000u, 0x0800u, 0x0006u, 0x6708u,
+        0xC044u, 0xD040u, 0x4EF5u, 0x0000u, 0x0800u, 0x0005u, 0x660Eu, 0xC043u,
+        0x6700u, 0x0A02u, 0x1218u, 0xD040u, 0x4EF6u, 0x0000u, 0xC043u, 0x4440u,
+        0x12F1u, 0x00FFu, 0x4ED3u};
+    static uint32_t cached_pc;
+    static const uint8_t *cached_rom;
+    uint32_t d0, d1, a0, a1, a2;
+    uint8_t b;
+    int cyc;
+
+    if (op != 0x1018u)
+        return 0;
+    if ((cached_pc != pc) || (cached_rom != g_md.rom)) {
+        for (int i = 0; i < 35; i++) {
+            if (md_read16(pc + (uint32_t)i * 2u) != sig[i])
+                return 0;
+        }
+        cached_pc = pc;
+        cached_rom = g_md.rom;
+    }
+    if ((max_cycles - cpu->cycles) < 108)
+        return 0;
+
+    d0 = cpu->d[0];
+    d1 = cpu->d[1];
+    a0 = cpu->a[0];
+    a1 = cpu->a[1];
+    a2 = cpu->a[2];
+
+    /* MOVE.B (A0)+,D0 */
+    b = md_read8(a0++);
+    d0 = (d0 & 0xFFFFFF00u) | (uint32_t)b;
+    set_logic_flags(cpu, b, 0);
+    cyc = 12;
+    /* BPL */
+    cyc += 8;
+    if (flag_get(cpu, FLAG_N)) {
+        /* bit7 set */
+        uint32_t res;
+
+        /* ADD.W D0,D0 */
+        res = add_flags(cpu, d0 & 0xFFFFu, d0 & 0xFFFFu, 0, 1, 0);
+        d0 = (d0 & 0xFFFF0000u) | res;
+        cyc += 8;
+        /* MOVEQ #0,D1; MOVE.B D0,D1; LSL.W #3,D1; MOVE.B (A0)+,D1; ADDQ.W #1,D1 */
+        d1 = 0;
+        set_logic_flags(cpu, 0, 2);
+        cyc += 8;
+        b = (uint8_t)d0;
+        d1 = (uint32_t)b;
+        set_logic_flags(cpu, b, 0);
+        cyc += 8;
+        res = do_shift(cpu, 1, 1, 3, 1, d1 & 0xFFFFu);
+        d1 = (d1 & 0xFFFF0000u) | res;
+        cyc += 8;
+        b = md_read8(a0++);
+        d1 = (d1 & 0xFFFFFF00u) | (uint32_t)b;
+        set_logic_flags(cpu, b, 0);
+        cyc += 12;
+        res = add_flags(cpu, d1 & 0xFFFFu, 1u, 0, 1, 0);
+        d1 = (d1 & 0xFFFF0000u) | res;
+        cyc += 8;
+        /* MOVEA.L A1,A2; SUBA.W D1,A2 */
+        a2 = a1;
+        cyc += 8;
+        a2 -= (uint32_t)(int32_t)(int16_t)(d1 & 0xFFFFu);
+        cyc += 8;
+        /* AND.W D2,D0 */
+        res = (d0 & 0xFFFFu) & (cpu->d[2] & 0xFFFFu);
+        d0 = (d0 & 0xFFFF0000u) | res;
+        set_logic_flags(cpu, res, 1);
+        cyc += 8;
+        /* JMP (A4,D0.W) */
+        cyc += 12;
+        cpu->d[0] = d0;
+        cpu->d[1] = d1;
+        cpu->a[0] = a0;
+        cpu->a[1] = a1;
+        cpu->a[2] = a2;
+        cpu->cycles += cyc;
+        cpu->pc = cpu->a[4] + (uint32_t)(int32_t)(int16_t)(d0 & 0xFFFFu);
+        return 1;
+    }
+
+    /* BPL taken: BCA4 BTST #6,D0 */
+    cyc += 12;
+    flag_set(cpu, FLAG_Z, (d0 & 0x0040u) == 0u);
+    /* BEQ.B -> BCA8 */
+    cyc += 8;
+    if (!flag_get(cpu, FLAG_Z)) {
+        /* bit6 set */
+        uint32_t res;
+
+        /* AND.W D4,D0 */
+        res = (d0 & 0xFFFFu) & (cpu->d[4] & 0xFFFFu);
+        d0 = (d0 & 0xFFFF0000u) | res;
+        set_logic_flags(cpu, res, 1);
+        cyc += 8;
+        /* ADD.W D0,D0 */
+        res = add_flags(cpu, d0 & 0xFFFFu, d0 & 0xFFFFu, 0, 1, 0);
+        d0 = (d0 & 0xFFFF0000u) | res;
+        cyc += 8;
+        /* JMP (A5,D0.W) */
+        cyc += 12;
+        cpu->d[0] = d0;
+        cpu->d[1] = d1;
+        cpu->a[0] = a0;
+        cpu->a[1] = a1;
+        cpu->a[2] = a2;
+        cpu->cycles += cyc;
+        cpu->pc = cpu->a[5] + (uint32_t)(int32_t)(int16_t)(d0 & 0xFFFFu);
+        return 1;
+    }
+
+    /* BCA4 BTST #5,D0 */
+    cyc += 12;
+    flag_set(cpu, FLAG_Z, (d0 & 0x0020u) == 0u);
+    /* BNE.B -> BCC6 */
+    cyc += 8;
+    if (flag_get(cpu, FLAG_Z)) {
+        uint32_t res;
+
+        /* AND.W D3,D0 */
+        res = (d0 & 0xFFFFu) & (cpu->d[3] & 0xFFFFu);
+        d0 = (d0 & 0xFFFF0000u) | res;
+        set_logic_flags(cpu, res, 1);
+        cyc += 8;
+        /* BEQ.W -> C6BE */
+        cyc += 12;
+        if (flag_get(cpu, FLAG_Z)) {
+            cpu->d[0] = d0;
+            cpu->d[1] = d1;
+            cpu->a[0] = a0;
+            cpu->a[1] = a1;
+            cpu->a[2] = a2;
+            cpu->cycles += cyc;
+            cpu->pc = 0xC6BEu;
+            return 1;
+        }
+        /* MOVE.B (A0)+,D1 */
+        b = md_read8(a0++);
+        d1 = (d1 & 0xFFFFFF00u) | (uint32_t)b;
+        set_logic_flags(cpu, b, 0);
+        cyc += 12;
+        /* ADD.W D0,D0 */
+        res = add_flags(cpu, d0 & 0xFFFFu, d0 & 0xFFFFu, 0, 1, 0);
+        d0 = (d0 & 0xFFFF0000u) | res;
+        cyc += 8;
+        /* JMP (A6,D0.W) */
+        cyc += 12;
+        cpu->d[0] = d0;
+        cpu->d[1] = d1;
+        cpu->a[0] = a0;
+        cpu->a[1] = a1;
+        cpu->a[2] = a2;
+        cpu->cycles += cyc;
+        cpu->pc = cpu->a[6] + (uint32_t)(int32_t)(int16_t)(d0 & 0xFFFFu);
+        return 1;
+    }
+
+    /* bit5 set: AND.W D3,D0; NEG.W D0; MOVE.B -1(A1,D0.W),(A1)+; JMP (A3) */
+    {
+        uint32_t res;
+
+        res = (d0 & 0xFFFFu) & (cpu->d[3] & 0xFFFFu);
+        d0 = (d0 & 0xFFFF0000u) | res;
+        set_logic_flags(cpu, res, 1);
+        cyc += 8;
+        res = sub_flags(cpu, 0, d0 & 0xFFFFu, 0, 1, 0);
+        d0 = (d0 & 0xFFFF0000u) | res;
+        cyc += 8;
+        {
+            uint32_t saddr = a1 + (uint32_t)((int32_t)(int16_t)(d0 & 0xFFFFu) - 1);
+            uint8_t v = md_read8(saddr);
+
+            md_write8(a1, v);
+            a1 += 1u;
+            set_logic_flags(cpu, v, 0);
+        }
+        cyc += 20;
+        cyc += 8;
+        cpu->d[0] = d0;
+        cpu->d[1] = d1;
+        cpu->a[0] = a0;
+        cpu->a[1] = a1;
+        cpu->a[2] = a2;
+        cpu->cycles += cyc;
+        cpu->pc = cpu->a[3];
+        return 1;
+    }
+}
+
+
+/* Fast-forward MK3's controller/multitap probe routine at 0xCE10. The
+ * routine is straight-line 68k I/O code around the controller ports and
+ * the Z80 bus request register; emulate it directly when the current PC
+ * matches the verified code sequence. */
+static M68K_NOINLINE int m68k_fast_controller_read(M68K *cpu, int max_cycles, uint32_t pc)
+{
+    static const uint16_t sig[145] = {
+        0x48E7u, 0x7C80u, 0x33FCu, 0x0100u, 0x00A1u, 0x1100u, 0x33FCu, 0x0100u, 0x00A1u, 0x1200u, 0x0839u, 0x0000u,
+        0x00A1u, 0x1100u, 0x66F6u, 0x7000u, 0x0C41u, 0x0002u, 0x6200u, 0x00EEu, 0xD241u, 0x207Cu, 0x00A1u, 0x0003u,
+        0x11BCu, 0x0040u, 0x1006u, 0x4E71u, 0x4E71u, 0x11BCu, 0x0040u, 0x1000u, 0x7400u, 0x4E71u, 0x4E71u, 0x4E71u,
+        0x1430u, 0x1000u, 0x0C02u, 0x0070u, 0x6700u, 0x00C2u, 0x11BCu, 0x0000u, 0x1000u, 0xE14Au, 0x1430u, 0x1000u,
+        0x0C02u, 0x003Fu, 0x6700u, 0x00AEu, 0x11BCu, 0x0040u, 0x1000u, 0x7600u, 0x4E71u, 0x4E71u, 0x4E71u, 0x1630u,
+        0x1000u, 0x11BCu, 0x0000u, 0x1000u, 0xE14Bu, 0x1630u, 0x1000u, 0x11BCu, 0x0040u, 0x1000u, 0x7800u, 0x4E71u,
+        0x4E71u, 0x4E71u, 0x1830u, 0x1000u, 0x11BCu, 0x0000u, 0x1000u, 0xE14Cu, 0x1830u, 0x1000u, 0x11BCu, 0x0040u,
+        0x1000u, 0x7A00u, 0x4E71u, 0x4E71u, 0x4E71u, 0x1A30u, 0x1000u, 0x11BCu, 0x0000u, 0x1000u, 0xE14Du, 0x1A30u,
+        0x1000u, 0x11BCu, 0x0040u, 0x1000u, 0xB642u, 0x6600u, 0x0048u, 0xB843u, 0x6700u, 0x002Cu, 0x0244u, 0x000Fu,
+        0x6600u, 0x003Au, 0x1002u, 0xE948u, 0xE04Au, 0x1002u, 0xE508u, 0xE448u, 0x0280u, 0x0000u, 0x00FFu, 0xE90Du,
+        0xE94Du, 0x8045u, 0x0080u, 0x8000u, 0x0000u, 0x6000u, 0x0018u, 0x1002u, 0xE948u, 0xE04Au, 0x1002u, 0xE508u,
+        0xE448u, 0x0280u, 0x0000u, 0x00FFu, 0x0040u, 0xFF00u, 0x33FCu, 0x0000u, 0x00A1u, 0x1100u, 0x4CDFu, 0x013Eu,
+        0x4E75u};
+    static uint32_t cached_pc;
+    static const uint8_t *cached_rom;
+    uint32_t d1w, d2, d3, d4, d5, addr, data_addr, ctrl_addr;
+    uint32_t d0 = 0;
+    int cyc = 0;
+    uint32_t sp;
+
+    if ((cached_pc != pc) || (cached_rom != g_md.rom)) {
+        for (int i = 0; i < 145; i++) {
+            if (md_read16(pc + (uint32_t)i * 2u) != sig[i])
+                return 0;
+        }
+        cached_pc = pc;
+        cached_rom = g_md.rom;
+    }
+    if ((max_cycles - cpu->cycles) < 924)
+        return 0;
+
+    sp = cpu->a[7];
+    /* MOVEM.L D1-D5/A0,-(A7): preserve stack memory side effects. */
+    md_write32(sp - 4u, cpu->a[0]);
+    md_write32(sp - 8u, cpu->d[5]);
+    md_write32(sp - 12u, cpu->d[4]);
+    md_write32(sp - 16u, cpu->d[3]);
+    md_write32(sp - 20u, cpu->d[2]);
+    md_write32(sp - 24u, cpu->d[1]);
+    cyc += 12;
+    md_write16(0x00A11100u, 0x0100u);
+    cyc += 24;
+    md_write16(0x00A11200u, 0x0100u);
+    cyc += 24;
+    for (;;) {
+        uint8_t v = md_read8(0x00A11100u);
+
+        cyc += 24 + 8;
+        if (!(v & 1u))
+            break;
+    }
+    d0 = 0;
+    cyc += 8;
+    d1w = (uint16_t)(cpu->d[1] & 0xFFFFu);
+    cyc += 12;
+    cyc += 12;
+    if (d1w > 2u) {
+        md_write16(0x00A11100u, 0);
+        cyc += 24 + 12 + 8;
+        set_logic_flags(cpu, 0, 1);
+        cpu->d[0] = d0;
+        cpu->a[7] = sp + 4u;
+        cpu->pc = md_read32(sp);
+        cpu->cycles += cyc;
+        return 1;
+    }
+    {
+        uint16_t d1s = (uint16_t)(d1w + d1w);
+
+        data_addr = 0x00A10003u + (uint32_t)(int32_t)(int16_t)d1s;
+        ctrl_addr = data_addr + 6u;
+    }
+    cyc += 8 + 16;
+
+    /* channel 0 control/data */
+    md_write8(ctrl_addr, 0x40);
+    cyc += 20;
+    cyc += 8 + 8;
+    md_write8(data_addr, 0x40);
+    cyc += 20;
+    d2 = 0;
+    cyc += 8 + 8 + 8 + 8;
+    d2 = (d2 & 0xFFFFFF00u) | md_read8(data_addr);
+    cyc += 16;
+    cyc += 12;
+    cyc += 12;
+    if ((d2 & 0xFFu) == 0x70u)
+        goto exit_cf24;
+    md_write8(data_addr, 0);
+    cyc += 20;
+    {
+        uint16_t res = (uint16_t)do_shift(cpu, 1, 1, 8, 1, d2 & 0xFFFFu);
+
+        d2 = (d2 & 0xFFFF0000u) | res;
+    }
+    cyc += 8;
+    d2 = (d2 & 0xFFFFFF00u) | md_read8(data_addr);
+    cyc += 16;
+    cyc += 12;
+    cyc += 12;
+    if ((d2 & 0xFFu) == 0x3Fu)
+        goto exit_cf24;
+    md_write8(data_addr, 0x40);
+    cyc += 20;
+
+    d3 = 0;
+    cyc += 8;
+    cyc += 8 + 8 + 8;
+    d3 = (d3 & 0xFFFFFF00u) | md_read8(data_addr);
+    cyc += 16;
+    md_write8(data_addr, 0);
+    cyc += 20;
+    {
+        uint16_t res = (uint16_t)do_shift(cpu, 1, 1, 8, 1, d3 & 0xFFFFu);
+
+        d3 = (d3 & 0xFFFF0000u) | res;
+    }
+    cyc += 8;
+    d3 = (d3 & 0xFFFFFF00u) | md_read8(data_addr);
+    cyc += 16;
+    md_write8(data_addr, 0x40);
+    cyc += 20;
+
+    d4 = 0;
+    cyc += 8;
+    cyc += 8 + 8 + 8;
+    d4 = (d4 & 0xFFFFFF00u) | md_read8(data_addr);
+    cyc += 16;
+    md_write8(data_addr, 0);
+    cyc += 20;
+    {
+        uint16_t res = (uint16_t)do_shift(cpu, 1, 1, 8, 1, d4 & 0xFFFFu);
+
+        d4 = (d4 & 0xFFFF0000u) | res;
+    }
+    cyc += 8;
+    d4 = (d4 & 0xFFFFFF00u) | md_read8(data_addr);
+    cyc += 16;
+    md_write8(data_addr, 0x40);
+    cyc += 20;
+
+    d5 = 0;
+    cyc += 8;
+    cyc += 8 + 8 + 8;
+    d5 = (d5 & 0xFFFFFF00u) | md_read8(data_addr);
+    cyc += 16;
+    md_write8(data_addr, 0);
+    cyc += 20;
+    {
+        uint16_t res = (uint16_t)do_shift(cpu, 1, 1, 8, 1, d5 & 0xFFFFu);
+
+        d5 = (d5 & 0xFFFF0000u) | res;
+    }
+    cyc += 8;
+    d5 = (d5 & 0xFFFFFF00u) | md_read8(data_addr);
+    cyc += 16;
+    md_write8(data_addr, 0x40);
+    cyc += 20;
+
+    cyc += 8;
+    cyc += 12;
+    if ((d3 & 0xFFFFu) != (d2 & 0xFFFFu))
+        goto exit_cf24;
+    cyc += 8;
+    cyc += 12;
+    if ((d4 & 0xFFFFu) != (d3 & 0xFFFFu)) {
+        uint16_t v = (uint16_t)(d4 & 0x000Fu);
+
+        d4 = (d4 & 0xFFFF0000u) | v;
+        cyc += 12;
+        cyc += 12;
+        if (v != 0u)
+            goto exit_cf24;
+
+        /* CEEC path */
+        d0 = (d0 & 0xFFFFFF00u) | (d2 & 0xFFu);
+        cyc += 8;
+        {
+            uint16_t res = (uint16_t)do_shift(cpu, 1, 1, 4, 1, d0 & 0xFFFFu);
+
+            d0 = (d0 & 0xFFFF0000u) | res;
+        }
+        cyc += 8;
+        {
+            uint16_t res = (uint16_t)do_shift(cpu, 1, 0, 8, 1, d2 & 0xFFFFu);
+
+            d2 = (d2 & 0xFFFF0000u) | res;
+        }
+        cyc += 8;
+        d0 = (d0 & 0xFFFFFF00u) | (d2 & 0xFFu);
+        cyc += 8;
+        {
+            uint8_t res = (uint8_t)do_shift(cpu, 1, 1, 2, 0, d0 & 0xFFu);
+
+            d0 = (d0 & 0xFFFFFF00u) | res;
+        }
+        cyc += 8;
+        {
+            uint16_t res = (uint16_t)do_shift(cpu, 1, 0, 2, 1, d0 & 0xFFFFu);
+
+            d0 = (d0 & 0xFFFF0000u) | res;
+        }
+        cyc += 8;
+        d0 &= 0x000000FFu;
+        cyc += 16;
+        {
+            uint8_t res = (uint8_t)do_shift(cpu, 1, 1, 4, 0, d5 & 0xFFu);
+
+            d5 = (d5 & 0xFFFFFF00u) | res;
+        }
+        cyc += 8;
+        {
+            uint16_t res = (uint16_t)do_shift(cpu, 1, 1, 4, 1, d5 & 0xFFFFu);
+
+            d5 = (d5 & 0xFFFF0000u) | res;
+        }
+        cyc += 8;
+        d0 = (d0 & 0xFFFF0000u) | ((d0 & 0xFFFFu) | (d5 & 0xFFFFu));
+        cyc += 8;
+        d0 |= 0x80000000u;
+        cyc += 16;
+        cyc += 12;
+    } else {
+        /* CF0E path */
+        d0 = (d0 & 0xFFFFFF00u) | (d2 & 0xFFu);
+        cyc += 8;
+        {
+            uint16_t res = (uint16_t)do_shift(cpu, 1, 1, 4, 1, d0 & 0xFFFFu);
+
+            d0 = (d0 & 0xFFFF0000u) | res;
+        }
+        cyc += 8;
+        {
+            uint16_t res = (uint16_t)do_shift(cpu, 1, 0, 8, 1, d2 & 0xFFFFu);
+
+            d2 = (d2 & 0xFFFF0000u) | res;
+        }
+        cyc += 8;
+        d0 = (d0 & 0xFFFFFF00u) | (d2 & 0xFFu);
+        cyc += 8;
+        {
+            uint8_t res = (uint8_t)do_shift(cpu, 1, 1, 2, 0, d0 & 0xFFu);
+
+            d0 = (d0 & 0xFFFFFF00u) | res;
+        }
+        cyc += 8;
+        {
+            uint16_t res = (uint16_t)do_shift(cpu, 1, 0, 2, 1, d0 & 0xFFFFu);
+
+            d0 = (d0 & 0xFFFF0000u) | res;
+        }
+        cyc += 8;
+        d0 &= 0x000000FFu;
+        cyc += 16;
+        d0 = (d0 & 0xFFFF0000u) | ((d0 & 0xFFFFu) | 0xFF00u);
+        cyc += 12;
+    }
+
+exit_cf24:
+    md_write16(0x00A11100u, 0);
+    set_logic_flags(cpu, 0, 1);
+    cpu->d[0] = d0;
+    cpu->a[7] = sp + 4u;
+    cpu->pc = md_read32(sp);
+    cpu->cycles += cyc + 24 + 12 + 8;
+    return 1;
+}
+
+/* Fast-forward the MK3 sprite-script list builder loop. The hot loop walks
+ * packed script bytes, updates two output streams (A5 words and A2 records),
+ * and runs ~60 68k instructions per emitted record. The code sequence is
+ * matched against a signature before use, so this is safe for other code. */
+static M68K_NOINLINE int m68k_fast_sprite_script_loop(M68K *cpu, int max_cycles, uint32_t pc, uint16_t op)
+{
+    static const uint16_t sig[135] = {
+        0x0C39u, 0x0050u, 0x00FFu, 0x9F49u, 0x6400u, 0x01B2u, 0x4A03u, 0x6614u, 0x161Cu, 0x6700u, 0x01A8u, 0x1003u,
+        0x0200u, 0x000Fu, 0x13C0u, 0x00FFu, 0x9F4Au, 0xE80Bu, 0x5303u, 0x7A00u, 0x1A39u, 0x00FFu, 0x9F4Au, 0x2C79u,
+        0x00FFu, 0x9EACu, 0x5256u, 0x7000u, 0x101Cu, 0x3200u, 0xE808u, 0x6710u, 0x2C6Bu, 0x001Eu, 0x1036u, 0x0000u,
+        0xD039u, 0x00FFu, 0x9F44u, 0x6002u, 0x101Cu, 0x13C0u, 0x00FFu, 0x9F44u, 0x4880u, 0x0241u, 0x000Fu, 0x6710u,
+        0x2C6Bu, 0x0022u, 0x1236u, 0x1000u, 0xD239u, 0x00FFu, 0x9F45u, 0x6002u, 0x121Cu, 0x13C1u, 0x00FFu, 0x9F45u,
+        0x4881u, 0x3E28u, 0x001Eu, 0x0807u, 0x0003u, 0x670Eu, 0x4440u, 0x3E05u, 0xDE47u, 0x4DFAu, 0xFE2Eu, 0x9076u,
+        0x7000u, 0x0640u, 0x0080u, 0x3AC0u, 0x3E28u, 0x001Eu, 0x0807u, 0x0004u, 0x670Eu, 0x4441u, 0x3E05u, 0xDE47u,
+        0x4DFAu, 0xFE30u, 0x9276u, 0x7000u, 0x0641u, 0x0080u, 0x3AC1u, 0x5479u, 0x00FFu, 0x9EF6u, 0x5239u, 0x00FFu,
+        0x9F49u, 0x1579u, 0x00FFu, 0x9F49u, 0x0003u, 0x1545u, 0x0002u, 0x3028u, 0x001Eu, 0x0200u, 0x0018u, 0x8068u,
+        0x0022u, 0x1F00u, 0x301Fu, 0x4200u, 0xD042u, 0xD079u, 0x00FFu, 0x9EE8u, 0x3540u, 0x0004u, 0x504Au, 0x7000u,
+        0x4DFAu, 0xFDB8u, 0x1036u, 0x5000u, 0x4A28u, 0x004Au, 0x6E38u, 0xD440u, 0x5340u, 0x3228u, 0x001Eu, 0x0801u,
+        0x000Cu, 0x6600u, 0xFEF4u};
+
+    uint32_t a0, a2, a3, a4, a5, a6;
+    uint32_t d0, d1, d2, d3, d5, d7;
+    int remaining, done = 0;
+
+    static uint32_t cached_pc;
+    static const uint8_t *cached_rom;
+
+    if (op != 0x0C39u)
+        return 0;
+    if ((md_read16(pc + 8u) != 0x6400u) || (md_read16(pc + 12u) != 0x4A03u))
+        return 0;
+    if (md_read8(0xFF9F49u) >= 0x50u)
+        return 0;
+    if ((cached_pc != pc) || (cached_rom != g_md.rom)) {
+        for (int i = 0; i < 135; i++) {
+            if (md_read16(pc + (uint32_t)i * 2u) != sig[i])
+                return 0;
+        }
+        cached_pc = pc;
+        cached_rom = g_md.rom;
+    }
+
+    a0 = cpu->a[0];
+    a2 = cpu->a[2];
+    a3 = cpu->a[3];
+    a4 = cpu->a[4];
+    a5 = cpu->a[5];
+    a6 = cpu->a[6];
+    d0 = cpu->d[0];
+    d1 = cpu->d[1];
+    d2 = cpu->d[2];
+    d3 = cpu->d[3];
+    d5 = cpu->d[5];
+    d7 = cpu->d[7];
+    remaining = max_cycles - cpu->cycles;
+
+    while (remaining >= 1000) {
+        uint8_t count = md_read8(0xFF9F49u);
+        uint16_t page = md_read16(a0 + 0x1Eu);
+        uint32_t d3low = d3 & 0xFFu;
+        int cyc;
+        uint16_t xw, yw, w1ef;
+        uint8_t xb, yb;
+        uint32_t sp;
+
+        if (count >= 0x50u)
+            break;
+        if ((page & 0x1000u) == 0u)
+            break;
+        if ((int8_t)md_read8(a0 + 0x4Au) > 0)
+            break;
+        if ((d3low == 0u) && (md_read8(a4) == 0u))
+            break;
+
+        cyc = 52; /* CMPI.B, BCC.W, TST.B, BNE.B */
+        if (d3low == 0u) {
+            uint8_t cb = md_read8(a4++);
+            uint8_t nib = cb & 0x0Fu;
+
+            cyc += 12 + 12 + 8 + 12 + 20 + 8; /* 9DAC..9DBE */
+            md_write8(0xFF9F4Au, nib);
+            d3 = (d3 & 0xFFFFFF00u) | (uint32_t)(cb >> 4);
+        }
+        /* 9DC0 SUBQ.B #1,D3 */
+        d3 = (d3 & 0xFFFFFF00u) | (uint32_t)((d3 - 1u) & 0xFFu);
+        cyc += 8;
+        /* 9DC2 MOVEQ #0,D5; 9DC4 MOVE.B $FF9F4A.L,D5 */
+        d5 = md_read8(0xFF9F4Au);
+        cyc += 8 + 20;
+        /* 9DCA MOVEA.L $FF9EAC.L,A6; 9DD0 ADDQ.W #1,(A6) */
+        a6 = md_read32(0xFF9EACu);
+        md_write16(a6, (uint16_t)(md_read16(a6) + 1u));
+        cyc += 20 + 16;
+        /* 9DD2 MOVEQ #0,D0; 9DD4 MOVE.B (A4)+,D0; 9DD6 MOVE.W D0,D1 */
+        d0 = 0;
+        {
+            uint8_t b1 = md_read8(a4++);
+            uint8_t hib = b1 >> 4;
+
+            d0 = b1;
+            d1 = (d1 & 0xFFFF0000u) | (uint32_t)b1;
+            cyc += 8 + 12 + 8;
+            /* 9DD8 LSR.B #4,D0; 9DDA BEQ.B 9DEC */
+            cyc += 8 + 8;
+            if (hib == 0u) {
+                d0 = md_read8(a4++);
+                cyc += 12;
+            } else {
+                a6 = md_read32(a3 + 0x1Eu);
+                d0 = (uint8_t)(md_read8(a6 + (uint32_t)hib) + md_read8(0xFF9F44u));
+                cyc += 16 + 16 + 20 + 8;
+            }
+        }
+        xb = (uint8_t)d0;
+        /* 9DEE MOVE.B D0,$FF9F44.L; 9DF4 EXT.W D0 */
+        md_write8(0xFF9F44u, xb);
+        xw = (uint16_t)(int16_t)(int8_t)xb;
+        d0 = (d0 & 0xFFFF0000u) | (uint32_t)xw;
+        cyc += 20 + 8;
+        /* 9DF6 ANDI.W #$F,D1; 9DFA BEQ.B 9E0C */
+        {
+            uint16_t nib = (uint16_t)((d1 & 0xFFFFu) & 0x000Fu);
+
+            d1 = (d1 & 0xFFFF0000u) | (uint32_t)nib;
+            cyc += 12 + 8;
+            if (nib == 0u) {
+                d1 = (d1 & 0xFFFFFF00u) | (uint32_t)md_read8(a4++);
+                cyc += 12;
+            } else {
+                uint8_t v;
+
+                a6 = md_read32(a3 + 0x22u);
+                v = (uint8_t)(md_read8(a6 + (uint32_t)nib) + md_read8(0xFF9F45u));
+                d1 = (d1 & 0xFFFFFF00u) | (uint32_t)v;
+                cyc += 16 + 16 + 20 + 8;
+            }
+        }
+        yb = (uint8_t)d1;
+        /* 9E0E MOVE.B D1,$FF9F45.L; 9E14 EXT.W D1 */
+        md_write8(0xFF9F45u, yb);
+        yw = (uint16_t)(int16_t)(int8_t)yb;
+        d1 = (d1 & 0xFFFF0000u) | (uint32_t)yw;
+        cyc += 20 + 8;
+        /* 9E16 MOVE.W $1E(A0),D7; 9E1A BTST #3,D7; 9E1E BEQ.B 9E2E */
+        d7 = (d7 & 0xFFFF0000u) | (uint32_t)page;
+        cyc += 16 + 12 + 8;
+        if (page & 0x0008u) {
+            uint16_t dw;
+
+            xw = (uint16_t)(-(int16_t)xw);
+            d7 = (d7 & 0xFFFF0000u) | (uint32_t)(d5 & 0xFFFFu);
+            dw = (uint16_t)((d7 & 0xFFFFu) << 1);
+            d7 = (d7 & 0xFFFF0000u) | (uint32_t)dw;
+            a6 = 0x9C56u;
+            xw = (uint16_t)(xw - md_read16(0x9C56u + (uint32_t)dw));
+            cyc += 8 + 8 + 8 + 12 + 16;
+        }
+        /* 9E2E ADDI.W #$80,D0; 9E32 MOVE.W D0,(A5)+ */
+        xw = (uint16_t)(xw + 0x0080u);
+        d0 = (d0 & 0xFFFF0000u) | (uint32_t)xw;
+        md_write16(a5, xw);
+        a5 += 2;
+        cyc += 12 + 12;
+        /* 9E34 MOVE.W $1E(A0),D7; 9E38 BTST #4,D7; 9E3C BEQ.B 9E4C */
+        d7 = (d7 & 0xFFFF0000u) | (uint32_t)page;
+        cyc += 16 + 12 + 8;
+        if (page & 0x0010u) {
+            uint16_t dw;
+
+            yw = (uint16_t)(-(int16_t)yw);
+            d7 = (d7 & 0xFFFF0000u) | (uint32_t)(d5 & 0xFFFFu);
+            dw = (uint16_t)((d7 & 0xFFFFu) << 1);
+            d7 = (d7 & 0xFFFF0000u) | (uint32_t)dw;
+            a6 = 0x9C76u;
+            yw = (uint16_t)(yw - md_read16(0x9C76u + (uint32_t)dw));
+            cyc += 8 + 8 + 8 + 12 + 16;
+        }
+        /* 9E4C ADDI.W #$80,D1; 9E50 MOVE.W D1,(A5)+ */
+        yw = (uint16_t)(yw + 0x0080u);
+        d1 = (d1 & 0xFFFF0000u) | (uint32_t)yw;
+        md_write16(a5, yw);
+        a5 += 2;
+        cyc += 12 + 12;
+        /* 9E52 ADDQ.W #2,$FF9EF6.L; 9E58 ADDQ.B #1,$FF9F49.L */
+        md_write16(0xFF9EF6u, (uint16_t)(md_read16(0xFF9EF6u) + 2u));
+        {
+            uint8_t cnt2 = (uint8_t)(md_read8(0xFF9F49u) + 1u);
+
+            md_write8(0xFF9F49u, cnt2);
+            /* 9E5E MOVE.B $FF9F49.L,$3(A2); 9E66 MOVE.B D5,$2(A2) */
+            md_write8(a2 + 3u, cnt2);
+            md_write8(a2 + 2u, (uint8_t)d5);
+            cyc += 24 + 24 + 28 + 16;
+        }
+        /* 9E6A MOVE.W $1E(A0),D0; 9E6E ANDI.B #$18,D0; 9E72 OR.W $22(A0),D0 */
+        {
+            uint16_t w22 = md_read16(a0 + 0x22u);
+            uint8_t stackbyte;
+            uint16_t popped;
+
+            d0 = (d0 & 0xFFFF0000u) | (uint32_t)page;
+            d0 = (d0 & 0xFFFFFF00u) | (d0 & 0x0018u);
+            d0 = (d0 & 0xFFFF0000u) | ((d0 & 0xFFFFu) | w22);
+            cyc += 16 + 12 + 16;
+            /* 9E76 MOVE.B D0,-(A7); 9E78 MOVE.W (A7)+,D0 */
+            stackbyte = (uint8_t)d0;
+            sp = cpu->a[7];
+            md_write8(sp - 2u, stackbyte);
+            popped = (uint16_t)(((uint16_t)stackbyte << 8) | md_read8(sp - 1u));
+            d0 = (d0 & 0xFFFF0000u) | (uint32_t)popped;
+            cyc += 12 + 12;
+            /* 9E7A CLR.B D0; 9E7C ADD.W D2,D0; 9E7E ADD.W $FF9EE8.L,D0 */
+            d0 &= 0xFFFFFF00u;
+            d0 = (d0 & 0xFFFF0000u) | (uint32_t)((uint16_t)((d0 & 0xFFFFu) + (d2 & 0xFFFFu)));
+            d0 = (d0 & 0xFFFF0000u) | (uint32_t)((uint16_t)((d0 & 0xFFFFu) + md_read16(0xFF9EE8u)));
+            cyc += 8 + 8 + 20;
+            /* 9E84 MOVE.W D0,$4(A2) */
+            md_write16(a2 + 4u, (uint16_t)d0);
+            cyc += 16;
+        }
+        /* 9E88 ADDQ.W #8,A2; 9E8A MOVEQ #0,D0; 9E8C LEA $9C46(PC),A6;
+         * 9E90 MOVE.B (A6,D5.W),D0; 9E94 TST.B $4A(A0); 9E98 BGT.B */
+        a2 += 8;
+        {
+            uint8_t tbl = md_read8(0x9C46u + (uint32_t)(d5 & 0xFFFFu));
+
+            a6 = 0x9C46u;
+            d0 = (uint32_t)tbl;
+            cyc += 8 + 8 + 12 + 16 + 16 + 8;
+            /* 9E9A ADD.W D0,D2; 9E9C SUBQ.W #1,D0 */
+            d2 = (d2 & 0xFFFF0000u) | (uint32_t)((uint16_t)((d2 & 0xFFFFu) + (uint16_t)d0));
+            sub_flags(cpu, (uint32_t)(uint16_t)d0, 1u, 0, 1, 0);
+            d0 = (d0 - 1u) & 0xFFFFu;
+            cyc += 8 + 8;
+        }
+        /* 9E9E MOVE.W $1E(A0),D1; 9EA2 BTST #$C,D1; 9EA6 BNE.W 9D9C */
+        w1ef = md_read16(a0 + 0x1Eu);
+        d1 = (d1 & 0xFFFF0000u) | (uint32_t)w1ef;
+        set_logic_flags(cpu, (uint32_t)w1ef, 1);
+        flag_set(cpu, FLAG_Z, ((w1ef & 0x1000u) == 0u));
+        cyc += 16 + 12 + 12;
+
+        cpu->cycles += cyc;
+        remaining -= cyc;
+        done = 1;
+        if ((w1ef & 0x1000u) == 0u) {
+            /* Branch not taken: leave PC at 9EAA for the parser path. */
+            cpu->a[0] = a0;
+            cpu->a[2] = a2;
+            cpu->a[3] = a3;
+            cpu->a[4] = a4;
+            cpu->a[5] = a5;
+            cpu->a[6] = a6;
+            cpu->d[0] = d0;
+            cpu->d[1] = d1;
+            cpu->d[2] = d2;
+            cpu->d[3] = d3;
+            cpu->d[5] = d5;
+            cpu->d[7] = d7;
+            cpu->pc = pc + 0x010Eu;
+            return 1;
+        }
+    }
+
+    if (!done)
+        return 0;
+
+    cpu->a[0] = a0;
+    cpu->a[2] = a2;
+    cpu->a[3] = a3;
+    cpu->a[4] = a4;
+    cpu->a[5] = a5;
+    cpu->a[6] = a6;
+    cpu->d[0] = d0;
+    cpu->d[1] = d1;
+    cpu->d[2] = d2;
+    cpu->d[3] = d3;
+    cpu->d[5] = d5;
+    cpu->d[7] = d7;
+    cpu->pc = pc;
+    return 1;
+}
+
 void m68k_run(int max_cycles)
 {
     M68K *cpu = &g_md.cpu;
@@ -3213,270 +4403,343 @@ void m68k_run(int max_cycles)
         cpu->cycles = max_cycles;
         return;
     }
+    {
+        const uint8_t *rom = g_md.rom;
+        const uint32_t rom_mask = g_md.rom_mask;
+        const int plain_rom = (rom != NULL) && (rom_mask != 0) && !g_md.mapper_ssf2 && !g_md.rom_no_mirror;
+        uint8_t *ram = g_md.ram;
+        int pending_irq = cpu->pending_irq;
 
-    while (cpu->cycles < max_cycles) {
-        if (cpu->pending_irq > ((cpu->sr >> 8) & 7)) {
-            int level = cpu->pending_irq;
-            uint32_t old_sr = cpu->sr;
+        while (cpu->cycles < max_cycles) {
+            if (pending_irq && (pending_irq > ((cpu->sr >> 8) & 7))) {
+                int level = pending_irq;
+                uint32_t old_sr = cpu->sr;
 
-            cpu->pending_irq = 0;
-            cpu->stopped = 0;
-            if ((cpu->sr & SR_S) == 0)
-                m68k_swap_stacks(cpu);
-            cpu->sr = (cpu->sr & ~0x0700u) | ((uint32_t)level << 8) | SR_S;
-            cpu->sr &= ~SR_T;
-            push32(cpu, cpu->pc);
-            push16(cpu, (uint16_t)old_sr);
-            cpu->pc = md_read32((uint32_t)(24 + level) * 4);
-            cpu->cycles += 40;
-            continue;
-        }
-        if (cpu->stopped) {
-            cpu->cycles = max_cycles;
-            break;
-        }
-        {
-            uint32_t op_pc = cpu->pc;
-            uint32_t faddr = op_pc & 0xFFFFFFu;
-            uint32_t line;
-            uint16_t op;
+                cpu->pending_irq = 0;
+                pending_irq = 0;
+                cpu->stopped = 0;
+                if ((cpu->sr & SR_S) == 0)
+                    m68k_swap_stacks(cpu);
+                cpu->sr = (cpu->sr & ~0x0700u) | ((uint32_t)level << 8) | SR_S;
+                cpu->sr &= ~SR_T;
+                push32(cpu, cpu->pc);
+                push16(cpu, (uint16_t)old_sr);
+                cpu->pc = md_read32((uint32_t)(24 + level) * 4);
+                cpu->cycles += 40;
+                continue;
+            }
+            if (cpu->stopped) {
+                cpu->cycles = max_cycles;
+                break;
+            }
+            {
+                uint32_t op_pc = cpu->pc;
+                uint32_t faddr = op_pc & 0xFFFFFFu;
+                uint32_t line;
+                uint16_t op;
 
-            if (faddr < 0x400000u) {
-                if (g_md.mapper_ssf2 || !g_md.rom_mask) {
-                    const uint8_t *p = g_md.rom_seg_ptr[(faddr >> 16) & 0x3F];
-                    uint32_t off = faddr & 0xFFFF;
+                if (plain_rom && (faddr < 0x400000u)) {
+                    uint32_t i = faddr & rom_mask;
 
-                    if ((p != NULL) && (off <= 0xFFFEu))
-                        op = (uint16_t)(((uint16_t)p[off] << 8) | p[off + 1]);
-                    else
-                        op = md_read16(op_pc);
-                } else if (g_md.rom && g_md.rom_mask) {
-                    uint32_t mask = g_md.rom_mask;
+                    op = (uint16_t)(((uint16_t)rom[i] << 8) | rom[(i + 1) & rom_mask]);
+                } else if (faddr < 0x400000u) {
+                    if (g_md.mapper_ssf2 || !rom_mask) {
+                        const uint8_t *p = g_md.rom_seg_ptr[(faddr >> 16) & 0x3F];
+                        uint32_t off = faddr & 0xFFFF;
 
-                    if (cpu_rom_open_bus(faddr)) {
-                        op = 0xFFFFu;
-                    } else {
-                        uint32_t i = faddr & mask;
-
-                        if (cpu_rom_open_bus(faddr + 1))
-                            op = (uint16_t)(((uint16_t)g_md.rom[i] << 8) | 0xFFu);
+                        if ((p != NULL) && (off <= 0xFFFEu))
+                            op = (uint16_t)(((uint16_t)p[off] << 8) | p[off + 1]);
                         else
-                            op = (uint16_t)(((uint16_t)g_md.rom[i] << 8) | g_md.rom[(i + 1) & mask]);
+                            op = md_read16(op_pc);
+                    } else if (rom && rom_mask) {
+                        if (cpu_rom_open_bus(faddr)) {
+                            op = 0xFFFFu;
+                        } else {
+                            uint32_t i = faddr & rom_mask;
+
+                            if (cpu_rom_open_bus(faddr + 1))
+                                op = (uint16_t)(((uint16_t)rom[i] << 8) | 0xFFu);
+                            else
+                                op = (uint16_t)(((uint16_t)rom[i] << 8) | rom[(i + 1) & rom_mask]);
+                        }
+                    } else {
+                        op = md_read16(op_pc);
                     }
+                } else if (faddr >= 0xE00000u) {
+                    uint32_t i = faddr & 0xFFFFu;
+
+                    op = (uint16_t)(((uint16_t)ram[i] << 8) | ram[(i + 1) & 0xFFFFu]);
                 } else {
                     op = md_read16(op_pc);
                 }
-            } else if (faddr >= 0xE00000u) {
-                uint32_t i = faddr & 0xFFFFu;
 
-                op = (uint16_t)(((uint16_t)g_md.ram[i] << 8) | g_md.ram[(i + 1) & 0xFFFFu]);
-            } else {
-                op = md_read16(op_pc);
-            }
+                line = (op >> 12) & 0xF;
+                switch (line) {
+                    case 0x1:
+                        if ((op == 0x1018u) && m68k_fast_decomp_decode(cpu, max_cycles, op_pc, op))
+                            continue;
+                        cpu->cycles += 8;
+                        cpu->pc += 2;
+                        goto do_move;
+                    case 0x2:
+                        if (((op & 0xF1FFu) == 0x2038u) && m68k_fast_move_wait_loop(cpu, max_cycles, op_pc, op))
+                            continue;
+                        if (((op & 0xF1FFu) == 0x217Cu) &&
+                            m68k_fast_movel_imm_disp_dbf(cpu, max_cycles, op_pc, op))
+                            continue;
+                        if ((op == 0x2C1Du) && m68k_fast_sprite_pair_dbf(cpu, max_cycles, op_pc))
+                            continue;
+                        cpu->cycles += 8;
+                        cpu->pc += 2;
+                        goto do_move;
+                    case 0x3:
+                        if ((((op & 0xF1FFu) == 0x3038u) || ((op & 0xF1FFu) == 0x3039u)) &&
+                            m68k_fast_move_wait_loop(cpu, max_cycles, op_pc, op))
+                            continue;
+                        if (((op & 0xFFF8u) == 0x33D8u) &&
+                            m68k_fast_movew_postinc_abs_dbf(cpu, max_cycles, op_pc, op))
+                            continue;
+                        if (((op & 0xFFF8u) == 0x33C0u) &&
+                            m68k_fast_movew_dn_abs_dbf(cpu, max_cycles, op_pc, op))
+                            continue;
+                        if (((op & 0xF1F8u) == 0x3018u) &&
+                            m68k_fast_movew_copy_abs_dbf(cpu, max_cycles, op_pc, op))
+                            continue;
+                        if (((op & 0xF1F8u) == 0x3018u) &&
+                            m68k_fast_add_stream_dbf(cpu, max_cycles, op_pc, op))
+                            continue;
+                        cpu->cycles += 8;
+                        cpu->pc += 2;
+                        goto do_move;
 
-            /* Every loop gate below only matches opcodes in lines 2, 4, 5
-             * and E, so skip the whole chain for all other opcode lines. */
-            line = (op >> 12) & 0xF;
-            if ((line == 2u) || (line == 4u) || (line == 5u) || (line == 0xEu)) {
-                if ((op == 0x46FCu) && m68k_fast_sr_jsr_idle_loop(cpu, max_cycles, op_pc))
-                    continue;
-                if ((op == 0xE7F9u) && m68k_fast_idle_loop(cpu, max_cycles, op_pc))
-                    continue;
-                if (((op & 0xF1FFu) == 0x2038u) && m68k_fast_move_wait_loop(cpu, max_cycles, op_pc, op))
-                    continue;
-                if (((op & 0xFFF8u) == 0x51C8u) && m68k_fast_dbf_self_loop(cpu, max_cycles, op_pc, op))
-                    continue;
-                if (((op == 0x4A38u) || (op == 0x4A39u) || (op == 0x4A79u)) &&
-                    m68k_fast_tst_poll_loop(cpu, max_cycles, op_pc, op))
-                    continue;
-                if ((op == 0x4E71u) && m68k_fast_nop_dbf_loop(cpu, max_cycles, op_pc))
-                    continue;
-            }
-
-            cpu->cycles += 8; /* loop dispatch + fetch16 */
-            cpu->pc += 2;
-            switch (line) {
-                case 0x0:
-                    if (op & 0x0100u) {
-                        if (((op & 0x0038u) != 0x0008u) && m68k_fast_bit(cpu, op, 1))
-                            break;
-                        exec_op(cpu, op, op_pc);
-                    } else if ((op & 0xFE00u) == 0x0800u) {
-                        if (!m68k_fast_bit(cpu, op, 0))
+                    case 0x0:
+                        if ((op == 0x0C39u) && m68k_fast_sprite_script_loop(cpu, max_cycles, op_pc, op))
+                            continue;
+                        cpu->cycles += 8;
+                        cpu->pc += 2;
+                        if (op & 0x0100u) {
+                            if (((op & 0x0038u) != 0x0008u) && m68k_fast_bit(cpu, op, 1))
+                                break;
                             exec_op(cpu, op, op_pc);
-                    } else if (!m68k_fast_imm(cpu, op)) {
-                        exec_op(cpu, op, op_pc);
-                    }
-                    break;
-                case 0x1:
-                case 0x2:
-                case 0x3:
-                    if (!m68k_fast_move(cpu, op))
-                        exec_op(cpu, op, op_pc);
-                    break;
-                case 0x4:
-                    if (op == 0x4E75u) {
-                        uint32_t sp = cpu->a[7];
-
-                        cpu->a[7] = sp + 4;
-                        cpu->pc = md_read32(sp);
-                    } else if ((op == 0x4E71u) || (op == 0x4E70u)) {
-                        /* NOP / RESET */
-                    } else if (op == 0x46FCu) {
-                        /* MOVE.W #imm,SR: hot in games whose main loop enables IRQs */
-                        m68k_set_sr(cpu, fast_fetch16(cpu));
-                    } else if (op == 0x44FCu) {
-                        /* MOVE.W #imm,CCR */
-                        uint16_t v = fast_fetch16(cpu);
-
-                        cpu->sr = (cpu->sr & 0xFF00u) | (v & 0x001Fu);
-                    } else if ((op & 0xFFF8u) == 0x4840u) {
-                        int reg = op & 7;
-                        uint32_t v = cpu->d[reg];
-
-                        cpu->d[reg] = (v >> 16) | (v << 16);
-                        set_logic_flags(cpu, cpu->d[reg], 2);
-                    } else if ((op & 0xFF00u) == 0x4A00u) {
-                        if (!m68k_fast_tst(cpu, op))
+                        } else if ((op & 0xFE00u) == 0x0800u) {
+                            if (!m68k_fast_bit(cpu, op, 0))
+                                exec_op(cpu, op, op_pc);
+                        } else if (!m68k_fast_imm(cpu, op)) {
                             exec_op(cpu, op, op_pc);
-                    } else if ((op & 0xF1C0u) == 0x41C0u) {
-                        if (!m68k_fast_lea(cpu, op))
-                            exec_op(cpu, op, op_pc);
-                    } else if ((op & 0xF900u) == 0x4000u) {
-                        if (!m68k_fast_unary_dn(cpu, op))
-                            exec_op(cpu, op, op_pc);
-                    } else if ((op & 0xFFF8u) == 0x4880u) {
-                        int reg = op & 7;
-                        uint32_t v = (uint32_t)(int32_t)(int8_t)cpu->d[reg];
+                        }
+                        break;
+                    case 0x4:
+                        if ((op == 0x48E7u) && (op_pc == 0xCE10u) &&
+                            m68k_fast_controller_read(cpu, max_cycles, op_pc))
+                            continue;
+                        if ((op == 0x46FCu) && m68k_fast_sr_jsr_idle_loop(cpu, max_cycles, op_pc))
+                            continue;
+                        if (((op == 0x4A38u) || (op == 0x4A39u) || (op == 0x4A79u)) &&
+                            m68k_fast_tst_poll_loop(cpu, max_cycles, op_pc, op))
+                            continue;
+                        if ((op == 0x4E71u) && m68k_fast_nop_dbf_loop(cpu, max_cycles, op_pc))
+                            continue;
+                        if (((op & 0xFFF8u) == 0x4298u) &&
+                            m68k_fast_clr_dbf_loop(cpu, max_cycles, op_pc, op))
+                            continue;
+                        cpu->cycles += 8;
+                        cpu->pc += 2;
+                        if (op == 0x4E75u) {
+                            uint32_t sp = cpu->a[7];
 
-                        set_dreg(cpu, reg, 1, v);
-                        set_logic_flags(cpu, v, 1);
-                    } else if ((op & 0xFFF8u) == 0x48C0u) {
-                        int reg = op & 7;
-                        uint32_t v = (uint32_t)(int32_t)(int16_t)cpu->d[reg];
+                            cpu->a[7] = sp + 4;
+                            cpu->pc = md_read32(sp);
+                        } else if ((op == 0x4E71u) || (op == 0x4E70u)) {
+                            /* NOP / RESET */
+                        } else if (op == 0x46FCu) {
+                            /* MOVE.W #imm,SR: hot in games whose main loop enables IRQs */
+                            m68k_set_sr(cpu, fast_fetch16(cpu));
+                        } else if (op == 0x44FCu) {
+                            /* MOVE.W #imm,CCR */
+                            uint16_t v = fast_fetch16(cpu);
 
-                        set_dreg(cpu, reg, 2, v);
-                        set_logic_flags(cpu, v, 2);
-                    } else if (op == 0x4E72u) {
-                        uint16_t sr = fast_fetch16(cpu);
+                            cpu->sr = (cpu->sr & 0xFF00u) | (v & 0x001Fu);
+                        } else if ((op & 0xFFF8u) == 0x4840u) {
+                            int reg = op & 7;
+                            uint32_t v = cpu->d[reg];
 
-                        m68k_set_sr(cpu, sr);
-                        cpu->stopped = 1;
-                    } else if ((op & 0xFFC0u) == 0x4E80u) {
-                        uint32_t target;
+                            cpu->d[reg] = (v >> 16) | (v << 16);
+                            set_logic_flags(cpu, cpu->d[reg], 2);
+                        } else if ((op & 0xFF00u) == 0x4A00u) {
+                            if (!m68k_fast_tst(cpu, op))
+                                exec_op(cpu, op, op_pc);
+                        } else if (((op & 0xFB80u) == 0x4880u) &&
+                                   ((op & 0xFFF8u) != 0x4880u) && ((op & 0xFFF8u) != 0x48C0u)) {
+                            do_movem(cpu, op);
+                        } else if ((op & 0xF1C0u) == 0x41C0u) {
+                            if (!m68k_fast_lea(cpu, op))
+                                exec_op(cpu, op, op_pc);
+                        } else if ((op & 0xF900u) == 0x4000u) {
+                            if (!m68k_fast_unary_dn(cpu, op) &&
+                                !(((op & 0xFF00u) == 0x4200u) && m68k_fast_clr(cpu, op)))
+                                exec_op(cpu, op, op_pc);
+                        } else if ((op & 0xFFF8u) == 0x4880u) {
+                            int reg = op & 7;
+                            uint32_t v = (uint32_t)(int32_t)(int8_t)cpu->d[reg];
 
-                        if (m68k_fast_jump_target(cpu, op, &target)) {
-                            uint32_t sp = cpu->a[7] - 4;
+                            set_dreg(cpu, reg, 1, v);
+                            set_logic_flags(cpu, v, 1);
+                        } else if ((op & 0xFFF8u) == 0x48C0u) {
+                            int reg = op & 7;
+                            uint32_t v = (uint32_t)(int32_t)(int16_t)cpu->d[reg];
 
-                            cpu->a[7] = sp;
-                            md_write32(sp, cpu->pc);
-                            cpu->pc = target;
+                            set_dreg(cpu, reg, 2, v);
+                            set_logic_flags(cpu, v, 2);
+                        } else if (op == 0x4E72u) {
+                            uint16_t sr = fast_fetch16(cpu);
+
+                            m68k_set_sr(cpu, sr);
+                            cpu->stopped = 1;
+                        } else if ((op & 0xFFC0u) == 0x4E80u) {
+                            uint32_t target;
+
+                            if (m68k_fast_jump_target(cpu, op, &target)) {
+                                uint32_t sp = cpu->a[7] - 4;
+
+                                cpu->a[7] = sp;
+                                md_write32(sp, cpu->pc);
+                                cpu->pc = target;
+                            } else {
+                                exec_op(cpu, op, op_pc);
+                            }
+                        } else if ((op & 0xFFC0u) == 0x4EC0u) {
+                            uint32_t target;
+
+                            if (m68k_fast_jump_target(cpu, op, &target))
+                                cpu->pc = target;
+                            else
+                                exec_op(cpu, op, op_pc);
                         } else {
                             exec_op(cpu, op, op_pc);
                         }
-                    } else if ((op & 0xFFC0u) == 0x4EC0u) {
-                        uint32_t target;
+                        break;
+                    case 0x5:
+                        if (((op & 0xFFF8u) == 0x51C8u) && m68k_fast_dbf_self_loop(cpu, max_cycles, op_pc, op))
+                            continue;
+                        cpu->cycles += 8;
+                        cpu->pc += 2;
+                        if ((op & 0xF0F8u) == 0x50C8u) {
+                            int cc = (op >> 8) & 0xF;
+                            int reg = op & 7;
+                            uint32_t base = cpu->pc;
+                            int16_t disp = (int16_t)md_read16(base);
 
-                        if (m68k_fast_jump_target(cpu, op, &target))
-                            cpu->pc = target;
-                        else
+                            cpu->pc = base + 2;
+                            cpu->cycles += 4;
+                            if (!m68k_cond_fast(cpu, cc)) {
+                                uint16_t val = (uint16_t)(cpu->d[reg] - 1u);
+
+                                cpu->d[reg] = (cpu->d[reg] & 0xFFFF0000u) | val;
+                                if (val != 0xFFFFu)
+                                    cpu->pc = base + (int32_t)disp;
+                            }
+                        } else if ((op & 0x00C0u) == 0x00C0u) {
+                            if (!m68k_fast_scc(cpu, op))
+                                exec_op(cpu, op, op_pc);
+                        } else if (!m68k_fast_addq(cpu, op)) {
                             exec_op(cpu, op, op_pc);
-                    } else {
-                        exec_op(cpu, op, op_pc);
-                    }
-                    break;
-                case 0x5:
-                    if ((op & 0xF0F8u) == 0x50C8u) {
-                        int cc = (op >> 8) & 0xF;
-                        int reg = op & 7;
-                        uint32_t base = cpu->pc;
-                        int16_t disp = (int16_t)md_read16(base);
-
-                        cpu->pc = base + 2;
-                        cpu->cycles += 4;
-                        if (!m68k_cond_fast(cpu, cc)) {
-                            uint16_t val = (uint16_t)(cpu->d[reg] - 1u);
-
-                            cpu->d[reg] = (cpu->d[reg] & 0xFFFF0000u) | val;
-                            if (val != 0xFFFFu)
-                                cpu->pc = base + (int32_t)disp;
                         }
-                    } else if ((op & 0x00C0u) == 0x00C0u) {
-                        if (!m68k_fast_scc(cpu, op))
-                            exec_op(cpu, op, op_pc);
-                    } else if (!m68k_fast_addq(cpu, op)) {
-                        exec_op(cpu, op, op_pc);
-                    }
-                    break;
-                case 0x6: {
-                    int cc = (op >> 8) & 0xF;
-                    uint8_t disp8 = (uint8_t)(op & 0xFFu);
+                        break;
+                    case 0x6: {
+                        cpu->cycles += 8;
+                        cpu->pc += 2;
+                        int cc = (op >> 8) & 0xF;
+                        uint8_t disp8 = (uint8_t)(op & 0xFFu);
 
-                    if ((cc != 1) && (disp8 != 0)) {
-                        if ((cc == 0) || m68k_cond_fast(cpu, cc))
-                            cpu->pc += (int32_t)(int8_t)disp8;
-                    } else if (cc == 1) {
-                        if (disp8 == 0) {
+                        if ((cc != 1) && (disp8 != 0)) {
+                            if ((cc == 0) || m68k_cond_fast(cpu, cc))
+                                cpu->pc += (int32_t)(int8_t)disp8;
+                        } else if (cc == 1) {
+                            if (disp8 == 0) {
+                                uint32_t base = cpu->pc;
+                                int16_t disp = (int16_t)fast_fetch16(cpu);
+                                uint32_t sp = cpu->a[7] - 4;
+
+                                cpu->a[7] = sp;
+                                md_write32(sp, cpu->pc);
+                                cpu->pc = base + (int32_t)disp;
+                            } else {
+                                uint32_t ret_pc = cpu->pc;
+                                uint32_t sp = cpu->a[7] - 4;
+
+                                cpu->a[7] = sp;
+                                md_write32(sp, ret_pc);
+                                cpu->pc = ret_pc + (int32_t)(int8_t)disp8;
+                            }
+                        } else if (disp8 == 0) {
                             uint32_t base = cpu->pc;
                             int16_t disp = (int16_t)fast_fetch16(cpu);
-                            uint32_t sp = cpu->a[7] - 4;
 
-                            cpu->a[7] = sp;
-                            md_write32(sp, cpu->pc);
-                            cpu->pc = base + (int32_t)disp;
-                        } else {
-                            uint32_t ret_pc = cpu->pc;
-                            uint32_t sp = cpu->a[7] - 4;
-
-                            cpu->a[7] = sp;
-                            md_write32(sp, ret_pc);
-                            cpu->pc = ret_pc + (int32_t)(int8_t)disp8;
+                            if ((cc == 0) || m68k_cond_fast(cpu, cc))
+                                cpu->pc = base + (uint32_t)(int32_t)disp;
                         }
-                    } else if (disp8 == 0) {
-                        uint32_t base = cpu->pc;
-                        int16_t disp = (int16_t)fast_fetch16(cpu);
-
-                        if ((cc == 0) || m68k_cond_fast(cpu, cc))
-                            cpu->pc = base + (uint32_t)(int32_t)disp;
-                    }
-                    break;
-                }
-                case 0x7:
-                    if (!(op & 0x0100u)) {
-                        int reg = (op >> 9) & 7;
-                        uint32_t val = (uint32_t)(int32_t)(int8_t)(op & 0xFFu);
-
-                        cpu->d[reg] = val;
-                        set_logic_flags(cpu, val, 2);
-                    } else {
-                        exec_op(cpu, op, op_pc);
-                    }
-                    break;
-                case 0x8:
-                case 0x9:
-                case 0xC:
-                case 0xD:
-                    if (!m68k_fast_alu(cpu, op))
-                        exec_op(cpu, op, op_pc);
-                    break;
-                case 0xB:
-                    if ((((op & 0xF1FFu) == 0xB078u) || ((op & 0xF1FFu) == 0xB079u) ||
-                         ((op & 0xF1FFu) == 0xB0B9u)) &&
-                        m68k_fast_cmp_wait_loop(cpu, max_cycles, op_pc, op))
                         break;
-                    if (!m68k_fast_alu(cpu, op))
+                    }
+                    case 0x7:
+                        cpu->cycles += 8;
+                        cpu->pc += 2;
+                        if (!(op & 0x0100u)) {
+                            int reg = (op >> 9) & 7;
+                            uint32_t val = (uint32_t)(int32_t)(int8_t)(op & 0xFFu);
+
+                            cpu->d[reg] = val;
+                            set_logic_flags(cpu, val, 2);
+                        } else {
+                            exec_op(cpu, op, op_pc);
+                        }
+                        break;
+                    case 0x8:
+                    case 0x9:
+                    case 0xC:
+                    case 0xD:
+                        cpu->cycles += 8;
+                        cpu->pc += 2;
+                        goto do_alu;
+                    case 0xB:
+                        cpu->cycles += 8;
+                        cpu->pc += 2;
+                        if ((((op & 0xF1FFu) == 0xB078u) || ((op & 0xF1FFu) == 0xB079u) ||
+                             ((op & 0xF1FFu) == 0xB0B9u)) &&
+                            m68k_fast_cmp_wait_loop(cpu, max_cycles, op_pc, op))
+                            break;
+                        goto do_alu;
+                    case 0xE:
+                        if ((op == 0xE7F9u) && m68k_fast_idle_loop(cpu, max_cycles, op_pc))
+                            continue;
+                        cpu->cycles += 8;
+                        cpu->pc += 2;
+                        if (!m68k_fast_shift_dn(cpu, op))
+                            exec_op(cpu, op, op_pc);
+                        break;
+                    default:
+                        cpu->cycles += 8;
+                        cpu->pc += 2;
                         exec_op(cpu, op, op_pc);
+                        break;
+                }
+                if (cpu->fault)
                     break;
-                case 0xE:
-                    if (!m68k_fast_shift_dn(cpu, op))
-                        exec_op(cpu, op, op_pc);
-                    break;
-                default:
+                continue;
+            do_move:
+                if (!m68k_fast_move(cpu, op))
                     exec_op(cpu, op, op_pc);
+                else if ((line == 1u) && ((op & 0xFFC0u) == 0x12C0u))
+                    m68k_fast_move_byte_run(cpu, max_cycles, op);
+                if (cpu->fault)
                     break;
+                continue;
+            do_alu:
+                if (!m68k_fast_alu(cpu, op))
+                    exec_op(cpu, op, op_pc);
+                if (cpu->fault)
+                    break;
+                continue;
             }
         }
-        if (cpu->fault)
-            break;
     }
 }

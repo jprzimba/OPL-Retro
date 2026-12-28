@@ -92,7 +92,8 @@ static void vdp_data_write(uint16_t value)
 {
     MDVDP *vdp = &g_md.vdp;
 
-    md_inline_flush_pending();
+    if ((md_inline_pending_start >= 0) && (md_inline_fb != NULL))
+        md_inline_flush_pending();
     int cmd = vdp->code & 0x0F;
     uint32_t inc = vdp->regs[15] ? vdp->regs[15] : 1;
 
@@ -103,11 +104,35 @@ static void vdp_data_write(uint16_t value)
         if (length == 0)
             length = 0x10000;
         vdp_write_vram_word(value);
-        for (uint32_t i = 0; i < length; i++) {
-            uint32_t addr = vdp->addr & 0xFFFF;
-            g_md.vram[addr] = fill;
-            vdp_update_tile_row(addr);
-            vdp->addr += inc;
+        if ((inc == 1u) || (inc == 2u)) {
+            uint32_t first = vdp->addr & 0xFFFFu;
+            uint32_t addr = first;
+            uint32_t last = (first + (inc * (length - 1u))) & 0xFFFFu;
+            uint32_t r, r_end;
+
+            for (uint32_t i = 0; i < length; i++) {
+                g_md.vram[addr] = fill;
+                addr = (addr + inc) & 0xFFFFu;
+            }
+            vdp->addr += inc * length;
+            r = first >> 2;
+            r_end = last >> 2;
+            if (r <= r_end) {
+                for (; r <= r_end; r++)
+                    vdp_update_tile_row(r << 2);
+            } else {
+                for (; r < 0x4000u; r++)
+                    vdp_update_tile_row(r << 2);
+                for (r = 0; r <= r_end; r++)
+                    vdp_update_tile_row(r << 2);
+            }
+        } else {
+            for (uint32_t i = 0; i < length; i++) {
+                uint32_t addr = vdp->addr & 0xFFFF;
+                g_md.vram[addr] = fill;
+                vdp_update_tile_row(addr);
+                vdp->addr += inc;
+            }
         }
         vdp->dma_fill_pending = 0;
         return;
@@ -128,6 +153,19 @@ static void vdp_data_write(uint16_t value)
         default:
             break;
     }
+}
+
+void md_vdp_data_port(uint16_t value)
+{
+    MDVDP *vdp = &g_md.vdp;
+
+    if (!vdp->dma_fill_pending && ((vdp->code & 0x0F) == 1)) {
+        if ((md_inline_pending_start >= 0) && (md_inline_fb != NULL))
+            md_inline_flush_pending();
+        vdp_write_vram_word(value);
+        return;
+    }
+    vdp_data_write(value);
 }
 
 void vdp_reset(void)
@@ -244,7 +282,8 @@ void vdp_write_ctrl(uint16_t value)
 {
     MDVDP *vdp = &g_md.vdp;
 
-    md_inline_flush_pending();
+    if ((md_inline_pending_start >= 0) && (md_inline_fb != NULL))
+        md_inline_flush_pending();
 
     if (vdp->latch) {
         vdp->latch = 0;
@@ -339,19 +378,7 @@ static void md_init_pair_index(void)
 
 static inline void vdp_fill_row(uint8_t *row, int width, uint8_t color)
 {
-    if ((((uintptr_t)row) & 3u) == 0) {
-        uint32_t color4 = (uint32_t)color * 0x01010101u;
-        uint32_t *row32 = (uint32_t *)(void *)row;
-        int quads = width >> 2;
-
-        for (int x = 0; x < quads; x++)
-            row32[x] = color4;
-        for (int x = quads << 2; x < width; x++)
-            row[x] = color;
-    } else {
-        for (int x = 0; x < width; x++)
-            row[x] = color;
-    }
+    memset(row, color, (size_t)width);
 }
 
 static inline void vdp_put_pair(uint8_t *row, int pos, uint16_t colors, int aligned)
@@ -419,7 +446,12 @@ static inline void vdp_write_tile_opaque(uint8_t *row, int x, uint16_t p0, uint1
 {
     uint8_t *dst = row + x;
 
-    if (!(x & 1)) {
+    if ((((uintptr_t)dst) & 3u) == 0) {
+        uint32_t *d32 = (uint32_t *)(void *)dst;
+
+        d32[0] = (uint32_t)p0 | ((uint32_t)p1 << 16);
+        d32[1] = (uint32_t)p2 | ((uint32_t)p3 << 16);
+    } else if (!(x & 1)) {
         uint16_t *d16 = (uint16_t *)(void *)dst;
 
         d16[0] = p0;
@@ -435,6 +467,19 @@ static inline void vdp_write_tile_opaque(uint8_t *row, int x, uint16_t p0, uint1
         dst[5] = (uint8_t)(p2 >> 8);
         dst[6] = (uint8_t)p3;
         dst[7] = (uint8_t)(p3 >> 8);
+    }
+}
+
+static inline void vdp_write_tile_opaque8(uint8_t *row, int x, uint16_t p0, uint16_t p1, uint16_t p2,
+                                          uint16_t p3, int aligned8)
+{
+    if (aligned8) {
+        uint64_t v = (uint64_t)p0 | ((uint64_t)p1 << 16) | ((uint64_t)p2 << 32) |
+                     ((uint64_t)p3 << 48);
+
+        *(uint64_t *)(void *)(row + x) = v;
+    } else {
+        vdp_write_tile_opaque(row, x, p0, p1, p2, p3);
     }
 }
 
@@ -878,6 +923,7 @@ static int vdp_collect_sprites_line(uint8_t *sp_buf, int y, int width, int sprit
     int sp_all_max = -1;
 
     int active_sprite_count = 0;
+    int im2_mode = ((g_md.vdp.regs[12] & 0x06) == 0x06);
 
     for (int si = 0; (si < sprite_count) && (active_sprite_count < max_line_sprites); si++) {
         const MDSpriteInfo *sp = &md_sprites[si];
@@ -895,7 +941,6 @@ static int vdp_collect_sprites_line(uint8_t *sp_buf, int y, int width, int sprit
             uint8_t base_color = sp->base_color;
             int clip_x0 = (sx < 0) ? 0 : sx;
             int clip_x1 = (sx + spr_w > width) ? width : (sx + spr_w);
-            int im2_mode = ((g_md.vdp.regs[12] & 0x06) == 0x06);
 
             if (im2_mode) {
                 int vy_off = (src_y << 1) + sp->im2_parity;
@@ -931,89 +976,95 @@ static int vdp_collect_sprites_line(uint8_t *sp_buf, int y, int width, int sprit
 
             active_sprite_count++;
 
-            for (c = 0; c < w_cells; c++) {
-                int dest_base = sx + c * 8;
-                int src_cell = sp->hflip ? (w_cells - 1 - c) : c;
-                uint16_t tile = (uint16_t)(sp->tile_base + src_cell * h_cells + cell_y);
-                uint32_t tile_row;
-                if (im2_mode)
-                    tile_row = ((uint32_t)(tile & 0x3FF) << 6) + (uint32_t)py * 4u;
-                else
-                    tile_row = ((uint32_t)(tile & 0x7FF) << 5) + (uint32_t)py * 4u;
-                int p0 = 0;
-                int p1 = 8;
-                int p;
+            {
+                int pal = (base_color >> 4) & 3;
+                int pri_idx = pri ? 1 : 0;
+                int hflip = sp->hflip;
+                const uint16_t *tab = hflip ? md_sprite_pair_rev[pri_idx][pal] : md_sprite_pair[pri_idx][pal];
 
-                if (dest_base < 0)
-                    p0 = -dest_base;
-                if (dest_base + 8 > width)
-                    p1 = width - dest_base;
-                if (p1 > 8)
-                    p1 = 8;
+                for (c = 0; c < w_cells; c++) {
+                    int dest_base = sx + c * 8;
+                    int src_cell = hflip ? (w_cells - 1 - c) : c;
+                    uint16_t tile = (uint16_t)(sp->tile_base + src_cell * h_cells + cell_y);
+                    uint32_t tile_row;
+                    if (im2_mode)
+                        tile_row = ((uint32_t)(tile & 0x3FF) << 6) + (uint32_t)py * 4u;
+                    else
+                        tile_row = ((uint32_t)(tile & 0x7FF) << 5) + (uint32_t)py * 4u;
+                    int p0 = 0;
+                    int p1 = 8;
+                    int p;
 
-                if ((p0 == 0) && (p1 == 8)) {
-                    const uint8_t *tr = &g_md.vram[tile_row];
-                    int pal = (base_color >> 4) & 3;
-                    int pri_idx = pri ? 1 : 0;
-                    const uint16_t *tab = sp->hflip ? md_sprite_pair_rev[pri_idx][pal] : md_sprite_pair[pri_idx][pal];
-                    uint16_t q0, q1, q2, q3;
-                    int wrote = 0;
+                    if (dest_base < 0)
+                        p0 = -dest_base;
+                    if (dest_base + 8 > width)
+                        p1 = width - dest_base;
+                    if (p1 > 8)
+                        p1 = 8;
 
-                    if (!sp->hflip) {
-                        q0 = tab[tr[0]];
-                        q1 = tab[tr[1]];
-                        q2 = tab[tr[2]];
-                        q3 = tab[tr[3]];
-                    } else {
-                        q0 = tab[tr[3]];
-                        q1 = tab[tr[2]];
-                        q2 = tab[tr[1]];
-                        q3 = tab[tr[0]];
-                    }
-                    {
-                        uint16_t qs[4];
-                        int qi;
-                        qs[0] = q0;
-                        qs[1] = q1;
-                        qs[2] = q2;
-                        qs[3] = q3;
-                        for (qi = 0; qi < 4; qi++) {
-                            uint16_t col = qs[qi];
-                            int xs = dest_base + qi * 2;
-                            if (!col)
-                                continue;
-                            if ((col & 0x00FFu) && (sp_buf[xs] == 0)) {
-                                sp_buf[xs] = (uint8_t)col;
-                                wrote = 1;
-                            }
-                            if ((col & 0xFF00u) && (sp_buf[xs + 1] == 0)) {
-                                sp_buf[xs + 1] = (uint8_t)(col >> 8);
-                                wrote = 1;
+                    if ((p0 == 0) && (p1 == 8)) {
+                        const uint8_t *tr = &g_md.vram[tile_row];
+                        uint16_t q0, q1, q2, q3;
+                        int wrote = 0;
+
+                        if (!hflip) {
+                            q0 = tab[tr[0]];
+                            q1 = tab[tr[1]];
+                            q2 = tab[tr[2]];
+                            q3 = tab[tr[3]];
+                        } else {
+                            q0 = tab[tr[3]];
+                            q1 = tab[tr[2]];
+                            q2 = tab[tr[1]];
+                            q3 = tab[tr[0]];
+                        }
+                        {
+                            uint16_t qs[4];
+                            int qi;
+
+                            qs[0] = q0;
+                            qs[1] = q1;
+                            qs[2] = q2;
+                            qs[3] = q3;
+                            for (qi = 0; qi < 4; qi++) {
+                                uint16_t col = qs[qi];
+                                int xs = dest_base + qi * 2;
+
+                                if (!col)
+                                    continue;
+                                if ((col & 0x00FFu) && (sp_buf[xs] == 0)) {
+                                    sp_buf[xs] = (uint8_t)col;
+                                    wrote = 1;
+                                }
+                                if ((col & 0xFF00u) && (sp_buf[xs + 1] == 0)) {
+                                    sp_buf[xs + 1] = (uint8_t)(col >> 8);
+                                    wrote = 1;
+                                }
                             }
                         }
-                    }
-                    if (wrote) {
-                        if (pri)
-                            sp_high = 1;
-                        else
-                            sp_low = 1;
-                    }
-                } else {
-                    for (p = p0; p < p1; p++) {
-                        int sx_pos = dest_base + p;
-                        int src_p = sp->hflip ? (7 - p) : p;
-                        uint8_t byte, pix;
-
-                        if (sp_buf[sx_pos] != 0)
-                            continue;
-                        byte = g_md.vram[tile_row + (uint32_t)(src_p >> 1)];
-                        pix = (src_p & 1) ? (uint8_t)(byte & 0x0F) : (uint8_t)(byte >> 4);
-                        if (pix != 0) {
-                            sp_buf[sx_pos] = base_color | pix;
+                        if (wrote) {
                             if (pri)
                                 sp_high = 1;
                             else
                                 sp_low = 1;
+                        }
+                    } else {
+                        for (p = p0; p < p1; p++) {
+                            int sx_pos = dest_base + p;
+                            int src_p = hflip ? (7 - p) : p;
+                            uint8_t byte, pix;
+
+                            if (sp_buf[sx_pos] != 0)
+                                continue;
+                            byte = g_md.vram[tile_row + (uint32_t)(src_p >> 1)];
+                            pix = (src_p & 1) ? (uint8_t)(byte & 0x0F) : (uint8_t)(byte >> 4);
+                            if (pix != 0) {
+                                sp_buf[sx_pos] = base_color | pix;
+                                if (pri)
+                                    sp_high = 1;
+                                else
+                                    sp_low = 1;
+                            }
                         }
                     }
                 }
@@ -1115,6 +1166,7 @@ static void vdp_draw_plane_panel(uint8_t *row0, int stride, int y0, int count, i
     int tile_mask = im2 ? 0x3FF : 0x7FF;
     int tile_shift = im2 ? 4 : 3;
     int tile_byte_shift = im2 ? 6 : 5;
+    int align8_base = ((((uintptr_t)row0) & 7u) == 0u) && ((stride & 7) == 0);
 
     while (y < y_end) {
         int vy = im2 ? ((y << 1) | field) : y;
@@ -1179,52 +1231,56 @@ static void vdp_draw_plane_panel(uint8_t *row0, int stride, int y0, int count, i
                         const uint8_t *tdata = vram + ((uint32_t)tile << tile_byte_shift);
                         uint8_t *row = row0 + (size_t)(y - y0) * (size_t)stride;
 
-                        for (int k = 0; k < nseg; k++) {
-                            int p = py0 + k * py_step;
-                            int py = vflip ? (py_mask - p) : p;
-                            uint32_t bm = 1u << py;
-                            const uint8_t *tr = tdata + ((uint32_t)py << 2);
+                        {
+                            int py = vflip ? (py_mask - py0) : py0;
+                            int py_inc = vflip ? -py_step : py_step;
+                            for (int k = 0; k < nseg; k++) {
+                                uint32_t bm = 1u << py;
+                                const uint8_t *tr = tdata + ((uint32_t)py << 2);
 
-                            if (op & bm) {
-                                uint8_t b0 = tr[0];
-                                uint8_t b1 = tr[1];
-                                uint8_t b2 = tr[2];
-                                uint8_t b3 = tr[3];
-                                uint16_t p0, p1, p2, p3;
+                                if (op & bm) {
+                                    uint8_t b0 = tr[0];
+                                    uint8_t b1 = tr[1];
+                                    uint8_t b2 = tr[2];
+                                    uint8_t b3 = tr[3];
+                                    uint16_t p0, p1, p2, p3;
 
-                                if (!hflip) {
-                                    p0 = pair[b0];
-                                    p1 = pair[b1];
-                                    p2 = pair[b2];
-                                    p3 = pair[b3];
-                                } else {
-                                    p0 = pair_rev[b3];
-                                    p1 = pair_rev[b2];
-                                    p2 = pair_rev[b1];
-                                    p3 = pair_rev[b0];
+                                    if (!hflip) {
+                                        p0 = pair[b0];
+                                        p1 = pair[b1];
+                                        p2 = pair[b2];
+                                        p3 = pair[b3];
+                                    } else {
+                                        p0 = pair_rev[b3];
+                                        p1 = pair_rev[b2];
+                                        p2 = pair_rev[b1];
+                                        p3 = pair_rev[b0];
+                                    }
+                                    vdp_write_tile_opaque8(row, x, p0, p1, p2, p3,
+                                                           align8_base && ((x & 7) == 0));
+                                } else if (nz & bm) {
+                                    uint8_t b0 = tr[0];
+                                    uint8_t b1 = tr[1];
+                                    uint8_t b2 = tr[2];
+                                    uint8_t b3 = tr[3];
+                                    uint16_t p0, p1, p2, p3;
+
+                                    if (!hflip) {
+                                        p0 = pair[b0];
+                                        p1 = pair[b1];
+                                        p2 = pair[b2];
+                                        p3 = pair[b3];
+                                    } else {
+                                        p0 = pair_rev[b3];
+                                        p1 = pair_rev[b2];
+                                        p2 = pair_rev[b1];
+                                        p3 = pair_rev[b0];
+                                    }
+                                    vdp_put_tile_full(row, x, p0, p1, p2, p3);
                                 }
-                                vdp_write_tile_opaque(row, x, p0, p1, p2, p3);
-                            } else if (nz & bm) {
-                                uint8_t b0 = tr[0];
-                                uint8_t b1 = tr[1];
-                                uint8_t b2 = tr[2];
-                                uint8_t b3 = tr[3];
-                                uint16_t p0, p1, p2, p3;
-
-                                if (!hflip) {
-                                    p0 = pair[b0];
-                                    p1 = pair[b1];
-                                    p2 = pair[b2];
-                                    p3 = pair[b3];
-                                } else {
-                                    p0 = pair_rev[b3];
-                                    p1 = pair_rev[b2];
-                                    p2 = pair_rev[b1];
-                                    p3 = pair_rev[b0];
-                                }
-                                vdp_put_tile_full(row, x, p0, p1, p2, p3);
+                                row += stride;
+                                py += py_inc;
                             }
-                            row += stride;
                         }
                     }
                 } else {
