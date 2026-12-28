@@ -109,6 +109,7 @@ int vdp_get_height(void);
 void m68k_reset(void);
 void m68k_run(int max_cycles);
 void m68k_set_irq(int level);
+void md_vdp_data_port(uint16_t value);
 
 void md_run_frame(uint8_t *framebuffer, int stride);
 

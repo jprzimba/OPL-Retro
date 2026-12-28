@@ -12,6 +12,7 @@
 Based on Open PS2 Loader 1.2.0 Beta.
 
 RETRO:
+* Further improved Mortal Kombat 3 performance with 68000 decompressor, sprite-script and controller fast paths, batching VDP fills and tile writes, compact plane rendering, and Z80 sound-driver wrappers.
 * Further improved Mortal Kombat 1, 2 and 3 performance with compact Z80 call/return/stack/ALU fast paths, interrupt-safe branch/call fusions, PS2-tailored Z80 handler splitting to reduce instruction-cache pressure, and a 68000 CLR fast path.
 * Improved Mortal Kombat 1 and 3 performance with 68000 fast paths for DBF self-loops and CMP/TST long-address polling loops.
 * Sped up the 68000 dispatcher for every game by evaluating loop fast-path gates only for opcode lines that can match.
