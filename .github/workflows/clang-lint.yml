@@ -3,11 +3,21 @@ name: Clang-format
 on:
   pull_request:
     paths:
-      - '.'
+      - "**.c"
+      - "**.cpp"
+      - "**.h"
+      - "**.hpp"
+      - ".clang-format"
+      - ".github/workflows/clang-lint.yml"
   merge_group:
   push:
     paths:
-      - '.'
+      - "**.c"
+      - "**.cpp"
+      - "**.h"
+      - "**.hpp"
+      - ".clang-format"
+      - ".github/workflows/clang-lint.yml"
 jobs:
   cancel-runs:
     if: github.event_name == 'pull_request' && github.ref != 'refs/heads/main'
@@ -40,6 +50,16 @@ jobs:
         uses: DoozyX/clang-format-lint-action@v0.17
         with:
           source: "."
-          extensions: "cpp,hpp,h,c"
+          extensions: "c,cpp,h,hpp"
           clangFormatVersion: 17
           inplace: true
+
+      - name: Run add and commit
+        if: ${{ github.ref != 'refs/heads/main' }}
+        uses: EndBug/add-and-commit@v9.1.4
+        with:
+          author_name: GitHub Actions
+          author_email: github-actions[bot]@users.noreply.github.com
+          message: "Code format - (Clang-format)"
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
