@@ -12,6 +12,7 @@
 Based on Open PS2 Loader 1.2.0 Beta.
 
 RETRO:
+* Improved Mortal Kombat 1 and 3 performance with 68000 fast paths for DBF self-loops and CMP/TST long-address polling loops.
 * Fixed 3 Ninjas Kick Back and Mortal Kombat 1/2 hangs by advancing the Z80 on reset release and adding VDP H/V counter reads.
 * Implemented YM2612 timer/status support and fixed Z80 banked work RAM reads, restoring Contra: Hard Corps audio.
 * Added 68000 idle/wait-loop fast paths and VDP window panel rendering to improve Gunstar Heroes and Contra: Hard Corps performance.
