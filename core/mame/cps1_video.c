@@ -2,6 +2,14 @@
 
 #include <string.h>
 
+#if defined(__GNUC__)
+	#define CPS1_FAST_INLINE static __attribute__((always_inline)) inline
+#elif defined(_MSC_VER)
+	#define CPS1_FAST_INLINE static __forceinline
+#else
+	#define CPS1_FAST_INLINE static inline
+#endif
+
 #define CPS1_OBJ_BASE_REG 0
 #define CPS1_SCROLL1_BASE_REG 1
 #define CPS1_SCROLL2_BASE_REG 2
@@ -23,8 +31,36 @@
 #define CPS1_LAYER_CONTROL_INDEX 5
 #define CPS1_PALETTE_CONTROL_INDEX 2
 
+/* Visible 384x224 crop position within the CPS1 512x262 raw screen. */
+#define CPS1_RAW_X_OFFSET 64
+#define CPS1_RAW_Y_OFFSET 16
+
+#define CPS1_TILE_DESC_MAX 64
+
 static const uint8_t cps1_priority_index[4] = { 6, 7, 0, 1 };
 static uint8_t cps1_fg_prio[CPS1_SCREEN_WIDTH * CPS1_SCREEN_HEIGHT];
+static uint32_t cps1_spread4[256];
+static int cps1_spread4_ready;
+static uint8_t cps1_pri_table[4][16];
+/* Per-tile blank (all pen 15) cache: 2 bits per tile code (0 unknown, 1 blank, 2 opaque data). */
+static uint8_t cps1_blank_cache_l1[0x20000 / 4];
+static uint8_t cps1_blank_cache_l2[0x08000 / 4];
+static uint8_t cps1_blank_cache_l3[0x02000 / 4];
+
+typedef struct
+{
+	const uint16_t* palette;
+	uint32_t gfx_offset;
+	int16_t sx;
+	int16_t px0;
+	int16_t px1;
+	const uint8_t* pri_tbl;
+	uint8_t hflip;
+	uint8_t vflip;
+	uint8_t valid;
+	uint8_t opaque;
+	uint8_t pairs;
+} cps1_tile_desc_t;
 
 static uint32_t cps1_base_word(int reg, uint32_t boundary) {
 	uint32_t base = (uint32_t)g_cps1.cps_a_regs[reg] * 256u;
@@ -43,8 +79,31 @@ static uint16_t cps1_palette_rgb555(uint16_t palette) {
 	return (uint16_t)(0x8000u | ((uint16_t)(r >> 3) << 0) | ((uint16_t)(g >> 3) << 5) | ((uint16_t)(b >> 3) << 10));
 }
 
+static void cps1_init_spread_table(void) {
+	int b;
+
+	if (cps1_spread4_ready) {
+		return;
+	}
+	for (b = 0; b < 256; b++) {
+		uint32_t value = 0;
+
+		for (int x = 0; x < 8; x++) {
+			if ((b & (0x80 >> x)) != 0) {
+				value |= 1u << (4 * x);
+			}
+		}
+		cps1_spread4[b] = value;
+	}
+	cps1_spread4_ready = 1;
+}
+
 void cps1_video_reset(void) {
 	memset(cps1_fg_prio, 0, sizeof(cps1_fg_prio));
+	memset(cps1_blank_cache_l1, 0, sizeof(cps1_blank_cache_l1));
+	memset(cps1_blank_cache_l2, 0, sizeof(cps1_blank_cache_l2));
+	memset(cps1_blank_cache_l3, 0, sizeof(cps1_blank_cache_l3));
+	cps1_init_spread_table();
 }
 
 void cps1_update_video_bases(void) {
@@ -116,38 +175,6 @@ static int cps1_map_tile_code(int layer, uint16_t code) {
 	}
 }
 
-static int cps1_gfx_pixel(int layer, uint32_t code, int x, int y, int gfxset) {
-	uint32_t offset;
-	int bit;
-	uint8_t b0;
-	uint8_t b1;
-	uint8_t b2;
-	uint8_t b3;
-
-	if ((g_cps1.gfx_rom == NULL) || (g_cps1.gfx_rom_size < CPS1_GFX_SIZE)) {
-		return 15;
-	}
-	if (layer == 1) {
-		offset = code * 64u + (uint32_t)y * 8u + (uint32_t)(gfxset ? 4 : 0);
-		bit = x;
-	} else if (layer == 2) {
-		offset = code * 128u + (uint32_t)y * 8u + (uint32_t)((x >= 8) ? 4 : 0);
-		bit = x & 7;
-	} else {
-		offset = code * 512u + (uint32_t)y * 16u + (uint32_t)((x >> 3) * 4);
-		bit = x & 7;
-	}
-	if ((offset + 3u) >= g_cps1.gfx_rom_size) {
-		return 15;
-	}
-	bit = 7 - (bit & 7);
-	b0 = g_cps1.gfx_rom[offset + 0u];
-	b1 = g_cps1.gfx_rom[offset + 1u];
-	b2 = g_cps1.gfx_rom[offset + 2u];
-	b3 = g_cps1.gfx_rom[offset + 3u];
-	return (((b3 >> bit) & 1) << 0) | (((b2 >> bit) & 1) << 1) | (((b1 >> bit) & 1) << 2) | (((b0 >> bit) & 1) << 3);
-}
-
 static int cps1_tile_index(int layer, int col, int row) {
 	if (layer == 1) {
 		return (row & 0x1F) + ((col & 0x3F) << 5) + ((row & 0x20) << 6);
@@ -158,17 +185,181 @@ static int cps1_tile_index(int layer, int col, int row) {
 	return (row & 0x07) + ((col & 0x3F) << 3) + ((row & 0x38) << 6);
 }
 
-static int cps1_tile_high_priority(int group, int pen) {
-	uint16_t reg = g_cps1.cps_b_regs[cps1_priority_index[group & 3]];
-
-	return ((reg >> pen) & 1u) != 0;
+CPS1_FAST_INLINE uint32_t cps1_decode_group(const uint8_t* src) {
+	return (cps1_spread4[src[3]] << 3) | (cps1_spread4[src[2]] << 2) | (cps1_spread4[src[1]] << 1) | cps1_spread4[src[0]];
 }
 
-static void cps1_draw_tilemap(int layer, int prepare_high, uint16_t* framebuffer, int stride) {
+CPS1_FAST_INLINE uint32_t cps1_nibble_reverse(uint32_t value) {
+	value = ((value & 0x0000FFFFu) << 16) | (value >> 16);
+	value = ((value & 0x00FF00FFu) << 8) | ((value >> 8) & 0x00FF00FFu);
+	value = ((value & 0x0F0F0F0Fu) << 4) | ((value >> 4) & 0x0F0F0F0Fu);
+	return value;
+}
+
+/* Returns 1 if every pixel is pen 15 (transparent), 2 if mixed, 3 if fully opaque. */
+static int cps1_tile_state(int layer, int code, int gfxset, uint32_t gfx_offset) {
+	const uint8_t* gfx = g_cps1.gfx_rom;
+	uint8_t* cache;
+	uint32_t index;
+	uint32_t shift;
+	uint32_t state;
+	int blank = 1;
+	int has_transparent = 0;
+
+	if (layer == 1) {
+		cache = cps1_blank_cache_l1;
+		index = ((uint32_t)code << 1) | (uint32_t)(gfxset != 0);
+	} else if (layer == 2) {
+		cache = cps1_blank_cache_l2;
+		index = (uint32_t)code;
+	} else {
+		cache = cps1_blank_cache_l3;
+		index = (uint32_t)code;
+	}
+	shift = (index & 3u) * 2u;
+	state = (uint32_t)(cache[index >> 2] >> shift) & 3u;
+	if (state != 0) {
+		return (int)state;
+	}
+
+	if (layer == 1) {
+		for (int y = 0; y < 8; y++) {
+			const uint8_t* p = gfx + gfx_offset + (uint32_t)y * 8u;
+			uint8_t a = (uint8_t)(p[0] & p[1] & p[2] & p[3]);
+
+			if (a != 0xFFu) {
+				blank = 0;
+			}
+			if (a != 0) {
+				has_transparent = 1;
+			}
+			if (!blank && has_transparent) {
+				break;
+			}
+		}
+	} else {
+		int group_count = (layer == 2) ? 32 : 128;
+		const uint8_t* p = gfx + gfx_offset;
+
+		for (int i = 0; i < group_count; i++, p += 4) {
+			uint8_t a = (uint8_t)(p[0] & p[1] & p[2] & p[3]);
+
+			if (a != 0xFFu) {
+				blank = 0;
+			}
+			if (a != 0) {
+				has_transparent = 1;
+			}
+			if (!blank && has_transparent) {
+				break;
+			}
+		}
+	}
+
+	state = blank ? 1u : (has_transparent ? 2u : 3u);
+	cache[index >> 2] = (uint8_t)((cache[index >> 2] & ~(3u << shift)) | (state << shift));
+	return (int)state;
+}
+
+CPS1_FAST_INLINE void cps1_blit_opaque_full(uint16_t* dst, uint8_t* pri, const uint8_t* pri_tbl, const uint16_t* palette, uint32_t packed) {
+	uint32_t p = packed;
+
+	if (pri_tbl == NULL) {
+		for (int x = 0; x < 8; x++) {
+			dst[x] = palette[p & 0xFu];
+			p >>= 4;
+		}
+	} else {
+		for (int x = 0; x < 8; x++) {
+			uint32_t pen = p & 0xFu;
+
+			p >>= 4;
+			dst[x] = palette[pen];
+			pri[x] = pri_tbl[pen];
+		}
+	}
+}
+
+CPS1_FAST_INLINE void cps1_blit_opaque_pairs(uint16_t* dst, uint8_t* pri, const uint8_t* pri_tbl, const uint16_t* palette, uint32_t packed) {
+	uint32_t* d32 = (uint32_t*)dst;
+	uint32_t p = packed;
+
+	if (pri_tbl == NULL) {
+		d32[0] = (uint32_t)palette[p & 0xFu] | ((uint32_t)palette[(p >> 4) & 0xFu] << 16);
+		d32[1] = (uint32_t)palette[(p >> 8) & 0xFu] | ((uint32_t)palette[(p >> 12) & 0xFu] << 16);
+		d32[2] = (uint32_t)palette[(p >> 16) & 0xFu] | ((uint32_t)palette[(p >> 20) & 0xFu] << 16);
+		d32[3] = (uint32_t)palette[(p >> 24) & 0xFu] | ((uint32_t)palette[(p >> 28) & 0xFu] << 16);
+	} else {
+		for (int x = 0; x < 8; x += 2) {
+			uint32_t pen0 = p & 0xFu;
+			uint32_t pen1 = (p >> 4) & 0xFu;
+
+			p >>= 8;
+			d32[x >> 1] = (uint32_t)palette[pen0] | ((uint32_t)palette[pen1] << 16);
+			pri[x] = pri_tbl[pen0];
+			pri[x + 1] = pri_tbl[pen1];
+		}
+	}
+}
+
+CPS1_FAST_INLINE void cps1_blit_group_full(uint16_t* dst, uint8_t* pri, const uint8_t* pri_tbl, const uint16_t* palette, uint32_t packed) {
+	if (packed == 0xFFFFFFFFu) {
+		if ((pri_tbl != NULL) && (pri_tbl[15] != 0)) {
+			memset(pri, 1, 8);
+		}
+		return;
+	}
+	if (pri_tbl == NULL) {
+		for (int x = 0; x < 8; x++) {
+			uint32_t pen = packed & 0xFu;
+
+			packed >>= 4;
+			if (pen != 15u) {
+				dst[x] = palette[pen];
+			}
+		}
+	} else {
+		for (int x = 0; x < 8; x++) {
+			uint32_t pen = packed & 0xFu;
+
+			packed >>= 4;
+			pri[x] = pri_tbl[pen];
+			if (pen != 15u) {
+				dst[x] = palette[pen];
+			}
+		}
+	}
+}
+
+CPS1_FAST_INLINE void cps1_blit_group_partial(uint16_t* dst, uint8_t* pri, const uint8_t* pri_tbl, const uint16_t* palette, uint32_t packed, int x0, int x1) {
+	if (pri_tbl == NULL) {
+		for (int x = x0; x < x1; x++) {
+			uint32_t pen = (packed >> (4 * x)) & 0xFu;
+
+			if (pen != 15u) {
+				dst[x] = palette[pen];
+			}
+		}
+	} else {
+		for (int x = x0; x < x1; x++) {
+			uint32_t pen = (packed >> (4 * x)) & 0xFu;
+
+			pri[x] = pri_tbl[pen];
+			if (pen != 15u) {
+				dst[x] = palette[pen];
+			}
+		}
+	}
+}
+
+static void cps1_draw_tilemap(int layer, int prepare_high, uint16_t* framebuffer, int stride, int pair_ok) {
 	int index = layer - 1;
 	int shift = (layer == 1) ? 3 : (layer == 2) ? 4
 												: 5;
 	int tile_size = 1 << shift;
+	int groups = (layer == 1) ? 1 : (layer == 2) ? 2
+												 : 4;
+	int row_stride = (layer == 3) ? 16 : 8;
 	int scrollx;
 	int scrolly;
 	int start_x;
@@ -181,14 +372,22 @@ static void cps1_draw_tilemap(int layer, int prepare_high, uint16_t* framebuffer
 	uint32_t color_base;
 	uint32_t world_x0;
 	uint32_t world_y0;
+	const uint8_t* gfx;
+	uint32_t gfx_size;
+	cps1_tile_desc_t tiles[CPS1_TILE_DESC_MAX];
 
 	if (!g_cps1.layer_enabled[index]) {
 		return;
 	}
+	if ((g_cps1.gfx_rom == NULL) || (g_cps1.gfx_rom_size < CPS1_GFX_SIZE)) {
+		return;
+	}
+	gfx = g_cps1.gfx_rom;
+	gfx_size = g_cps1.gfx_rom_size;
 	scrollx = g_cps1.scroll_x[index];
 	scrolly = g_cps1.scroll_y[index];
-	world_x0 = (uint32_t)(-scrollx);
-	world_y0 = (uint32_t)(-scrolly);
+	world_x0 = (uint32_t)(scrollx + CPS1_RAW_X_OFFSET) & (uint32_t)(tile_size * 64 - 1);
+	world_y0 = (uint32_t)(scrolly + CPS1_RAW_Y_OFFSET) & (uint32_t)(tile_size * 64 - 1);
 	start_x = -(int)(world_x0 & (uint32_t)(tile_size - 1));
 	start_y = -(int)(world_y0 & (uint32_t)(tile_size - 1));
 	start_col = (int)((world_x0 >> shift) & 63u);
@@ -199,63 +398,157 @@ static void cps1_draw_tilemap(int layer, int prepare_high, uint16_t* framebuffer
 
 	rows = (CPS1_SCREEN_HEIGHT - start_y + tile_size - 1) / tile_size;
 	cols = (CPS1_SCREEN_WIDTH - start_x + tile_size - 1) / tile_size;
+	if (cols > CPS1_TILE_DESC_MAX) {
+		cols = CPS1_TILE_DESC_MAX;
+	}
 
 	for (int ty = 0; ty < rows; ty++) {
 		int row = (start_row + ty) & 63;
 		int sy = start_y + ty * tile_size;
+		int py0 = (sy < 0) ? -sy : 0;
+		int py1 = (sy + tile_size > CPS1_SCREEN_HEIGHT) ? (CPS1_SCREEN_HEIGHT - sy) : tile_size;
+
+		if (py0 >= py1) {
+			continue;
+		}
 
 		for (int tx = 0; tx < cols; tx++) {
 			int col = (start_col + tx) & 63;
 			int sx = start_x + tx * tile_size;
+			cps1_tile_desc_t* desc = &tiles[tx];
 			int tile_index = cps1_tile_index(layer, col, row);
 			uint32_t entry = scroll_base + (uint32_t)tile_index * 2u;
-			uint16_t raw_code;
-			uint16_t attr;
-			int code;
-			int hflip;
-			int vflip;
-			int group;
-			uint32_t scheme;
-			int gfxset = (layer == 1) ? ((col & 1) != 0) : 0;
 
+			desc->valid = 0;
+			desc->opaque = 0;
+			desc->pairs = 0;
+			desc->pri_tbl = NULL;
+			desc->sx = (int16_t)sx;
+			desc->px0 = (int16_t)((sx < 0) ? -sx : 0);
+			desc->px1 = (int16_t)((sx + tile_size > CPS1_SCREEN_WIDTH) ? (CPS1_SCREEN_WIDTH - sx) : tile_size);
+			if (desc->px0 >= desc->px1) {
+				continue;
+			}
 			if ((entry + 1u) >= 0x18000u) {
 				continue;
 			}
-			raw_code = g_cps1.gfxram[entry];
-			attr = g_cps1.gfxram[entry + 1u];
-			code = cps1_map_tile_code(layer, raw_code);
-			if (code < 0) {
-				continue;
-			}
-			hflip = (attr & 0x20u) != 0;
-			vflip = (attr & 0x40u) != 0;
-			group = (attr >> 7) & 3;
-			scheme = color_base + (uint32_t)(attr & 0x1Fu);
+			{
+				uint16_t raw_code = g_cps1.gfxram[entry];
+				uint16_t attr = g_cps1.gfxram[entry + 1u];
+				int code = cps1_map_tile_code(layer, raw_code);
+				int group = (attr >> 7) & 3;
 
-			for (int py = 0; py < tile_size; py++) {
-				int dy = sy + py;
+				if (prepare_high) {
+					uint16_t pri_reg = g_cps1.cps_b_regs[cps1_priority_index[group]];
 
-				if ((dy < 0) || (dy >= CPS1_SCREEN_HEIGHT)) {
+					if (pri_reg != 0) {
+						desc->pri_tbl = cps1_pri_table[group];
+					}
+				}
+				if (code < 0) {
 					continue;
 				}
-				for (int px = 0; px < tile_size; px++) {
-					int dx = sx + px;
-					int x = hflip ? (tile_size - 1 - px) : px;
-					int y = vflip ? (tile_size - 1 - py) : py;
-					int pen;
-					uint32_t color_index;
+				{
+					uint32_t gfx_offset;
+					int gfxset = (layer == 1) ? ((col & 1) != 0) : 0;
 
-					if ((dx < 0) || (dx >= CPS1_SCREEN_WIDTH)) {
+					if (layer == 1) {
+						gfx_offset = (uint32_t)code * 64u + (uint32_t)(gfxset ? 4 : 0);
+					} else if (layer == 2) {
+						gfx_offset = (uint32_t)code * 128u;
+					} else {
+						gfx_offset = (uint32_t)code * 512u;
+					}
+					if ((gfx_offset + (uint32_t)tile_size * (uint32_t)row_stride) > gfx_size) {
 						continue;
 					}
-					pen = cps1_gfx_pixel(layer, (uint32_t)code, x, y, gfxset);
-					if (pen == 15) {
-						continue;
+					{
+						int tile_state = cps1_tile_state(layer, code, gfxset, gfx_offset);
+
+						if (tile_state == 1) {
+							continue;
+						}
+						desc->opaque = (uint8_t)(tile_state == 3);
 					}
-					color_index = (scheme << 4) + (uint32_t)pen;
-					framebuffer[(size_t)dy * (size_t)stride + (size_t)dx] = g_cps1.palette_rgb[color_index];
-					if (prepare_high && cps1_tile_high_priority(group, pen)) {
-						cps1_fg_prio[dy * CPS1_SCREEN_WIDTH + dx] = 1;
+					desc->palette = &g_cps1.palette_rgb[(color_base + (uint32_t)(attr & 0x1Fu)) << 4];
+					desc->gfx_offset = gfx_offset;
+					desc->hflip = (uint8_t)((attr & 0x20u) != 0);
+					desc->vflip = (uint8_t)((attr & 0x40u) != 0);
+					desc->pairs = (uint8_t)(pair_ok && ((sx & 1) == 0));
+					desc->valid = 1;
+				}
+			}
+		}
+
+		for (int py = py0; py < py1; py++) {
+			int dy = sy + py;
+			uint16_t* dst_row = framebuffer + (size_t)dy * (size_t)stride;
+			uint8_t* pri_row = cps1_fg_prio + (size_t)dy * CPS1_SCREEN_WIDTH;
+
+			for (int tx = 0; tx < cols; tx++) {
+				const cps1_tile_desc_t* desc = &tiles[tx];
+
+				if (!desc->valid) {
+					if ((desc->pri_tbl != NULL) && (desc->pri_tbl[15] != 0)) {
+						memset(pri_row + desc->sx + desc->px0, 1, (size_t)(desc->px1 - desc->px0));
+					}
+					continue;
+				}
+				{
+					int y = desc->vflip ? (tile_size - 1 - py) : py;
+					const uint8_t* gfx_row = gfx + desc->gfx_offset + (uint32_t)y * (uint32_t)row_stride;
+					int og0 = desc->px0 >> 3;
+					int og1 = (desc->px1 - 1) >> 3;
+
+					for (int og = og0; og <= og1; og++) {
+						int sg = desc->hflip ? (groups - 1 - og) : og;
+						const uint8_t* src = gfx_row + sg * 4;
+						int gx = desc->sx + (og << 3);
+						int j0 = (desc->px0 > (og << 3)) ? (desc->px0 - (og << 3)) : 0;
+						int j1 = (desc->px1 < ((og << 3) + 8)) ? (desc->px1 - (og << 3)) : 8;
+						uint32_t packed;
+
+						if (desc->opaque) {
+							packed = cps1_decode_group(src);
+							if (desc->hflip) {
+								packed = cps1_nibble_reverse(packed);
+							}
+							if ((j0 == 0) && (j1 == 8)) {
+								if (desc->pairs) {
+									cps1_blit_opaque_pairs(dst_row + gx, pri_row + gx, desc->pri_tbl, desc->palette, packed);
+								} else {
+									cps1_blit_opaque_full(dst_row + gx, pri_row + gx, desc->pri_tbl, desc->palette, packed);
+								}
+							} else {
+								cps1_blit_group_partial(dst_row + gx, pri_row + gx, desc->pri_tbl, desc->palette, packed, j0, j1);
+							}
+						} else {
+							uint8_t and4 = (uint8_t)(src[0] & src[1] & src[2] & src[3]);
+
+							if (and4 == 0xFFu) {
+								if ((desc->pri_tbl != NULL) && (desc->pri_tbl[15] != 0)) {
+									memset(pri_row + gx + j0, 1, (size_t)(j1 - j0));
+								}
+								continue;
+							}
+							packed = cps1_decode_group(src);
+							if (desc->hflip) {
+								packed = cps1_nibble_reverse(packed);
+							}
+							if ((j0 == 0) && (j1 == 8)) {
+								if (and4 == 0) {
+									if (desc->pairs) {
+										cps1_blit_opaque_pairs(dst_row + gx, pri_row + gx, desc->pri_tbl, desc->palette, packed);
+									} else {
+										cps1_blit_opaque_full(dst_row + gx, pri_row + gx, desc->pri_tbl, desc->palette, packed);
+									}
+								} else {
+									cps1_blit_group_full(dst_row + gx, pri_row + gx, desc->pri_tbl, desc->palette, packed);
+								}
+							} else {
+								cps1_blit_group_partial(dst_row + gx, pri_row + gx, desc->pri_tbl, desc->palette, packed, j0, j1);
+							}
+						}
 					}
 				}
 			}
@@ -264,32 +557,77 @@ static void cps1_draw_tilemap(int layer, int prepare_high, uint16_t* framebuffer
 }
 
 static void cps1_draw_sprite_tile(int code, int color, int flipx, int flipy, int sx, int sy, uint16_t* framebuffer, int stride) {
+	const uint8_t* gfx;
+	const uint16_t* palette;
+	int px0;
+	int px1;
+	int py0;
+	int py1;
+
 	if ((code < 0) || (code >= 0x8000)) {
 		return;
 	}
-	for (int py = 0; py < 16; py++) {
+	if ((g_cps1.gfx_rom == NULL) || (g_cps1.gfx_rom_size < CPS1_GFX_SIZE)) {
+		return;
+	}
+	gfx = g_cps1.gfx_rom;
+	palette = &g_cps1.palette_rgb[(uint32_t)color << 4];
+	sx -= CPS1_RAW_X_OFFSET;
+	sy -= CPS1_RAW_Y_OFFSET;
+	px0 = (sx < 0) ? -sx : 0;
+	px1 = (sx + 16 > CPS1_SCREEN_WIDTH) ? (CPS1_SCREEN_WIDTH - sx) : 16;
+	py0 = (sy < 0) ? -sy : 0;
+	py1 = (sy + 16 > CPS1_SCREEN_HEIGHT) ? (CPS1_SCREEN_HEIGHT - sy) : 16;
+	if ((px0 >= px1) || (py0 >= py1)) {
+		return;
+	}
+
+	for (int py = py0; py < py1; py++) {
+		int y = flipy ? (15 - py) : py;
 		int dy = sy + py;
+		const uint8_t* gfx_row = gfx + (uint32_t)code * 128u + (uint32_t)y * 8u;
+		uint16_t* dst_row = framebuffer + (size_t)dy * (size_t)stride;
+		const uint8_t* pri_row = cps1_fg_prio + (size_t)dy * CPS1_SCREEN_WIDTH;
+		int og0 = px0 >> 3;
+		int og1 = (px1 - 1) >> 3;
 
-		if ((dy < 0) || (dy >= CPS1_SCREEN_HEIGHT)) {
-			continue;
-		}
-		for (int px = 0; px < 16; px++) {
-			int dx = sx + px;
-			int x = flipx ? (15 - px) : px;
-			int y = flipy ? (15 - py) : py;
-			int pen;
+		for (int og = og0; og <= og1; og++) {
+			int sg = flipx ? (1 - og) : og;
+			uint32_t packed = cps1_decode_group(gfx_row + sg * 4);
+			int gx = sx + (og << 3);
+			int j0 = (px0 > (og << 3)) ? (px0 - (og << 3)) : 0;
+			int j1 = (px1 < ((og << 3) + 8)) ? (px1 - (og << 3)) : 8;
 
-			if ((dx < 0) || (dx >= CPS1_SCREEN_WIDTH)) {
+			if (flipx) {
+				packed = cps1_nibble_reverse(packed);
+			}
+			if (packed == 0xFFFFFFFFu) {
 				continue;
 			}
-			pen = cps1_gfx_pixel(2, (uint32_t)code, x, y, 0);
-			if (pen == 15) {
-				continue;
+			if ((j0 == 0) && (j1 == 8)) {
+				uint16_t* dst = dst_row + gx;
+				const uint8_t* pri = pri_row + gx;
+
+				for (int x = 0; x < 8; x++) {
+					uint32_t pen = packed & 0xFu;
+
+					packed >>= 4;
+					if ((pen != 15u) && (pri[x] == 0)) {
+						dst[x] = palette[pen];
+					}
+				}
+			} else {
+				uint16_t* dst = dst_row + gx;
+				const uint8_t* pri = pri_row + gx;
+
+				for (int x = j0; x < j1; x++) {
+					uint32_t pen = (packed >> (4 * x)) & 0xFu;
+
+					if ((pen != 15u) && (pri[x] == 0)) {
+						dst[x] = palette[pen];
+					}
+				}
 			}
-			if (cps1_fg_prio[dy * CPS1_SCREEN_WIDTH + dx] != 0) {
-				continue;
-			}
-			framebuffer[(size_t)dy * (size_t)stride + (size_t)dx] = g_cps1.palette_rgb[((uint32_t)color << 4) + (uint32_t)pen];
 		}
 	}
 }
@@ -351,16 +689,23 @@ static void cps1_draw_sprites(uint16_t* framebuffer, int stride) {
 void cps1_render_frame(uint16_t* framebuffer, int stride) {
 	int order[4];
 	uint16_t background;
+	int pair_ok;
 
+	cps1_init_spread_table();
+	pair_ok = ((((uintptr_t)framebuffer) & 3u) == 0) && ((stride & 1) == 0);
 	cps1_update_video_bases();
 	memset(cps1_fg_prio, 0, sizeof(cps1_fg_prio));
 
 	background = g_cps1.palette_rgb[0xBFF];
-	for (int y = 0; y < CPS1_SCREEN_HEIGHT; y++) {
-		uint16_t* row = framebuffer + (size_t)y * (size_t)stride;
+	{
+		uint32_t bg32 = (uint32_t)background | ((uint32_t)background << 16);
 
-		for (int x = 0; x < CPS1_SCREEN_WIDTH; x++) {
-			row[x] = background;
+		for (int y = 0; y < CPS1_SCREEN_HEIGHT; y++) {
+			uint32_t* row32 = (uint32_t*)(framebuffer + (size_t)y * (size_t)stride);
+
+			for (int x = 0; x < CPS1_SCREEN_WIDTH / 2; x++) {
+				row32[x] = bg32;
+			}
 		}
 	}
 
@@ -377,7 +722,7 @@ void cps1_render_frame(uint16_t* framebuffer, int stride) {
 		} else {
 			int prepare_high = (i < 3) && (order[i + 1] == 0);
 
-			cps1_draw_tilemap(layer, prepare_high, framebuffer, stride);
+			cps1_draw_tilemap(layer, prepare_high, framebuffer, stride, pair_ok);
 		}
 	}
 }

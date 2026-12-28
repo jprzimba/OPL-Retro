@@ -788,10 +788,10 @@ $(EE_OBJS_DIR)retro_cps1_rom.o: core/mame/cps1_rom.c core/mame/cps1.h | $(EE_OBJ
 	$(EE_CC) $(EE_CFLAGS) -O2 -fomit-frame-pointer -fno-strict-aliasing $(EE_INCS) -c $< -o $@
 
 $(EE_OBJS_DIR)retro_cps1_video.o: core/mame/cps1_video.c core/mame/cps1.h | $(EE_OBJS_DIR)
-	$(EE_CC) $(EE_CFLAGS) -O2 -fomit-frame-pointer -fno-strict-aliasing $(EE_INCS) -c $< -o $@
+	$(EE_CC) $(EE_CFLAGS) -O3 -fomit-frame-pointer -fno-strict-aliasing $(EE_INCS) -c $< -o $@
 
 $(EE_OBJS_DIR)retro_cps1_m68k.o: core/mame/cps1_m68k.c core/mame/cps1.h | $(EE_OBJS_DIR)
-	$(EE_CC) $(EE_CFLAGS) -Os -fomit-frame-pointer -fno-strict-aliasing $(EE_INCS) -c $< -o $@
+	$(EE_CC) $(EE_CFLAGS) -O2 -fomit-frame-pointer -fno-strict-aliasing $(EE_INCS) -c $< -o $@
 
 $(EE_OBJS_DIR)retro_mame_ps2.o: core/mame/mame_ps2.c core/mame/mame.h core/mame/cps1.h | $(EE_OBJS_DIR)
 	$(EE_CC) $(EE_CFLAGS) -O3 -fomit-frame-pointer $(EE_INCS) -c $< -o $@
