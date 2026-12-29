@@ -1,0 +1,48 @@
+# SNES core - compatibility regression record
+
+Every game that has been run must stay working after each modification.
+Record: title, ROM, region, checksum, video/audio/input/save behaviour,
+known limitations and status.
+
+## Super Mario World (U)
+
+| Field | Value |
+| --- | --- |
+| Title | Super Mario World (U) |
+| ROM file | `games/Super Mario World (U) [!].zip` (inner file `smw.smc`, 512-byte copier header) |
+| Region | NTSC-U (LoROM, map mode `$20`, SRAM `$0800` = 2 KB, reset vector `$8000`) |
+| ROM size | 524288 bytes after the header strip |
+| CRC32 | `B19ED489` (SHA-1 `6b47bb75d16514b6a476aa0c73a683a2a4c18765`) |
+| Header checksum | `$A0DA` / complement `$5F25` |
+| Test host | `pc/snestest` harness (MSVC build), 1500 frames = 25 s |
+
+### Observed behaviour
+
+| Frame | Result |
+| --- | --- |
+| 0 - 60 | Black screen (boot, APU handshake, forced blank) |
+| ~120 - 180 | "-Nintendo- Presents" text renders correctly |
+| ~210 - 240 | Fade out driven by the NMI handler (`$2100` brightness ramp) |
+| ~260 | APU driver re-sync, HDMA channel 7 enabled, level data loaded |
+| 600 | Title screen: logo, bushes, Mario sprite, wooden frame, copyright line |
+| 900 - 1500 | Attract/demo mode running (sprite movement, score pop-ups) |
+
+* Video: mode 1 background + OBJ + windows + colour math + HDMA all active;
+  256x224 image, correct palette, no visible glitches.
+* Audio: `snes_sound_generate()` returns 798/799 pairs per frame
+  (1198033 pairs over 1500 frames = 798.7 average), WAV has no gaps.
+* Input: auto-joypad latches `$4219 = $0F` (ID nibble) with no buttons held.
+* Save: SRAM is emulated in memory only (not persisted) - known limitation.
+* NMI/IRQ/HDMA: `nmitimen` reaches `$A1`, `hdmaen` reaches `$80`.
+
+### Fixes found with this record
+
+1. **SPC700 relative branches were off by one** (`spc_branch()` consumed the
+   offset byte after using it), which broke the IPL boot handshake and left
+   the game waiting at `$8082`.
+2. **`snes_sound_generate()` returned `max_pairs` instead of the produced
+   count**, padding every frame with stale buffer contents.
+3. **WRAM bank `7F` aliased bank `7E`** in `snes_bus_read/write` (the bank
+   offset was missing), so `7E:xxxx` and `7F:xxxx` collided and corrupted the
+   game's code table - the crash showed up as a `BRK` through the `$FFFF`
+   vector.

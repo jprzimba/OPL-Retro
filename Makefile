@@ -73,7 +73,7 @@ endif
 
 FRONTEND_OBJS = pad.o xparam.o fntsys.o renderman.o menusys.o OSDHistory.o system.o lang.o lang_internal.o config.o hdd.o dialogs.o \
 		dia.o ioman.o texcache.o themes.o supportbase.o bdmsupport.o ethsupport.o hddsupport.o zso.o lz4.o \
-		appsupport.o retrosupport.o retro_md.o retro_md_sound.o retro_m68k.o retro_md_ps2.o gui.o guigame.o vmc_groups.o textures.o opl.o atlas.o nbns.o httpclient.o gsm.o cheatman.o cheatconfig.o sound.o ps2cnf.o
+		appsupport.o retrosupport.o retro_md.o retro_md_sound.o retro_m68k.o retro_md_ps2.o retro_snes.o retro_cpu65816.o retro_snes_ppu.o retro_spc700.o retro_s_dsp.o retro_snes_ps2.o gui.o guigame.o vmc_groups.o textures.o opl.o atlas.o nbns.o httpclient.o gsm.o cheatman.o cheatconfig.o sound.o ps2cnf.o
 
 IOP_OBJS =	iomanx.o filexio.o ps2fs.o usbd.o bdmevent.o \
 		bdm.o bdmfs_fatfs.o usbmass_bd.o iLinkman.o IEEE1394_bd.o mx4sio_bd.o \
@@ -779,6 +779,24 @@ $(EE_OBJS_DIR)retro_m68k.o: core/megadrive/m68k.c | $(EE_OBJS_DIR)
 	$(EE_CC) $(EE_CFLAGS) -Os -fomit-frame-pointer -fno-strict-aliasing $(EE_INCS) -c $< -o $@
 
 $(EE_OBJS_DIR)retro_md_ps2.o: core/megadrive/md_ps2.c | $(EE_OBJS_DIR)
+	$(EE_CC) $(EE_CFLAGS) -O3 -fomit-frame-pointer $(EE_INCS) -c $< -o $@
+
+$(EE_OBJS_DIR)retro_snes.o: core/snes/snes.c core/snes/snes_machine.h | $(EE_OBJS_DIR)
+	$(EE_CC) $(EE_CFLAGS) -O2 -fomit-frame-pointer -fno-strict-aliasing $(EE_INCS) -c $< -o $@
+
+$(EE_OBJS_DIR)retro_cpu65816.o: core/snes/cpu65816.c core/snes/snes_machine.h | $(EE_OBJS_DIR)
+	$(EE_CC) $(EE_CFLAGS) -Os -fomit-frame-pointer -fno-strict-aliasing $(EE_INCS) -c $< -o $@
+
+$(EE_OBJS_DIR)retro_snes_ppu.o: core/snes/snes_ppu.c core/snes/snes_machine.h | $(EE_OBJS_DIR)
+	$(EE_CC) $(EE_CFLAGS) -O2 -fomit-frame-pointer -fno-strict-aliasing $(EE_INCS) -c $< -o $@
+
+$(EE_OBJS_DIR)retro_spc700.o: core/snes/spc700.c core/snes/snes_machine.h | $(EE_OBJS_DIR)
+	$(EE_CC) $(EE_CFLAGS) -Os -fomit-frame-pointer -fno-strict-aliasing $(EE_INCS) -c $< -o $@
+
+$(EE_OBJS_DIR)retro_s_dsp.o: core/snes/s_dsp.c core/snes/snes_machine.h | $(EE_OBJS_DIR)
+	$(EE_CC) $(EE_CFLAGS) -O2 -fomit-frame-pointer -fno-strict-aliasing $(EE_INCS) -c $< -o $@
+
+$(EE_OBJS_DIR)retro_snes_ps2.o: core/snes/snes_ps2.c core/snes/snes.h core/snes/snes_machine.h | $(EE_OBJS_DIR)
 	$(EE_CC) $(EE_CFLAGS) -O3 -fomit-frame-pointer $(EE_INCS) -c $< -o $@
 
 $(EE_OBJS_DIR)%.o: $(EE_ASM_DIR)%.c | $(EE_OBJS_DIR)
