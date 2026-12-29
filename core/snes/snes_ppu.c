@@ -1263,7 +1263,6 @@ static void build_windows(const SnesPpu* p) {
 		}
 		s_wc_const = all ? (first ? 2u : 1u) : 0u;
 	}
-
 }
 
 /* Single-window mask (en1 ^ en2): hidden region is a contiguous range.
@@ -1575,122 +1574,124 @@ void ppu_render_line(int line) {
 					d2[x] = fixed_out;
 				}
 			}
-		} else for (x = 0; x < 256; x++) {
-			uint16_t best = m0[x];
-			int bl = l0;
-			uint16_t t, mc, out;
-			int math_en;
+		} else {
+			for (x = 0; x < 256; x++) {
+				uint16_t best = m0[x];
+				int bl = l0;
+				uint16_t t, mc, out;
+				int math_en;
 
-			t = m1[x];
-			if (t > best) {
-				best = t;
-				bl = l1;
-			}
-			t = m2[x];
-			if (t > best) {
-				best = t;
-				bl = l2;
-			}
-			t = m3[x];
-			if (t > best) {
-				best = t;
-				bl = l3;
-			}
-
-			if (best == 0) {
-				if (fast_layers && !backdrop_math) {
-					dst[x] = backdrop_plain;
-					continue;
+				t = m1[x];
+				if (t > best) {
+					best = t;
+					bl = l1;
 				}
-				mc = (uint16_t)(s_cgram_out[0] & 0x7FFFu); /* backdrop */
-				math_en = backdrop_math;
-			} else {
-				unsigned idx = best & 0xFFu;
+				t = m2[x];
+				if (t > best) {
+					best = t;
+					bl = l2;
+				}
+				t = m3[x];
+				if (t > best) {
+					best = t;
+					bl = l3;
+				}
 
-				if (fast_layers && !(direct_ok && (best & 0x800u))) {
-					/* no colour math can touch this pixel */
-					if (bright == NULL) {
-						dst[x] = s_cgram_out[idx];
-					} else {
-						dst[x] = (uint16_t)(0x8000u | mix_bright(bright, (uint16_t)(s_cgram_out[idx] & 0x7FFFu)));
+				if (best == 0) {
+					if (fast_layers && !backdrop_math) {
+						dst[x] = backdrop_plain;
+						continue;
 					}
-					continue;
-				}
-				if (direct_ok && (best & 0x800u)) {
-					mc = direct_colour(idx, (best >> 8) & 7u);
+					mc = (uint16_t)(s_cgram_out[0] & 0x7FFFu); /* backdrop */
+					math_en = backdrop_math;
 				} else {
-					mc = (uint16_t)(s_cgram_out[idx] & 0x7FFFu);
-				}
-				math_en = (cgadsub >> bl) & 1;
-				/* OBJ participates only through palettes 4-7 */
-				if (bl == 4 && idx < 192) {
-					math_en = 0;
-				}
-			}
+					unsigned idx = best & 0xFFu;
 
-			{
-				uint8_t wc = s_wc[x];
-				int force_black = has_force ? !cw_force[wc] : 0;
-				int math_win = cw_math[wc];
-
-				if (!(math_en && math_win)) {
-					out = (uint16_t)(mc & (uint16_t) - (int)(!force_black));
-					if (!has_force) {
-						/* nothing can change the pixel any more */
+					if (fast_layers && !(direct_ok && (best & 0x800u))) {
+						/* no colour math can touch this pixel */
 						if (bright == NULL) {
-							dst[x] = (uint16_t)(0x8000u | out);
+							dst[x] = s_cgram_out[idx];
 						} else {
-							dst[x] = (uint16_t)(0x8000u | ((uint16_t)bright[(out >> 10) & 31] << 10) | ((uint16_t)bright[(out >> 5) & 31] << 5) | bright[out & 31]);
+							dst[x] = (uint16_t)(0x8000u | mix_bright(bright, (uint16_t)(s_cgram_out[idx] & 0x7FFFu)));
 						}
 						continue;
 					}
-				} else {
-					int halve = halfbit && !force_black;
-					int bm = bmode;
-					uint32_t second;
+					if (direct_ok && (best & 0x800u)) {
+						mc = direct_colour(idx, (best >> 8) & 7u);
+					} else {
+						mc = (uint16_t)(s_cgram_out[idx] & 0x7FFFu);
+					}
+					math_en = (cgadsub >> bl) & 1;
+					/* OBJ participates only through palettes 4-7 */
+					if (bl == 4 && idx < 192) {
+						math_en = 0;
+					}
+				}
 
-					if (bm) {
-						uint16_t sb;
+				{
+					uint8_t wc = s_wc[x];
+					int force_black = has_force ? !cw_force[wc] : 0;
+					int math_win = cw_math[wc];
 
-						if (need_sub) {
-							if (sn == 1) {
-								sb = s0[x];
+					if (!(math_en && math_win)) {
+						out = (uint16_t)(mc & (uint16_t) - (int)(!force_black));
+						if (!has_force) {
+							/* nothing can change the pixel any more */
+							if (bright == NULL) {
+								dst[x] = (uint16_t)(0x8000u | out);
 							} else {
-								uint16_t ts2;
-
-								sb = s0[x];
-								ts2 = s1[x];
-								if (ts2 > sb) {
-									sb = ts2;
-								}
-								ts2 = s2[x];
-								if (ts2 > sb) {
-									sb = ts2;
-								}
-								ts2 = s3[x];
-								if (ts2 > sb) {
-									sb = ts2;
-								}
+								dst[x] = (uint16_t)(0x8000u | ((uint16_t)bright[(out >> 10) & 31] << 10) | ((uint16_t)bright[(out >> 5) & 31] << 5) | bright[out & 31]);
 							}
-						} else {
-							sb = 0;
-						}
-						if (sb) {
-							second = (uint16_t)(s_cgram_out[sb & 0xFFu] & 0x7FFFu);
-						} else {
-							/* transparent subscreen: fixed colour, no halving */
-							bm = 0;
-							halve = 0;
-							second = fixed;
+							continue;
 						}
 					} else {
-						second = fixed;
-					}
-					out = blend_c((uint32_t)(force_black ? 0u : mc), second, subtract, halve);
-				}
-			}
+						int halve = halfbit && !force_black;
+						int bm = bmode;
+						uint32_t second;
 
-			dst[x] = (uint16_t)(0x8000u | mix_bright(bright, out));
+						if (bm) {
+							uint16_t sb;
+
+							if (need_sub) {
+								if (sn == 1) {
+									sb = s0[x];
+								} else {
+									uint16_t ts2;
+
+									sb = s0[x];
+									ts2 = s1[x];
+									if (ts2 > sb) {
+										sb = ts2;
+									}
+									ts2 = s2[x];
+									if (ts2 > sb) {
+										sb = ts2;
+									}
+									ts2 = s3[x];
+									if (ts2 > sb) {
+										sb = ts2;
+									}
+								}
+							} else {
+								sb = 0;
+							}
+							if (sb) {
+								second = (uint16_t)(s_cgram_out[sb & 0xFFu] & 0x7FFFu);
+							} else {
+								/* transparent subscreen: fixed colour, no halving */
+								bm = 0;
+								halve = 0;
+								second = fixed;
+							}
+						} else {
+							second = fixed;
+						}
+						out = blend_c((uint32_t)(force_black ? 0u : mc), second, subtract, halve);
+					}
+				}
+
+				dst[x] = (uint16_t)(0x8000u | mix_bright(bright, out));
+			}
 		}
 	}
 }
