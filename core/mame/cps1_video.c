@@ -547,7 +547,7 @@ CPS1_FAST_INLINE void cps1_blit_fast_row(uint16_t* dst, const uint16_t* pal, con
 	}
 }
 
-#define CPS1_RENDER_BAND_ROWS 8
+#define CPS1_RENDER_BAND_ROWS 16
 #define CPS1_SPRITE_BAND_MAX 512
 #define CPS1_SPRITE_LIST_MAX 512
 

@@ -785,7 +785,7 @@ $(EE_OBJS_DIR)retro_md_ps2.o: core/megadrive/md_ps2.c | $(EE_OBJS_DIR)
 	$(EE_CC) $(EE_CFLAGS) -O3 -fomit-frame-pointer $(EE_INCS) -c $< -o $@
 
 $(EE_OBJS_DIR)retro_cps1.o: core/mame/cps1.c core/mame/cps1.h | $(EE_OBJS_DIR)
-	$(EE_CC) $(EE_CFLAGS) -O2 -fomit-frame-pointer -fno-strict-aliasing $(EE_INCS) -c $< -o $@
+	$(EE_CC) $(EE_CFLAGS) -O3 -fomit-frame-pointer -fno-strict-aliasing $(EE_INCS) -c $< -o $@
 
 $(EE_OBJS_DIR)retro_cps1_rom.o: core/mame/cps1_rom.c core/mame/cps1.h | $(EE_OBJS_DIR)
 	$(EE_CC) $(EE_CFLAGS) -O2 -fomit-frame-pointer -fno-strict-aliasing $(EE_INCS) -c $< -o $@
@@ -794,13 +794,13 @@ $(EE_OBJS_DIR)retro_qsound.o: core/mame/qsound.c core/mame/qsound.h | $(EE_OBJS_
 	$(EE_CC) $(EE_CFLAGS) -O3 -fomit-frame-pointer -fno-strict-aliasing $(EE_INCS) -c $< -o $@
 
 $(EE_OBJS_DIR)retro_cps1_qsound.o: core/mame/cps1_qsound.c core/mame/cps1.h core/mame/qsound.h | $(EE_OBJS_DIR)
-	$(EE_CC) $(EE_CFLAGS) -O2 -fomit-frame-pointer -fno-strict-aliasing $(EE_INCS) -c $< -o $@
+	$(EE_CC) $(EE_CFLAGS) -O3 -fomit-frame-pointer -fno-strict-aliasing $(EE_INCS) -c $< -o $@
 
 $(EE_OBJS_DIR)retro_cps1_video.o: core/mame/cps1_video.c core/mame/cps1.h | $(EE_OBJS_DIR)
 	$(EE_CC) $(EE_CFLAGS) -O3 -fomit-frame-pointer -fno-strict-aliasing $(EE_INCS) -c $< -o $@
 
 $(EE_OBJS_DIR)retro_cps1_m68k.o: core/mame/cps1_m68k.c core/mame/cps1.h | $(EE_OBJS_DIR)
-	$(EE_CC) $(EE_CFLAGS) -O2 -fomit-frame-pointer -fno-strict-aliasing $(EE_INCS) -c $< -o $@
+	$(EE_CC) $(EE_CFLAGS) -O3 -fomit-frame-pointer -fno-strict-aliasing $(EE_INCS) -c $< -o $@
 
 $(EE_OBJS_DIR)retro_mame_ps2.o: core/mame/mame_ps2.c core/mame/mame.h core/mame/cps1.h | $(EE_OBJS_DIR)
 	$(EE_CC) $(EE_CFLAGS) -O3 -fomit-frame-pointer $(EE_INCS) -c $< -o $@
