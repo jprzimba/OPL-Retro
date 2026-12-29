@@ -122,11 +122,6 @@ typedef struct
 	uint8_t nmi_pending; /* set by snes.c on an NMI edge                   */
 	uint8_t irq_line; /* level: 1 = IRQ asserted ($4211 flag)           */
 	int32_t budget; /* master cycles left in the current segment      */
-	/* cached code-fetch mapping for the current PBR (updated on PBR change) */
-	const uint8_t* fetch_base;
-	uint32_t fetch_mask;
-	uint32_t fetch_need;
-	uint8_t fetch_has_ptr;
 } Cpu65816;
 
 /* ---------------------------------------------------------------------- */

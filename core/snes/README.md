@@ -94,10 +94,11 @@ cache, so both instruction count and code/data footprint matter:
 * **PPU compositor**: the common 3-main/1-sub, brightness 15, backdrop
   add-math case runs in `ppu_composite_fast_ee` (R5900 assembly): 128-bit
   loads of the layer tokens, biased `PMAXH` max of the three main layers,
-  transparent-lane subscreen selection, parallel 8-pixel gather, and one gather from the combined
+  transparent-lane subscreen selection, parallel 8-pixel gather, and direct GPR lane extraction (no scratch store-load stall) plus one gather from the combined
   512-entry table (CGRAM shadow followed by the subscreen additive blend
   table, rebuilt with MMI `PADDH`/`PSUBH` only when CGRAM changed). Other
   modes use the C compositor with the same token rows.
+* **DMA**: GP-DMA writes to PPU/APU B-bus registers bypass snes_bus_write classification and A-bus reads use a direct WRAM/ROM fast path.
 * **PPU OBJ**: OAM is evaluated once per frame per scanline list and cached
   per sprite; each scanline clears its token row with 32 `SQ` zero stores
   and skips fully transparent tile rows (zero tiles are ~50-70% of SMW BG chunks); tab/tbase work is deferred until a row is known non-empty.
@@ -113,7 +114,7 @@ cache, so both instruction count and code/data footprint matter:
   flags and Gaussian pool indices are cached; silent released voices are
   skipped before touching the pool; the hot register flags are hoisted out
   of the voice loop.
-* **CPU**: cached code-fetch base/mask per PBR bank (updated on PBR changes) makes fetch8 a base+index load; compact inline memory core in operand_read; built at -O2 only after the cached-fetch/compact-memory rewrite reduced the interpreter from 35 KB to ~17.7 KB (the earlier -O2 build thrashed the 16 KB I-cache). Inline fast bus paths for WRAM/ROM (I/O, SRAM and open bus fall
+* **CPU**: a 2048-entry 8 KB page map (built at reset) maps WRAM/ROM/SRAM pages to direct host pointers, so every hot memory access is a table load + byte load (I/O and non-power-of-two ROMs stay NULL and use the full bus). fetch8/operand_read/cpu_rd8/cpu_wr8 are always-inlined at -Os (14.5 KB total, cpu65816_run 10.9 KB) to fit the 16 KB I-cache while removing all per-instruction calls; generic idle wait-loop fast-forward is unchanged.
   back to the full bus), always-inline small helpers, and generic
   fast-forward of idle wait loops (a taken backward branch whose body is
   a single side-effect-free read of WRAM or HVBJOY, e.g. `LDA $10 / BEQ -4`

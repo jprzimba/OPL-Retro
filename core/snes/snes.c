@@ -345,7 +345,33 @@ static int snes_dma_b_valid(uint32_t addr, uint8_t b8) {
 	return 1;
 }
 
+static SNES_ALWAYSINLINE uint8_t snes_dma_a_read(uint32_t addr) {
+	uint32_t bank = (addr >> 16) & 0xFFu;
+	uint32_t off = addr & 0xFFFFu;
+
+	if (bank == 0x7Eu || bank == 0x7Fu) {
+		return g_snes.wram[((bank & 1u) << 16) | off];
+	}
+	if ((bank & 0x40u) == 0u && off < 0x2000u) {
+		return g_snes.wram[off];
+	}
+	if (off >= 0x8000u && g_snes.rom && g_snes.rom_mask) {
+		uint32_t a = g_snes.lorom ? (((bank & 0x7Fu) << 15) | (off & 0x7FFFu)) : (((bank & 0x3Fu) << 16) | off);
+
+		return g_snes.rom[a & g_snes.rom_mask];
+	}
+	return snes_bus_read(addr);
+}
+
 static void snes_dma_write_b(uint32_t addr, uint8_t b8, uint8_t data) {
+	if (b8 < 0x40u) {
+		ppu_write(b8, data);
+		return;
+	}
+	if (b8 < 0x80u) {
+		apu_port_write((int)(b8 & 3u), data);
+		return;
+	}
 	if (!snes_dma_b_valid(addr, b8)) {
 		return;
 	}
@@ -404,7 +430,7 @@ static uint32_t snes_dma_channel(int n) {
 		uint8_t b8 = (uint8_t)(bbase + s_unit_off[mode][k]);
 
 		if (!direction) {
-			uint8_t data = snes_dma_valid_a(addr) ? snes_bus_read(addr) : 0;
+			uint8_t data = snes_dma_valid_a(addr) ? snes_dma_a_read(addr) : 0;
 			snes_dma_write_b(addr, b8, data);
 		} else {
 			uint8_t data = snes_dma_read_b(addr, b8);

@@ -492,47 +492,53 @@ $L_bg_done:
 	pand	$a5, $a7, $v0
 	por	$a6, $a6, $a5
 	por	$t3, $t3, $a6
-	sq	$t3, 0($s6)
-	lhu	$t0, 0($s6)
-	lhu	$t1, 2($s6)
-	lhu	$t2, 4($s6)
-	lhu	$t3, 6($s6)
-	lhu	$t8, 8($s6)
-	lhu	$t9, 10($s6)
-	lhu	$a4, 12($s6)
-	lhu	$a5, 14($s6)
+	pcpyud	$a6, $t3, $t3
+	andi	$t0, $t3, 0x1ff
+	dsrl	$t1, $t3, 16
+	andi	$t1, $t1, 0x1ff
+	dsrl	$t2, $t3, 32
+	andi	$t2, $t2, 0x1ff
+	dsrl	$t8, $t3, 48
+	andi	$t8, $t8, 0x1ff
+	andi	$t9, $a6, 0x1ff
+	dsrl	$a4, $a6, 16
+	andi	$a4, $a4, 0x1ff
+	dsrl	$a5, $a6, 32
+	andi	$a5, $a5, 0x1ff
+	dsrl	$a7, $a6, 48
+	andi	$a7, $a7, 0x1ff
 	sll	$t0, $t0, 1
 	sll	$t1, $t1, 1
 	sll	$t2, $t2, 1
-	sll	$t3, $t3, 1
 	sll	$t8, $t8, 1
 	sll	$t9, $t9, 1
 	sll	$a4, $a4, 1
 	sll	$a5, $a5, 1
+	sll	$a7, $a7, 1
 	addu	$t0, $s5, $t0
 	addu	$t1, $s5, $t1
 	addu	$t2, $s5, $t2
-	addu	$t3, $s5, $t3
 	addu	$t8, $s5, $t8
 	addu	$t9, $s5, $t9
 	addu	$a4, $s5, $a4
 	addu	$a5, $s5, $a5
+	addu	$a7, $s5, $a7
 	lhu	$t0, 0($t0)
 	lhu	$t1, 0($t1)
 	lhu	$t2, 0($t2)
-	lhu	$t3, 0($t3)
 	lhu	$t8, 0($t8)
 	lhu	$t9, 0($t9)
 	lhu	$a4, 0($a4)
 	lhu	$a5, 0($a5)
+	lhu	$a7, 0($a7)
 	sh	$t0, \off+0($s0)
 	sh	$t1, \off+2($s0)
 	sh	$t2, \off+4($s0)
-	sh	$t3, \off+6($s0)
-	sh	$t8, \off+8($s0)
-	sh	$t9, \off+10($s0)
-	sh	$a4, \off+12($s0)
-	sh	$a5, \off+14($s0)
+	sh	$t8, \off+6($s0)
+	sh	$t9, \off+8($s0)
+	sh	$a4, \off+10($s0)
+	sh	$a5, \off+12($s0)
+	sh	$a7, \off+14($s0)
 	.endm
 
 	.align	4

@@ -213,57 +213,77 @@ static SNES_ALWAYSINLINE void fix_emu_p(void) {
 /* Bus and program fetch                                                   */
 /* ---------------------------------------------------------------------- */
 
-static SNES_NOINLINE uint8_t cpu_rd8(uint32_t a);
-static SNES_NOINLINE void cpu_wr8(uint32_t a, uint8_t v);
-static SNES_NOINLINE uint8_t cpu_rd8_slow(uint32_t a);
-static SNES_NOINLINE void cpu_wr8_slow(uint32_t a, uint8_t v);
+/* 8 KB page map for the 24-bit SNES address space (2048 pages).  Normal
+ * WRAM/ROM/SRAM pages resolve to a direct host pointer so the hot CPU memory
+ * path is one table load, one NULL check and one byte access; I/O, open bus
+ * and non-power-of-two ROMs stay NULL and go through the slow bus path. */
+static uint8_t* s_rd_page[2048];
+static uint8_t* s_wr_page[2048];
 
-/* Refresh the cached code-fetch mapping for the current PBR.  Called from
- * reset, exception entry and every instruction that changes PBR, so fetch8()
- * only needs a pointer, mask and "upper half required" flag. */
-static SNES_NOINLINE void cpu_fetch_update(void) {
-	Cpu65816* c = &g_snes.cpu;
-	uint8_t bank = c->pbr;
-
-	c->fetch_base = NULL;
-	c->fetch_mask = 0;
-	c->fetch_need = 0;
-	c->fetch_has_ptr = 0;
-	if (!g_snes.rom || !g_snes.rom_mask) {
-		return;
-	}
-	if (bank == 0x7Eu || bank == 0x7Fu) {
-		return;
+static int cpu_sram_hit(uint8_t bank, uint32_t off) {
+	if (!g_snes.has_sram) {
+		return 0;
 	}
 	if (g_snes.lorom) {
-		/* Upper half of every low bank plus full 40-7D/C0-FF banks map
-		 * with ((bank & 0x7f) << 15) | (off & 0x7fff).  Fast path only
-		 * for banks 00-3F/80-BF (upper half); other banks use cpu_rd8. */
-		if (bank & 0x40u) {
-			return;
+		if (off >= 0x8000u) {
+			return 0;
 		}
-		c->fetch_base = g_snes.rom + (((uint32_t)(bank & 0x7Fu) << 15) & g_snes.rom_mask);
-		c->fetch_mask = 0x7FFFu;
-		c->fetch_need = 0x8000u;
-		c->fetch_has_ptr = 1;
-	} else {
-		/* HiROM: banks C0-FF select full 64 KB ROM banks. */
-		if (bank < 0xC0u) {
-			if (bank & 0x40u) {
-				return; /* 40-7D full bank: rare code location */
+		if (bank <= 0x3Fu) {
+			return off >= 0x6000u;
+		}
+		if (bank >= 0x70u && bank <= 0x7Du) {
+			return 1;
+		}
+		if (bank >= 0xF0u) {
+			return 1;
+		}
+		return 0;
+	}
+	if (off < 0x6000u || off >= 0x8000u) {
+		return 0;
+	}
+	return (bank >= 0x20u && bank <= 0x3Fu) || (bank >= 0xA0u && bank <= 0xBFu);
+}
+
+static void cpu_page_map_build(void) {
+	unsigned i;
+
+	for (i = 0; i < 2048u; i++) {
+		uint8_t bank = (uint8_t)(i >> 3);
+		uint32_t off = (i & 7u) << 13;
+		uint8_t* rdp = NULL;
+		uint8_t* wrp = NULL;
+
+		if (bank == 0x7Eu || bank == 0x7Fu) {
+			rdp = &g_snes.wram[((unsigned)(bank & 1u) << 16) + off];
+			wrp = rdp;
+		} else if ((bank & 0x40u) == 0u) {
+			/* banks 00-3F and 80-BF */
+			if (off == 0u) {
+				rdp = &g_snes.wram[0];
+				wrp = rdp;
+			} else if (off >= 0x8000u && g_snes.rom && g_snes.rom_mask && !cpu_sram_hit(bank, off)) {
+				uint32_t a = g_snes.lorom
+				                 ? (((uint32_t)(bank & 0x7Fu) << 15) | (off & 0x7FFFu))
+				                 : (((uint32_t)(bank & 0x3Fu) << 16) | off);
+				rdp = &g_snes.rom[a & g_snes.rom_mask];
 			}
-			c->fetch_base = g_snes.rom + (((uint32_t)(bank & 0x3Fu) << 16) & g_snes.rom_mask);
-			c->fetch_mask = 0x7FFFu;
-			c->fetch_need = 0x8000u;
-			c->fetch_has_ptr = 1;
 		} else {
-			c->fetch_base = g_snes.rom + (((uint32_t)(bank & 0x3Fu) << 16) & g_snes.rom_mask);
-			c->fetch_mask = 0xFFFFu;
-			c->fetch_need = 0u;
-			c->fetch_has_ptr = 1;
+			/* banks 40-7D and C0-FF: cartridge space unless SRAM */
+			if (g_snes.rom && g_snes.rom_mask && !cpu_sram_hit(bank, off)) {
+				uint32_t a = g_snes.lorom
+				                 ? (((uint32_t)(bank & 0x7Fu) << 15) | (off & 0x7FFFu))
+				                 : (((uint32_t)(bank & 0x3Fu) << 16) | off);
+				rdp = &g_snes.rom[a & g_snes.rom_mask];
+			}
 		}
+		s_rd_page[i] = rdp;
+		s_wr_page[i] = wrp;
 	}
 }
+
+static SNES_NOINLINE uint8_t cpu_rd8_slow(uint32_t a);
+static SNES_NOINLINE void cpu_wr8_slow(uint32_t a, uint8_t v);
 
 /* Side-effect-free code/data byte read used by the idle-loop detector. */
 static SNES_ALWAYSINLINE uint8_t peek_code8(uint8_t bank, uint16_t off) {
@@ -360,62 +380,24 @@ static SNES_NOINLINE void cpu_wr8_slow(uint32_t a, uint8_t v) {
 	snes_bus_write(a, v);
 }
 
-static SNES_NOINLINE uint8_t cpu_rom_mod_slow(uint32_t a) {
-	uint32_t mask = g_snes.rom_mask;
-
-	if (mask) {
-		a &= mask;
-	} else if (a >= g_snes.rom_size) {
-		a %= g_snes.rom_size;
-	}
-	return g_snes.rom[a];
-}
-
-/* Compact inline memory core used by operand_read and the pointer reads. */
 static SNES_ALWAYSINLINE uint8_t cpu_rd8_core(uint32_t a) {
-	uint32_t bank = a >> 16;
-	uint32_t off = a & 0xFFFFu;
+	uint8_t* p = s_rd_page[a >> 13];
 
-	if ((bank & 0xFEu) == 0x7Eu) {
-		return g_snes.wram[((bank & 1u) << 16) | off];
-	}
-	if (a & 0x8000u) {
-		uint32_t mask = g_snes.rom_mask;
-		uint32_t ra;
-
-		if (g_snes.lorom) {
-			ra = ((bank & 0x7Fu) << 15) | (off & 0x7FFFu);
-		} else {
-			ra = ((bank & 0x3Fu) << 16) | off;
-		}
-		if (SNES_LIKELY(mask != 0u)) {
-			return g_snes.rom[ra & mask];
-		}
-		return cpu_rom_mod_slow(ra);
-	}
-	if (off < 0x2000u && (bank & 0x40u) == 0u) {
-		return g_snes.wram[off];
+	if (SNES_LIKELY(p != NULL)) {
+		return p[a & 0x1FFFu];
 	}
 	return cpu_rd8_slow(a);
 }
 
-static SNES_NOINLINE uint8_t cpu_rd8(uint32_t a) {
+static SNES_ALWAYSINLINE uint8_t cpu_rd8(uint32_t a) {
 	return cpu_rd8_core(a);
 }
 
-static SNES_NOINLINE void cpu_wr8(uint32_t a, uint8_t v) {
-	uint32_t bank = a >> 16;
-	uint32_t off = a & 0xFFFFu;
+static SNES_ALWAYSINLINE void cpu_wr8(uint32_t a, uint8_t v) {
+	uint8_t* p = s_wr_page[a >> 13];
 
-	if ((bank & 0xFEu) == 0x7Eu) {
-		g_snes.wram[((bank & 1u) << 16) | off] = v;
-		return;
-	}
-	if (off >= 0x8000u) {
-		return; /* ROM writes are ignored */
-	}
-	if (off < 0x2000u && (bank & 0x40u) == 0u) {
-		g_snes.wram[off] = v;
+	if (SNES_LIKELY(p != NULL)) {
+		p[a & 0x1FFFu] = v;
 		return;
 	}
 	cpu_wr8_slow(a, v);
@@ -468,14 +450,15 @@ static SNES_FORCEINLINE uint32_t rd24(uint32_t a) {
 	return (uint32_t)lo | ((uint32_t)mid << 8) | ((uint32_t)cpu_rd8_core(bank | ((off + 2u) & 0xFFFFu)) << 16);
 }
 
-static SNES_NOINLINE uint8_t fetch8(void) {
+static SNES_ALWAYSINLINE uint8_t fetch8(void) {
 	Cpu65816* c = &g_snes.cpu;
 	uint16_t pc = c->pc++;
+	uint8_t* p = s_rd_page[((uint32_t)c->pbr << 3) | ((uint32_t)pc >> 13)];
 
-	if (SNES_LIKELY(c->fetch_has_ptr && ((uint32_t)pc & c->fetch_need) == c->fetch_need)) {
-		return c->fetch_base[(uint32_t)pc & c->fetch_mask];
+	if (SNES_LIKELY(p != NULL)) {
+		return p[pc & 0x1FFFu];
 	}
-	return cpu_rd8(((uint32_t)c->pbr << 16) | pc);
+	return cpu_rd8_slow(((uint32_t)c->pbr << 16) | pc);
 }
 
 static SNES_FORCEINLINE uint16_t fetch16(void) {
@@ -638,7 +621,7 @@ static uint32_t ea(uint8_t mode, int* pgx) {
 
 /* Reads the instruction operand: from the program stream for immediates,
  * from memory otherwise. */
-static uint16_t operand_read(uint8_t mode, uint32_t addr, int wide) {
+static SNES_ALWAYSINLINE uint16_t operand_read(uint8_t mode, uint32_t addr, int wide) {
 	if (mode == AM_IMM_M || mode == AM_IMM_X) {
 		return wide ? fetch16() : fetch8();
 	}
@@ -1039,7 +1022,6 @@ static void enter_exception(uint16_t vec_native, uint16_t vec_emu, int soft) {
 	c->p = (uint8_t)((c->p | F65816_I) & ~F65816_D);
 	c->pc = rd16(s_emulation ? vec_emu : vec_native);
 	c->pbr = 0;
-	cpu_fetch_update();
 }
 
 static SNES_ALWAYSINLINE int bank_is_fast(uint8_t bank) {
@@ -1879,7 +1861,6 @@ void cpu65816_run(void) {
 				uint32_t t = fetch24();
 
 				c->pbr = (uint8_t)(t >> 16);
-				cpu_fetch_update();
 				c->pc = (uint16_t)t;
 				break;
 			}
@@ -1900,7 +1881,6 @@ void cpu65816_run(void) {
 				uint32_t t = rd24(off); /* pointer lives in bank 0 */
 
 				c->pbr = (uint8_t)(t >> 16);
-				cpu_fetch_update();
 				c->pc = (uint16_t)t;
 				break;
 			}
@@ -1917,7 +1897,6 @@ void cpu65816_run(void) {
 				push8(c->pbr);
 				push16((uint16_t)(c->pc - 1));
 				c->pbr = (uint8_t)(target >> 16);
-				cpu_fetch_update();
 				c->pc = (uint16_t)target;
 				break;
 			}
@@ -1935,7 +1914,6 @@ void cpu65816_run(void) {
 			case K_RTL:
 				c->pc = (uint16_t)(pull16() + 1);
 				c->pbr = pull8();
-				cpu_fetch_update();
 				break;
 			case K_RTI: {
 				uint8_t p = pull8();
@@ -1947,7 +1925,6 @@ void cpu65816_run(void) {
 				c->pc = pull16();
 				if (!s_emulation) {
 					c->pbr = pull8();
-					cpu_fetch_update();
 					cycles++; /* native RTI pushes the program bank too */
 				}
 				fix_index();
@@ -2081,6 +2058,7 @@ void cpu65816_run(void) {
 }
 
 void cpu65816_reset(void) {
+	cpu_page_map_build();
 	Cpu65816* c = &g_snes.cpu;
 
 	s_emulation = 1;
@@ -2088,7 +2066,6 @@ void cpu65816_reset(void) {
 	c->s = 0x01FFu;
 	c->dp = 0;
 	c->pbr = 0;
-	cpu_fetch_update();
 	c->db = 0;
 	c->a = 0;
 	c->x = 0;
@@ -2099,5 +2076,4 @@ void cpu65816_reset(void) {
 	c->irq_line = 0;
 	c->budget = 0;
 	c->pc = (uint16_t)(snes_bus_read(0x00FFFCu) | ((uint16_t)snes_bus_read(0x00FFFDu) << 8));
-	cpu_fetch_update();
 }
