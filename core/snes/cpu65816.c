@@ -282,7 +282,7 @@ static int is_idle_read(uint8_t bank, uint16_t pc, int len, const Cpu65816* c) {
 }
 
 /* Slow path: SRAM, I/O ports, joypad, CPU/DMA registers and open bus. */
-static uint8_t cpu_rd8_slow(uint32_t a) {
+static SNES_NOINLINE uint8_t cpu_rd8_slow(uint32_t a) {
 	uint32_t bank = a >> 16;
 	uint32_t off = a & 0xFFFFu;
 
@@ -297,7 +297,7 @@ static uint8_t cpu_rd8_slow(uint32_t a) {
 	return snes_bus_read(a);
 }
 
-static void cpu_wr8_slow(uint32_t a, uint8_t v) {
+static SNES_NOINLINE void cpu_wr8_slow(uint32_t a, uint8_t v) {
 	uint32_t bank = a >> 16;
 	uint32_t off = a & 0xFFFFu;
 
@@ -324,7 +324,15 @@ static SNES_FORCEINLINE uint8_t cpu_rd8(uint32_t a) {
 		return g_snes.wram[((bank & 1u) << 16) | off];
 	}
 	if (off >= 0x8000u) {
-		return cpu_rom_rd(bank, off);
+		uint32_t a = g_snes.lorom ? (((bank & 0x7Fu) << 15) | (off & 0x7FFFu)) : (((bank & 0x3Fu) << 16) | off);
+		uint32_t mask = g_snes.rom_mask;
+
+		if (mask) {
+			a &= mask;
+		} else if (a >= g_snes.rom_size) {
+			a %= g_snes.rom_size;
+		}
+		return g_snes.rom[a];
 	}
 	if (off < 0x2000u && (bank < 0x40u || (bank >= 0x80u && bank < 0xC0u))) {
 		return g_snes.wram[off];
@@ -396,21 +404,21 @@ static SNES_FORCEINLINE uint32_t rd24(uint32_t a) {
 	return (uint32_t)w | ((uint32_t)rd8(bank | ((off + 2u) & 0xFFFFu)) << 16);
 }
 
-static SNES_FORCEINLINE uint8_t fetch8(void) {
+static SNES_ALWAYSINLINE uint8_t fetch8(void) {
 	uint32_t a = ((uint32_t)g_snes.cpu.pbr << 16) | g_snes.cpu.pc;
 
 	g_snes.cpu.pc++;
 	return cpu_rd8(a);
 }
 
-static SNES_FORCEINLINE uint16_t fetch16(void) {
+static SNES_ALWAYSINLINE uint16_t fetch16(void) {
 	uint16_t lo = fetch8();
 	uint16_t hi = fetch8();
 
 	return (uint16_t)(lo | (hi << 8));
 }
 
-static SNES_FORCEINLINE uint32_t fetch24(void) {
+static SNES_ALWAYSINLINE uint32_t fetch24(void) {
 	uint32_t lo = fetch8();
 	uint32_t mid = fetch8();
 	uint32_t hi = fetch8();

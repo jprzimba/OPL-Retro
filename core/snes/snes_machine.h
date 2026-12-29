@@ -7,10 +7,12 @@
 /* Force inlining of the small hot helpers in the emulation core. */
 #if defined(_MSC_VER)
 	#define SNES_FORCEINLINE __forceinline
+#define SNES_NOINLINE __declspec(noinline)
 	#define SNES_ALWAYSINLINE __forceinline
 	#define SNES_ALIGN16 __declspec(align(16))
 #elif defined(__GNUC__)
 	#define SNES_FORCEINLINE inline
+#define SNES_NOINLINE __attribute__((noinline))
 	#define SNES_ALWAYSINLINE inline __attribute__((always_inline))
 	#define SNES_ALIGN16 __attribute__((aligned(16)))
 #else
@@ -222,10 +224,29 @@ typedef struct
 	 * deferred DSP cycle budget flushed once per apu_sync() */
 	uint16_t dsp_env_wait[8];
 	uint16_t dsp_noise_wait;
-	uint16_t dsp_pending;
+	uint16_t dsp_pending; /* unused: pending = spc_total - dsp_done_total */
+	int32_t spc_budget; /* pending SPC cycles in the current apu_sync() */
+	uint32_t dsp_done_total; /* spc_total already given to the DSP */
 	uint8_t dsp_env_rate[8];
 	uint8_t dsp_noise_rate;
 	int16_t dsp_last_out[2]; /* last mixed output (for echo/feedback)  */
+	/* cached per-voice envelope parameters (rebuilt on register writes) */
+	uint8_t dsp_env_direct[8]; /* GAIN mode 0-3: constant envelope */
+	int16_t dsp_env_direct_val[8];
+	uint8_t dsp_brr_end[8]; /* current BRR block ends the sample without loop */
+	uint8_t dsp_silent_mask; /* bit v: release+env 0, skip voice */
+	uint8_t dsp_cfg_adsr[8];
+	uint8_t dsp_cfg_attack_rate[8];
+	uint8_t dsp_cfg_decay_rate[8];
+	uint8_t dsp_cfg_sustain_rate[8];
+	uint8_t dsp_cfg_sustain_level[8];
+	uint8_t dsp_cfg_gain_mode[8];
+	uint8_t dsp_cfg_gain_rate[8];
+	int16_t dsp_cfg_gain_level[8];
+	int16_t dsp_cfg_attack_step[8];
+	int8_t dsp_vol_l[8];
+	int8_t dsp_vol_r[8];
+	uint16_t dsp_cfg_pitch[8];
 
 	/* 32 kHz stereo output ring (pairs of int16: L, R) */
 	int16_t ring[SNES_AUDIO_RING_PAIRS * 2];

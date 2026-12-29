@@ -782,13 +782,13 @@ $(EE_OBJS_DIR)retro_md_ps2.o: core/megadrive/md_ps2.c | $(EE_OBJS_DIR)
 	$(EE_CC) $(EE_CFLAGS) -O3 -fomit-frame-pointer $(EE_INCS) -c $< -o $@
 
 $(EE_OBJS_DIR)retro_snes.o: core/snes/snes.c core/snes/snes_machine.h | $(EE_OBJS_DIR)
-	$(EE_CC) $(EE_CFLAGS) -Os -fomit-frame-pointer -fno-strict-aliasing $(EE_INCS) -c $< -o $@
+	$(EE_CC) $(EE_CFLAGS) -O2 -fomit-frame-pointer -fno-strict-aliasing $(EE_INCS) -c $< -o $@
 
 $(EE_OBJS_DIR)retro_cpu65816.o: core/snes/cpu65816.c core/snes/snes_machine.h | $(EE_OBJS_DIR)
-	$(EE_CC) $(EE_CFLAGS) -Os -fomit-frame-pointer -fno-strict-aliasing $(EE_INCS) -c $< -o $@
+	$(EE_CC) $(EE_CFLAGS) -O2 -fomit-frame-pointer -fno-strict-aliasing $(EE_INCS) -c $< -o $@
 
 $(EE_OBJS_DIR)retro_snes_ppu.o: core/snes/snes_ppu.c core/snes/snes_machine.h | $(EE_OBJS_DIR)
-	$(EE_CC) $(EE_CFLAGS) -Os -fomit-frame-pointer -fno-strict-aliasing $(EE_INCS) -c $< -o $@
+	$(EE_CC) $(EE_CFLAGS) -O2 -fomit-frame-pointer -fno-strict-aliasing $(EE_INCS) -c $< -o $@
 
 $(EE_OBJS_DIR)retro_spc700.o: core/snes/spc700.c core/snes/snes_machine.h | $(EE_OBJS_DIR)
 	$(EE_CC) $(EE_CFLAGS) -Os -fomit-frame-pointer -fno-strict-aliasing $(EE_INCS) -c $< -o $@

@@ -175,19 +175,18 @@ static void apu_timers_sync(void) {
 static SNES_ALWAYSINLINE void apu_tick_cycle(void) {
 	SnesApu* apu = &g_snes.apu;
 
-	if (apu->spc_acc < (uint64_t)SNES_MASTER_CLOCK) {
-		return;
-	}
-	apu->spc_acc -= (uint64_t)SNES_MASTER_CLOCK;
+	/* Count the access unconditionally; spc_exec_one() clamps the
+	 * overrun past zero at the instruction boundary (matches the old
+	 * "last instruction runs unticked tail" behaviour). */
+	apu->spc_budget--;
 	apu->spc_total++;
-	apu->dsp_pending++;
 }
 
 /* ---------------------------------------------------------------------- */
 /* Memory and SPC I/O ($F0-$FF)                                            */
 /* ---------------------------------------------------------------------- */
 
-static uint8_t spc_io_read(uint16_t addr) {
+static SNES_NOINLINE uint8_t spc_io_read(uint16_t addr) {
 	SnesApu* apu = &g_snes.apu;
 
 	if (addr >= 0x00FAu && addr <= 0x00FFu) {
@@ -234,7 +233,7 @@ static uint8_t spc_io_read(uint16_t addr) {
 	}
 }
 
-static void spc_io_write(uint16_t addr, uint8_t value) {
+static SNES_NOINLINE void spc_io_write(uint16_t addr, uint8_t value) {
 	SnesApu* apu = &g_snes.apu;
 
 	if ((addr == 0x00F1u) || (addr >= 0x00FAu && addr <= 0x00FCu)) {
@@ -303,7 +302,7 @@ static void spc_io_write(uint16_t addr, uint8_t value) {
 	}
 }
 
-static SNES_FORCEINLINE uint8_t spc_read(uint16_t addr) {
+static SNES_ALWAYSINLINE uint8_t spc_read(uint16_t addr) {
 	SnesApu* apu = &g_snes.apu;
 
 	apu_tick_cycle(); /* one SPC cycle per access */
@@ -316,7 +315,7 @@ static SNES_FORCEINLINE uint8_t spc_read(uint16_t addr) {
 	return apu->ram[addr];
 }
 
-static SNES_FORCEINLINE void spc_write(uint16_t addr, uint8_t value) {
+static SNES_ALWAYSINLINE void spc_write(uint16_t addr, uint8_t value) {
 	SnesApu* apu = &g_snes.apu;
 
 	apu_tick_cycle(); /* one SPC cycle per access */
@@ -326,7 +325,7 @@ static SNES_FORCEINLINE void spc_write(uint16_t addr, uint8_t value) {
 	apu->ram[addr] = value; /* all writes go to RAM, even I/O writes */
 }
 
-static SNES_FORCEINLINE void spc_idle(void) {
+static SNES_ALWAYSINLINE void spc_idle(void) {
 	apu_tick_cycle(); /* internal cycle */
 }
 
@@ -334,7 +333,7 @@ static SNES_FORCEINLINE void spc_idle(void) {
 /* Register helpers                                                        */
 /* ---------------------------------------------------------------------- */
 
-static SNES_FORCEINLINE void spc_setzn(uint8_t value) {
+static SNES_ALWAYSINLINE void spc_setzn(uint8_t value) {
 	SnesApu* apu = &g_snes.apu;
 
 	apu->psw &= (uint8_t) ~(SPC_Z | SPC_N);
@@ -346,7 +345,7 @@ static SNES_FORCEINLINE void spc_setzn(uint8_t value) {
 	}
 }
 
-static SNES_FORCEINLINE void spc_branch(uint8_t offset, int taken) {
+static SNES_ALWAYSINLINE void spc_branch(uint8_t offset, int taken) {
 	SnesApu* apu = &g_snes.apu;
 
 	/* the caller read the offset byte at pc without consuming it; the SPC
@@ -401,7 +400,7 @@ static SNES_FORCEINLINE uint16_t adr_abs(void) {
 static SNES_FORCEINLINE uint16_t adr_ind(void) {
 	SnesApu* apu = &g_snes.apu;
 
-	spc_read(apu->pc); /* dummy read */
+	spc_idle(); /* dummy read */
 	return (uint16_t)(apu->x | ((apu->psw & SPC_P) ? 0x100u : 0x000u));
 }
 
@@ -481,7 +480,7 @@ static SNES_FORCEINLINE uint16_t adr_dpimm(uint8_t* src) {
 static SNES_FORCEINLINE uint16_t adr_indind(uint8_t* src) {
 	SnesApu* apu = &g_snes.apu;
 
-	spc_read(apu->pc); /* dummy read */
+	spc_idle(); /* dummy read */
 	*src = spc_read((uint16_t)(apu->y | ((apu->psw & SPC_P) ? 0x100u : 0x000u)));
 	return (uint16_t)(apu->x | ((apu->psw & SPC_P) ? 0x100u : 0x000u));
 }
@@ -511,7 +510,7 @@ static SNES_FORCEINLINE uint16_t adr_indp(void) {
 	SnesApu* apu = &g_snes.apu;
 	uint16_t addr = (uint16_t)(apu->x | ((apu->psw & SPC_P) ? 0x100u : 0x000u));
 
-	spc_read(apu->pc); /* dummy read */
+	spc_idle(); /* dummy read */
 	apu->x++;
 	return addr;
 }
@@ -818,7 +817,7 @@ static void spc_exec_opcode(uint8_t opcode) {
 
 	switch (opcode) {
 		case 0x00: /* nop */
-			spc_read(apu->pc);
+			spc_idle();
 			break;
 		case 0x01:
 		case 0x11:
@@ -838,7 +837,7 @@ static void spc_exec_opcode(uint8_t opcode) {
 		case 0xf1: { /* tcall n */
 			uint16_t vector;
 
-			spc_read(apu->pc);
+			spc_idle();
 			spc_idle();
 			spc_push((uint8_t)(apu->pc >> 8));
 			spc_push((uint8_t)apu->pc);
@@ -940,7 +939,7 @@ static void spc_exec_opcode(uint8_t opcode) {
 			spc_asl(adr_abs());
 			break; /* asl abs        */
 		case 0x0d: /* push psw       */
-			spc_read(apu->pc);
+			spc_idle();
 			spc_push(apu->psw);
 			spc_idle();
 			break;
@@ -954,7 +953,7 @@ static void spc_exec_opcode(uint8_t opcode) {
 			break;
 		}
 		case 0x0f: /* brk            */
-			spc_read(apu->pc);
+			spc_idle();
 			spc_push((uint8_t)(apu->pc >> 8));
 			spc_push((uint8_t)apu->pc);
 			spc_push(apu->psw);
@@ -1015,7 +1014,7 @@ static void spc_exec_opcode(uint8_t opcode) {
 			spc_asl(adr_dpx());
 			break; /* asl dp+x       */
 		case 0x1c: /* asl a          */
-			spc_read(apu->pc);
+			spc_idle();
 			if (apu->a & 0x80u) {
 				apu->psw |= SPC_C;
 			} else {
@@ -1025,7 +1024,7 @@ static void spc_exec_opcode(uint8_t opcode) {
 			spc_setzn(apu->a);
 			break;
 		case 0x1d: /* dec x          */
-			spc_read(apu->pc);
+			spc_idle();
 			apu->x--;
 			spc_setzn(apu->x);
 			break;
@@ -1040,7 +1039,7 @@ static void spc_exec_opcode(uint8_t opcode) {
 			break;
 		}
 		case 0x20: /* clrp           */
-			spc_read(apu->pc);
+			spc_idle();
 			apu->psw = (uint8_t)(apu->psw & ~SPC_P);
 			break;
 		case 0x24:
@@ -1082,7 +1081,7 @@ static void spc_exec_opcode(uint8_t opcode) {
 			spc_rol(adr_abs());
 			break; /* rol abs        */
 		case 0x2d: /* push a         */
-			spc_read(apu->pc);
+			spc_idle();
 			spc_push(apu->a);
 			spc_idle();
 			break;
@@ -1149,7 +1148,7 @@ static void spc_exec_opcode(uint8_t opcode) {
 			spc_rol(adr_dpx());
 			break; /* rol dp+x       */
 		case 0x3c: /* rol a          */
-			spc_read(apu->pc);
+			spc_idle();
 			{
 				int new_c = (apu->a & 0x80u) ? 1 : 0;
 
@@ -1163,7 +1162,7 @@ static void spc_exec_opcode(uint8_t opcode) {
 			spc_setzn(apu->a);
 			break;
 		case 0x3d: /* inc x          */
-			spc_read(apu->pc);
+			spc_idle();
 			apu->x++;
 			spc_setzn(apu->x);
 			break;
@@ -1182,7 +1181,7 @@ static void spc_exec_opcode(uint8_t opcode) {
 			break;
 		}
 		case 0x40: /* setp           */
-			spc_read(apu->pc);
+			spc_idle();
 			apu->psw |= SPC_P;
 			break;
 		case 0x44:
@@ -1223,7 +1222,7 @@ static void spc_exec_opcode(uint8_t opcode) {
 			spc_lsr(adr_abs());
 			break; /* lsr abs        */
 		case 0x4d: /* push x         */
-			spc_read(apu->pc);
+			spc_idle();
 			spc_push(apu->x);
 			spc_idle();
 			break;
@@ -1303,7 +1302,7 @@ static void spc_exec_opcode(uint8_t opcode) {
 			spc_lsr(adr_dpx());
 			break; /* lsr dp+x       */
 		case 0x5c: /* lsr a          */
-			spc_read(apu->pc);
+			spc_idle();
 			if (apu->a & 0x01u) {
 				apu->psw |= SPC_C;
 			} else {
@@ -1313,7 +1312,7 @@ static void spc_exec_opcode(uint8_t opcode) {
 			spc_setzn(apu->a);
 			break;
 		case 0x5d: /* mov x,a        */
-			spc_read(apu->pc);
+			spc_idle();
 			apu->x = apu->a;
 			spc_setzn(apu->x);
 			break;
@@ -1324,7 +1323,7 @@ static void spc_exec_opcode(uint8_t opcode) {
 			apu->pc = adr_abs();
 			break; /* jmp abs        */
 		case 0x60: /* clrc           */
-			spc_read(apu->pc);
+			spc_idle();
 			apu->psw = (uint8_t)(apu->psw & ~SPC_C);
 			break;
 		case 0x64:
@@ -1365,7 +1364,7 @@ static void spc_exec_opcode(uint8_t opcode) {
 			spc_ror(adr_abs());
 			break; /* ror abs        */
 		case 0x6d: /* push y         */
-			spc_read(apu->pc);
+			spc_idle();
 			spc_push(apu->y);
 			spc_idle();
 			break;
@@ -1378,7 +1377,7 @@ static void spc_exec_opcode(uint8_t opcode) {
 			break;
 		}
 		case 0x6f: /* ret            */
-			spc_read(apu->pc);
+			spc_idle();
 			spc_idle();
 			{
 				uint8_t low = spc_pop();
@@ -1453,7 +1452,7 @@ static void spc_exec_opcode(uint8_t opcode) {
 			spc_ror(adr_dpx());
 			break; /* ror dp+x       */
 		case 0x7c: /* ror a          */
-			spc_read(apu->pc);
+			spc_idle();
 			{
 				int new_c = (apu->a & 0x01u) ? 1 : 0;
 
@@ -1467,7 +1466,7 @@ static void spc_exec_opcode(uint8_t opcode) {
 			spc_setzn(apu->a);
 			break;
 		case 0x7d: /* mov a,x        */
-			spc_read(apu->pc);
+			spc_idle();
 			apu->a = apu->x;
 			spc_setzn(apu->a);
 			break;
@@ -1475,7 +1474,7 @@ static void spc_exec_opcode(uint8_t opcode) {
 			spc_cmpy(adr_dp());
 			break; /* cmp y,dp       */
 		case 0x7f: /* reti           */
-			spc_read(apu->pc);
+			spc_idle();
 			spc_idle();
 			apu->psw = spc_pop();
 			{
@@ -1485,7 +1484,7 @@ static void spc_exec_opcode(uint8_t opcode) {
 			}
 			break;
 		case 0x80: /* setc           */
-			spc_read(apu->pc);
+			spc_idle();
 			apu->psw |= SPC_C;
 			break;
 		case 0x84:
@@ -1530,7 +1529,7 @@ static void spc_exec_opcode(uint8_t opcode) {
 			spc_movy(apu->pc++);
 			break; /* mov y,#imm     */
 		case 0x8e: /* pop psw        */
-			spc_read(apu->pc);
+			spc_idle();
 			spc_idle();
 			apu->psw = spc_pop();
 			break;
@@ -1609,12 +1608,12 @@ static void spc_exec_opcode(uint8_t opcode) {
 			spc_dec(adr_dpx());
 			break; /* dec dp+x       */
 		case 0x9c: /* dec a          */
-			spc_read(apu->pc);
+			spc_idle();
 			apu->a--;
 			spc_setzn(apu->a);
 			break;
 		case 0x9d: /* mov x,sp       */
-			spc_read(apu->pc);
+			spc_idle();
 			apu->x = apu->sp;
 			spc_setzn(apu->x);
 			break;
@@ -1623,7 +1622,7 @@ static void spc_exec_opcode(uint8_t opcode) {
 			int x;
 			int h;
 
-			spc_read(apu->pc);
+			spc_idle();
 			spc_idle();
 			spc_idle();
 			spc_idle();
@@ -1668,7 +1667,7 @@ static void spc_exec_opcode(uint8_t opcode) {
 			break;
 		}
 		case 0x9f: /* xcn            */
-			spc_read(apu->pc);
+			spc_idle();
 			spc_idle();
 			spc_idle();
 			spc_idle();
@@ -1676,7 +1675,7 @@ static void spc_exec_opcode(uint8_t opcode) {
 			spc_setzn(apu->a);
 			break;
 		case 0xa0: /* ei             */
-			spc_read(apu->pc);
+			spc_idle();
 			spc_idle();
 			apu->psw |= SPC_I;
 			break;
@@ -1723,7 +1722,7 @@ static void spc_exec_opcode(uint8_t opcode) {
 			spc_cmpy(apu->pc++);
 			break; /* cmp y,#imm     */
 		case 0xae: /* pop a          */
-			spc_read(apu->pc);
+			spc_idle();
 			spc_idle();
 			apu->a = spc_pop();
 			break;
@@ -1789,16 +1788,16 @@ static void spc_exec_opcode(uint8_t opcode) {
 			spc_inc(adr_dpx());
 			break; /* inc dp+x       */
 		case 0xbc: /* inc a          */
-			spc_read(apu->pc);
+			spc_idle();
 			apu->a++;
 			spc_setzn(apu->a);
 			break;
 		case 0xbd: /* mov sp,x       */
-			spc_read(apu->pc);
+			spc_idle();
 			apu->sp = apu->x;
 			break;
 		case 0xbe: /* das            */
-			spc_read(apu->pc);
+			spc_idle();
 			spc_idle();
 			if (apu->a > 0x99u || (apu->psw & SPC_C) == 0) {
 				apu->a = (uint8_t)(apu->a - 0x60u);
@@ -1818,7 +1817,7 @@ static void spc_exec_opcode(uint8_t opcode) {
 			break;
 		}
 		case 0xc0: /* di             */
-			spc_read(apu->pc);
+			spc_idle();
 			spc_idle();
 			apu->psw = (uint8_t)(apu->psw & ~SPC_I);
 			break;
@@ -1859,12 +1858,12 @@ static void spc_exec_opcode(uint8_t opcode) {
 			spc_movx(apu->pc++);
 			break; /* mov x,#imm     */
 		case 0xce: /* pop x          */
-			spc_read(apu->pc);
+			spc_idle();
 			spc_idle();
 			apu->x = spc_pop();
 			break;
 		case 0xcf: /* mul ya         */
-			spc_read(apu->pc);
+			spc_idle();
 			spc_idle();
 			spc_idle();
 			spc_idle();
@@ -1914,12 +1913,12 @@ static void spc_exec_opcode(uint8_t opcode) {
 			spc_movsy(adr_dpx());
 			break; /* mov dp+x,y     */
 		case 0xdc: /* dec y          */
-			spc_read(apu->pc);
+			spc_idle();
 			apu->y--;
 			spc_setzn(apu->y);
 			break;
 		case 0xdd: /* mov a,y        */
-			spc_read(apu->pc);
+			spc_idle();
 			apu->a = apu->y;
 			spc_setzn(apu->a);
 			break;
@@ -1931,7 +1930,7 @@ static void spc_exec_opcode(uint8_t opcode) {
 			break;
 		}
 		case 0xdf: /* daa            */
-			spc_read(apu->pc);
+			spc_idle();
 			spc_idle();
 			if (apu->a > 0x99u || (apu->psw & SPC_C) != 0) {
 				apu->a = (uint8_t)(apu->a + 0x60u);
@@ -1943,7 +1942,7 @@ static void spc_exec_opcode(uint8_t opcode) {
 			spc_setzn(apu->a);
 			break;
 		case 0xe0: /* clrv           */
-			spc_read(apu->pc);
+			spc_idle();
 			apu->psw = (uint8_t)(apu->psw & ~(SPC_V | SPC_H));
 			break;
 		case 0xe4:
@@ -1978,17 +1977,17 @@ static void spc_exec_opcode(uint8_t opcode) {
 			spc_movy(adr_abs());
 			break; /* mov y,abs      */
 		case 0xed: /* notc           */
-			spc_read(apu->pc);
+			spc_idle();
 			spc_idle();
 			apu->psw ^= SPC_C;
 			break;
 		case 0xee: /* pop y          */
-			spc_read(apu->pc);
+			spc_idle();
 			spc_idle();
 			apu->y = spc_pop();
 			break;
 		case 0xef: /* sleep (halt)   */
-			spc_read(apu->pc);
+			spc_idle();
 			spc_idle();
 			apu->waiting = 1;
 			break;
@@ -2024,23 +2023,23 @@ static void spc_exec_opcode(uint8_t opcode) {
 			spc_movy(adr_dpx());
 			break; /* mov y,dp+x     */
 		case 0xfc: /* inc y          */
-			spc_read(apu->pc);
+			spc_idle();
 			apu->y++;
 			spc_setzn(apu->y);
 			break;
 		case 0xfd: /* mov y,a        */
-			spc_read(apu->pc);
+			spc_idle();
 			apu->y = apu->a;
 			spc_setzn(apu->y);
 			break;
 		case 0xfe: /* dbnz y,rel     */
-			spc_read(apu->pc);
+			spc_idle();
 			spc_idle();
 			apu->y--;
 			spc_branch(spc_read(apu->pc), apu->y != 0);
 			break;
 		case 0xff: /* stop (halt)    */
-			spc_read(apu->pc);
+			spc_idle();
 			spc_idle();
 			apu->stopped = 1;
 			break;
@@ -2055,6 +2054,11 @@ static void spc_exec_one(void) {
 	uint8_t opcode = spc_read(apu->pc++);
 
 	spc_exec_opcode(opcode);
+	if (apu->spc_budget < 0) {
+		/* drop the accesses that ran past the sync budget */
+		apu->spc_total += (uint32_t)apu->spc_budget;
+		apu->spc_budget = 0;
+	}
 }
 
 /* ---------------------------------------------------------------------- */
@@ -2093,6 +2097,8 @@ void spc_reset(void) {
 	apu->dsp_pending = 0;
 	apu->spc_total = 0;
 	apu->timer_pos = 0;
+	apu->spc_budget = 0;
+	apu->dsp_done_total = 0;
 	/* dsp_reset() and ARAM contents are owned by snes.c */
 }
 
@@ -2113,28 +2119,36 @@ void apu_sync(void) {
 	 * SNES_MASTER_CLOCK yields exact SPC cycles with no rounding drift. */
 	apu->spc_acc += delta * (uint64_t)SNES_SPC_CLOCK;
 
-	/* Run instructions while a full SPC cycle is pending. Each bus access
-	 * inside an instruction consumes one cycle from spc_acc, so the last
-	 * (partial) instruction simply runs its remaining accesses unticked. */
-	while (apu->spc_acc >= (uint64_t)SNES_MASTER_CLOCK && !apu->stopped && !apu->waiting) {
+	/* Convert the accumulated fractional time into a 32-bit cycle budget
+	 * once per sync so the per-access tick is a cheap decrement. */
+	{
+		uint64_t cyc = apu->spc_acc / SNES_MASTER_CLOCK;
+
+		apu->spc_acc -= cyc * SNES_MASTER_CLOCK;
+		apu->spc_budget += (int32_t)cyc;
+	}
+	while (apu->spc_budget > 0 && !apu->stopped && !apu->waiting) {
 		spc_exec_one();
 	}
 	/* STOP/SLEEP (or a drained budget): keep DSP and timers running so
 	 * audio continues to flow while the CPU is halted. */
-	while (apu->spc_acc >= (uint64_t)SNES_MASTER_CLOCK) {
-		apu_tick_cycle();
+	while (apu->spc_budget > 0) {
+		apu->spc_budget--;
+		apu->spc_total++;
 	}
-	if (apu->dsp_pending) {
-		int pending = apu->dsp_pending;
+	{
+		int pending = (int)(apu->spc_total - apu->dsp_done_total);
 
-		apu->dsp_pending = 0;
-		if (snes_prof_on) {
-			uint32_t td0 = spc_prof_cycles();
+		apu->dsp_done_total = apu->spc_total;
+		if (pending > 0) {
+			if (snes_prof_on) {
+				uint32_t td0 = spc_prof_cycles();
 
-			dsp_run(pending);
-			snes_prof_dsp += spc_prof_cycles() - td0;
-		} else {
-			dsp_run(pending);
+				dsp_run(pending);
+				snes_prof_dsp += spc_prof_cycles() - td0;
+			} else {
+				dsp_run(pending);
+			}
 		}
 	}
 }

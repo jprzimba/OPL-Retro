@@ -77,43 +77,59 @@ The EE runs at 295 MHz with a 16 KB instruction cache and an 8 KB data
 cache, so both instruction count and code/data footprint matter:
 
 * **PPU scratchpad**: the hot per-line tables (token rows, window masks,
-  CGRAM shadow, bit-spread tables, composite output) live in the 16 KB EE
-  scratchpad at `0x70000000`, outside the data cache, and are rebuilt or
-  refreshed at the start of every frame (`ppu_frame_begin()`). The D-cache
-  is then free for VRAM, WRAM and ROM lines.
-* **PPU background renderer**: tile spans are emitted in tile-grid order
-  into a 272-token staging row (per-layer shift `hofs & 7` is applied by
-  the compositor). Bitplanes are combined into one palette-index byte per
-  pixel with two 256-entry bit-spread tables, then expanded to eight 16-bit
-  tokens by `ppu_emit_tokens8_ee` in `snes_mmi.S` using R5900 MMI
-  (`PEXTLB` / `PCGTH` / `PCPYH` / `POR` / `PAND` / `SQ`); host builds use
-  the scalar equivalent.
-* **PPU compositor**: unrolled layer priority selection, one-subscreen
-  fast path, direct CGRAM output table for brightness 15, and short
-  circuits for pixels colour math cannot touch.
+  CGRAM shadow, subscreen blend table, bit-spread tables) live in the 16 KB
+  EE scratchpad at `0x70000000`, outside the data cache, and are refreshed
+  at the start of every frame (`ppu_frame_begin()`). Rows are 288 tokens
+  with 16 tokens of left padding so the BG renderer can write screen-aligned
+  chunks shifted by `-(hofs & 7)` and the compositor always reads aligned
+  16-byte token groups.
+* **PPU background renderer**: `ppu_render_bg_ee` in `snes_mmi.S` renders a
+  full scanline for 2/4/8 bpp, tile_size 0, no mosaic/hires/offset-per-tile
+  in hand-written R5900 assembly. It fetches map entries and bitplanes,
+  expands them through the two 256-entry bit-spread tables in the
+  scratchpad, converts the eight packed indices to 16-bit tokens with MMI
+  (`PEXTLB` / `PCGTH` / `PCPYLD` / `PCPYH` / `POR` / `PAND`) and stores
+  them with unaligned `SDL`/`SDR` pairs. Host builds keep the scalar C fast
+  path (same output layout).
+* **PPU compositor**: the common 3-main/1-sub, brightness 15, backdrop
+  add-math case runs in `ppu_composite_fast_ee` (R5900 assembly): 128-bit
+  loads of the layer tokens, biased `PMAXH` max of the three main layers,
+  transparent-lane subscreen selection, and one gather from the combined
+  512-entry table (CGRAM shadow followed by the subscreen additive blend
+  table, rebuilt with MMI `PADDH`/`PSUBH` only when CGRAM changed). Other
+  modes use the C compositor with the same token rows.
+* **PPU OBJ**: OAM is evaluated once per frame per scanline list and cached
+  per sprite; each scanline clears its token row with 32 `SQ` zero stores
+  and skips fully transparent tiles.
 * **APU**: `apu_sync()` runs once per frame plus before every CPU access
-  to `$2140-$2143`, so SPC700/S-DSP code stays out of the per-scanline
-  working set while port timing stays exact. SPC cycles are batched into
-  one `dsp_run()` per sync; timers use an inline prescaler; DSP rate
-  counters avoid per-sample modulo; released silent voices are skipped.
+  to `$2140-$2143`. Master time is converted once per sync into a 32-bit
+  SPC cycle budget, so the per-access tick is a simple decrement; timers are
+  advanced lazily from `spc_total` only on timer register accesses; the DSP
+  receives `spc_total - dsp_done_total` cycles per sync. SPC700 memory
+  helpers are slimmed and always-inlined, and dummy cycle reads are plain
+  idle ticks.
+* **S-DSP**: per-voice volume, pitch, ADSR/GAIN derived rates and direct
+  gain levels are cached when DSP registers are written; BRR block end
+  flags and Gaussian pool indices are cached; silent released voices are
+  skipped before touching the pool; the hot register flags are hoisted out
+  of the voice loop.
 * **CPU**: inline fast bus paths for WRAM/ROM (I/O, SRAM and open bus fall
   back to the full bus), always-inline small helpers, and generic
   fast-forward of idle wait loops (a taken backward branch whose body is
   a single side-effect-free read of WRAM or HVBJOY, e.g. `LDA $10 / BEQ -4`
   or `BIT $4212 / BPL -5`): the rest of the CPU segment is consumed at once
   because the condition cannot change before the next segment boundary.
-* **Build**: emulation cores use `-Os` (16 KB I-cache: the 65816 and SPC700
-  interpreters must stay small), `s_dsp.c` uses `-O2`, `snes_ps2.c` uses
-  `-O3`; `snes_mmi.S` supplies the R5900 MMI kernel.
-* **SPC700 timers**: advanced lazily from `spc_total` on timer register
-  accesses instead of on every SPC cycle.
+* **Build**: `snes.c`, `cpu65816.c`, `snes_ppu.c`, `s_dsp.c` use `-O2`;
+  `snes_ps2.c` uses `-O3`; `spc700.c` uses `-Os` with the bus helpers
+  always-inlined to keep the interpreter inside the 16 KB I-cache;
+  `snes_mmi.S` supplies the R5900 MMI and full-line kernels.
 
-Host profiling (`pc/snestest`, frames 600-900 of Super Mario World):
-`10.5 M -> ~3.7 M` TSC ticks per frame (~2.8x).  The diagnostics overlay
-(R2) now also shows per-frame timings measured with the EE COP0 cycle
-counter: `ms EMU (core) / SND (resample) / AUD (audsrv) / DRAW (renderman)`
-and `CORE PPU / CPU / APU` for the three core sections (CPU includes APU
-port sync time).
+Host validation (`pc/snestest`, Super Mario World frames 600/1200): output
+is pixel-identical to the reference frames and the 48 kHz WAV is
+bit-identical across the optimization rounds.  The diagnostics overlay (R2)
+shows per-frame timings measured with the EE COP0 cycle counter:
+`ms EMU (core) / SND (resample) / AUD (audsrv) / DRAW (renderman)`,
+`PPU (total/bg/cmp/obj)` and `CPU / APU (dsp/spc)` split lines.
 
 ## Known limitations (v1)
 

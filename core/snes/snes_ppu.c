@@ -82,36 +82,63 @@ static inline uint32_t ppu_prof_cycles(void) {
 #if defined(_EE)
 	#define PPU_MEM_BASE ((uintptr_t)0x70000000u)
 #else
-static SNES_ALIGN16 uint8_t s_ppu_host_mem[0x2C40];
+static SNES_ALIGN16 uint8_t s_ppu_host_mem[0x2E00];
 	#define PPU_MEM_BASE ((uintptr_t)s_ppu_host_mem)
 #endif
 
-static uint16_t (*s_lay)[272]; /* 0x0000: per-layer tokens (0-3 = BG1-4, 4 = OBJ) */
-static uint16_t (*s_mlay)[272]; /* 0x0AA0: masked copy (one-screen windows)        */
-static uint8_t* s_w1; /* 0x1540: window 1 inside flags                           */
-static uint8_t* s_w2; /* 0x1640: window 2 inside flags                           */
-static uint8_t* s_wc; /* 0x1740: colour-math window test                         */
+/* Row layout: 16 tokens of left padding, 256+ screen tokens, right padding.
+ * Screen pixel x lives at row[PPU_LAY_DATA + x]; the BG renderer writes its
+ * tile chunks shifted by -r so the compositor always reads aligned rows. */
+#define PPU_LAY_STRIDE 288
+#define PPU_LAY_DATA 16
+
+static uint16_t (*s_lay)[PPU_LAY_STRIDE]; /* 0x0000: per-layer tokens (0-3 = BG1-4, 4 = OBJ) */
+static uint16_t (*s_mlay)[PPU_LAY_STRIDE]; /* 0x0B40: masked copy (one-screen windows)        */
+static uint8_t* s_w1; /* 0x1680: window 1 inside flags                           */
+static uint8_t* s_w2; /* 0x1780: window 2 inside flags                           */
+static uint8_t* s_wc; /* 0x1880: colour-math window test                         */
 static uint8_t s_wc_const; /* 1 = s_wc all zero, 2 = all one, 0 = mixed            */
-static uint16_t* s_cgram_out; /* 0x1840: CGRAM values with 0x8000 set             */
-static uint64_t* s_spread_msb; /* 0x1A40: bit-spread of a byte (pixel 0 = bit 7)   */
-static uint64_t* s_spread_lsb; /* 0x2240: bit-spread of a byte (pixel 0 = bit 0)   */
-static uint16_t* s_main_best; /* 0x2A40: composite main winner tokens (MMI max)   */
-static uint8_t s_lay_shift[5]; /* row offset of screen pixel 0 per layer          */
+static uint16_t* s_cgram_out; /* 0x1980: CGRAM values with 0x8000 set             */
+static uint16_t* s_sub_blend; /* 0x1B80: subscreen + backdrop additive blend      */
+static uint64_t* s_spread_msb; /* 0x1D80: bit-spread of a byte (pixel 0 = bit 7)   */
+static uint64_t* s_spread_lsb; /* 0x2580: bit-spread of a byte (pixel 0 = bit 0)   */
+static uint16_t* s_best; /* 0x2D80: 16-byte scratch for the MMI compositor         */
 
 static uint32_t s_win_sig0 = 0xFFFFFFFFu, s_win_sig1 = 0xFFFFFFFFu, s_win_sig2 = 0xFFFFFFFFu;
+static uint32_t s_cgram_gen = 1u;
+static uint32_t s_sub_gen = 0u;
+
+#if defined(_EE)
+typedef struct
+{
+	uint32_t out, vram, map_row, char_base, hstart, wrap_mask, chunks, row2_norm;
+	uint32_t prio0, prio1, pal_base, tab_msb, bpp;
+} PpuBgParamsEe;
+
+typedef struct
+{
+	uint32_t dst, m0, m1, m2, s0, cgbase, best;
+} PpuCompParamsEe;
+
+extern void ppu_clear_row_ee(uint16_t* row);
+extern void ppu_build_sub_blend_ee(uint16_t* out, const uint16_t* cgram_out, uint32_t cg0);
+extern void ppu_render_bg_ee(const PpuBgParamsEe* p);
+extern void ppu_composite_fast_ee(const PpuCompParamsEe* p);
+#endif
 
 static void build_spread(void);
 
 static void ppu_mem_init(void) {
-	s_lay = (uint16_t(*)[272])(PPU_MEM_BASE + 0x0000u);
-	s_mlay = (uint16_t(*)[272])(PPU_MEM_BASE + 0x0AA0u);
-	s_w1 = (uint8_t*)(PPU_MEM_BASE + 0x1540u);
-	s_w2 = (uint8_t*)(PPU_MEM_BASE + 0x1640u);
-	s_wc = (uint8_t*)(PPU_MEM_BASE + 0x1740u);
-	s_cgram_out = (uint16_t*)(PPU_MEM_BASE + 0x1840u);
-	s_spread_msb = (uint64_t*)(PPU_MEM_BASE + 0x1A40u);
-	s_spread_lsb = (uint64_t*)(PPU_MEM_BASE + 0x2240u);
-	s_main_best = (uint16_t*)(PPU_MEM_BASE + 0x2A40u);
+	s_lay = (uint16_t(*)[PPU_LAY_STRIDE])(PPU_MEM_BASE + 0x0000u);
+	s_mlay = (uint16_t(*)[PPU_LAY_STRIDE])(PPU_MEM_BASE + 0x0B40u);
+	s_w1 = (uint8_t*)(PPU_MEM_BASE + 0x1680u);
+	s_w2 = (uint8_t*)(PPU_MEM_BASE + 0x1780u);
+	s_wc = (uint8_t*)(PPU_MEM_BASE + 0x1880u);
+	s_cgram_out = (uint16_t*)(PPU_MEM_BASE + 0x1980u);
+	s_sub_blend = (uint16_t*)(PPU_MEM_BASE + 0x1B80u);
+	s_spread_msb = (uint64_t*)(PPU_MEM_BASE + 0x1D80u);
+	s_spread_lsb = (uint64_t*)(PPU_MEM_BASE + 0x2580u);
+	s_best = (uint16_t*)(PPU_MEM_BASE + 0x2D80u);
 }
 
 /* ---------------------------------------------------------------------- */
@@ -169,8 +196,27 @@ static uint8_t oam_read_byte(unsigned b) {
 	return g_snes.ppu.oam[oam_index(b)];
 }
 
+static uint8_t s_obj_dirty = 1;
+
+typedef struct
+{
+	uint16_t x9;
+	uint8_t y;
+	uint8_t w;
+	uint8_t h;
+	uint8_t b2;
+	uint8_t b3;
+} SnesObjCache;
+
+#define OBJ_LIST_STRIDE 33 /* count byte + up to 32 sprite indices */
+static SnesObjCache s_obj_cache[128];
+static uint8_t s_obj_lines[SNES_VISIBLE_H * OBJ_LIST_STRIDE];
+static uint8_t s_obj_first_cached;
+static uint8_t s_obj_obsel_cached;
+
 static void oam_write_byte(unsigned b, uint8_t v) {
 	g_snes.ppu.oam[oam_index(b)] = v;
+	s_obj_dirty = 1;
 }
 
 /* Priority-rotation sprite: follows the running OAM address (bsnes
@@ -222,6 +268,23 @@ static SNES_ALWAYSINLINE uint16_t blend_c(uint32_t x, uint32_t y, int subtract, 
 	return (uint16_t)(r & 0x7FFFu);
 }
 
+/* Builds the subscreen additive blend column: sub_blend[i] =
+ * 0x8000 | sat_add(cg0, cgram_out[i] & 0x7fff).  Rebuilt lazily whenever a
+ * CGRAM write happened; the line renderer overwrites entry 0 with the
+ * per-line fixed colour output. */
+static void build_sub_blend(uint32_t cg0) {
+#if defined(_EE)
+	ppu_build_sub_blend_ee(s_sub_blend, s_cgram_out, cg0);
+#else
+	int i;
+
+	for (i = 0; i < 256; i++) {
+		s_sub_blend[i] = (uint16_t)(0x8000u | blend_c(cg0, (uint32_t)(s_cgram_out[i] & 0x7FFFu), 0, 0));
+	}
+#endif
+	s_sub_gen = s_cgram_gen;
+}
+
 /* CGWSEL clip masks: {never clip, clip inside, clip outside, always}. */
 static const uint8_t s_cw[4][2] = { { 1, 1 }, { 0, 1 }, { 1, 0 }, { 0, 0 } };
 
@@ -247,10 +310,11 @@ void ppu_reset(void) {
 	s_fix_g = 0;
 	s_fix_b = 0;
 	s_oam_addr = 0;
+	s_obj_dirty = 1;
 	build_bright();
 	build_spread();
-	memset(s_lay_shift, 0, sizeof(s_lay_shift));
 	s_win_sig0 = s_win_sig1 = s_win_sig2 = 0xFFFFFFFFu;
+	s_cgram_gen++;
 	for (unsigned ci = 0; ci < 256; ci++) {
 		s_cgram_out[ci] = 0x8000u;
 	}
@@ -265,11 +329,11 @@ void ppu_frame_begin(void) {
 
 	ppu_mem_init();
 	build_spread();
-	memset(s_lay_shift, 0, sizeof(s_lay_shift));
 	for (i = 0; i < 256; i++) {
 		s_cgram_out[i] = (uint16_t)(p->cgram[i] | 0x8000u);
 	}
 	s_win_sig0 = s_win_sig1 = s_win_sig2 = 0xFFFFFFFFu;
+	s_cgram_gen++;
 }
 
 void ppu_write(uint8_t reg, uint8_t value) {
@@ -462,6 +526,7 @@ void ppu_write(uint8_t reg, uint8_t value) {
 			p->cg_flip = 0;
 			p->cgram[p->cgadd] = (uint16_t)(((value & 0x7Fu) << 8) | s_cg_lsb);
 			s_cgram_out[p->cgadd] = (uint16_t)(p->cgram[p->cgadd] | 0x8000u);
+			s_cgram_gen++;
 			p->cgadd++;
 			return;
 
@@ -757,7 +822,7 @@ static const uint16_t s_zero_line[256];
 
 static void render_bg(int l, int line, int mode, int bpp, int hires, int offset_mode, const uint8_t* prio_tab) {
 	SnesPpu* p = &g_snes.ppu;
-	uint16_t* out = s_lay[l];
+	uint16_t* out = s_lay[l] + PPU_LAY_DATA;
 	int tile_size = (p->bgmode >> (4 + l)) & 1;
 	int map_size = p->bg_sc[l] & 3;
 	unsigned map_base = (unsigned)(p->bg_sc[l] >> 2) << 10;
@@ -784,13 +849,37 @@ static void render_bg(int l, int line, int mode, int bpp, int hires, int offset_
 	int x;
 
 	/* Fast path: plain 256-pixel line without mosaic or offset-per-tile.
-	 * Tile spans are emitted in tile-grid order into the staging row (272
-	 * tokens); screen pixel x is token x + (hofs & 7), applied by the
-	 * compositor through s_lay_shift[l].  Each span becomes 8 tokens via
-	 * ppu_emit_tokens8_ee (MMI) on the EE. */
-	if (!hires && !offset_mode && !mosaic) {
+	 * Tile spans are emitted as 8-token chunks shifted by -(hofs & 7) into
+	 * the padded row so screen pixel 0 is aligned at PPU_LAY_DATA. */
+	if (!hires && !offset_mode && !mosaic && tile_size == 0) {
+#if defined(_EE)
+		PpuBgParamsEe pr;
 		unsigned voff = ((unsigned)vofs + (unsigned)vline) & vmask;
-		int voff8 = (int)(voff & 8u);
+		int vrow = (int)(voff & 7u);
+		int vtile = (int)(voff >> vtiles);
+		int vt_hi = (vtile & 0x20) ? (int)vscreen : 0;
+		int vt_low = (vtile & 31) << 5;
+		unsigned wrap_mask = (map_size & 1) ? 63u : 31u;
+		unsigned hr = hofs & 7u;
+
+		pr.out = (uint32_t)(uintptr_t)(out - (int)hr);
+		pr.vram = (uint32_t)(uintptr_t)p->vram;
+		pr.map_row = (((unsigned)map_base + (unsigned)vt_low + (unsigned)vt_hi) << 1) & 0xFFFFu;
+		pr.char_base = ((char_base << 1) & 0xFFFFu);
+		pr.hstart = ((unsigned)(hofs >> 3)) & wrap_mask;
+		pr.wrap_mask = wrap_mask;
+		pr.chunks = (hr != 0u) ? 33u : 32u;
+		pr.row2_norm = (uint32_t)(vrow << 1);
+		pr.prio0 = (uint32_t)prio_tab[0] << 12;
+		pr.prio1 = (uint32_t)prio_tab[1] << 12;
+		pr.pal_base = (mode == 0) ? (uint32_t)(l << 5) : 0u;
+		pr.tab_msb = (uint32_t)(uintptr_t)s_spread_msb;
+		pr.bpp = (uint32_t)bpp;
+		ppu_render_bg_ee(&pr);
+		(void)out;
+		return;
+#else
+		unsigned voff = ((unsigned)vofs + (unsigned)vline) & vmask;
 		int vrow = (int)(voff & 7u);
 		int vtile = (int)(voff >> vtiles);
 		int vt_hi = (vtile & 0x20) ? (int)vscreen : 0;
@@ -798,11 +887,11 @@ static void render_bg(int l, int line, int mode, int bpp, int hires, int offset_
 		const uint64_t* tab_msb = s_spread_msb;
 		const uint64_t* tab_lsb = s_spread_lsb;
 		unsigned hoff = hofs & hmask;
-		int vhalf = (voff8 != 0);
+		int vhalf = (voff & 8u) != 0;
 		int hwrap = hscreen ? 1024 : 0;
 		int chunk = 0;
+		uint16_t* wbase = out - (int)(hofs & 7u);
 
-		s_lay_shift[l] = (uint8_t)(hofs & 7u);
 		x = 0;
 		while (x < 256) {
 			int bit0 = (int)(hoff & 7u);
@@ -818,7 +907,6 @@ static void render_bg(int l, int line, int mode, int bpp, int hires, int offset_
 			if (n > 256 - x) {
 				n = 256 - x;
 			}
-
 			ent = (unsigned)((htile & 31) | vt_low);
 			if (hwrap) {
 				ent += (unsigned)((htile & 0x20) << 5);
@@ -830,7 +918,6 @@ static void render_bg(int l, int line, int mode, int bpp, int hires, int offset_
 			c_hflip = (int)((attr >> 14) & 1u);
 			vflip = (int)((attr >> 15) & 1u);
 			grp = (attr >> 10) & 7u;
-
 			if (tile_size) {
 				c_char += (unsigned)(c_hflip != (int)((hoff >> 3) & 1u));
 				c_char += (unsigned)(vflip != vhalf) << 4;
@@ -841,8 +928,6 @@ static void render_bg(int l, int line, int mode, int bpp, int hires, int offset_
 			p23 = (bpp >= 4) ? vram_word(wa + 8u) : 0u;
 			p45 = (bpp >= 8) ? vram_word(wa + 16u) : 0u;
 			p67 = (bpp >= 8) ? vram_word(wa + 24u) : 0u;
-
-			/* combine the bitplanes into one byte of palette index per pixel */
 			tab = c_hflip ? tab_lsb : tab_msb;
 			cvb = tab[p01 & 255] | (tab[p01 >> 8] << 1);
 			if (bpp >= 4) {
@@ -857,18 +942,19 @@ static void render_bg(int l, int line, int mode, int bpp, int hires, int offset_
 				pal = (unsigned)pal_base + (grp << grp_shift);
 				tbase = (uint16_t)((c_prio << 12) | pal);
 			}
-			emit_tokens8(s_lay[l] + (chunk << 3), cvb, tbase);
+			emit_tokens8(wbase + (chunk << 3), cvb, tbase);
 			chunk++;
 			x += n;
 			hoff = (hoff + (unsigned)n) & hmask;
 		}
+		(void)out;
 		return;
+#endif
 	}
 
 	/* Generic path: hires, offset-per-tile or mosaic. */
 	{
 		/* per-tile cache: voff is constant per line unless offset-per-tile */
-		s_lay_shift[l] = 0;
 		unsigned last_ckey = 0xFFFFFFFFu, last_voff = 0xFFFFFFFFu;
 		unsigned c_char = 0;
 		int c_hflip = 0;
@@ -1031,7 +1117,7 @@ static void render_bg(int l, int line, int mode, int bpp, int hires, int offset_
 
 static void render_mode7(int line, int which, uint8_t prio_bg1) {
 	SnesPpu* p = &g_snes.ppu;
-	uint16_t* out = s_lay[which];
+	uint16_t* out = s_lay[which] + PPU_LAY_DATA;
 	int a = (int)(int16_t)p->m7a;
 	int b = (int)(int16_t)p->m7b;
 	int c = (int)(int16_t)p->m7c;
@@ -1048,7 +1134,6 @@ static void render_mode7(int line, int which, uint8_t prio_bg1) {
 	int origin_x, origin_y;
 	int x;
 
-	s_lay_shift[which] = 0;
 	/* BG1's mosaic enable covers both mode 7 layers (bsnes) */
 	if (p->mosaic & 1) {
 		vline = (line / msize) * msize + 1;
@@ -1102,22 +1187,16 @@ static void render_mode7(int line, int which, uint8_t prio_bg1) {
 /* OBJ renderer                                                            */
 /* ---------------------------------------------------------------------- */
 
-static void render_obj(int line, const uint8_t* prio_tab) {
+/* Evaluates OAM once per frame into a per-scanline sprite list and a small
+ * decoded sprite cache.  OAM usually only changes during vblank, so the
+ * per-line renderer no longer has to scan all 128 sprites on every line. */
+static void build_obj_lines(void) {
 	SnesPpu* p = &g_snes.ppu;
-	uint16_t* out = s_lay[4];
 	int base_size = (p->obsel >> 5) & 7;
-	int gap = (p->obsel >> 3) & 3;
-	int tile_base = (p->obsel & 7) << 13;
-	int items[32];
-	int n_items = 0;
-	int tiles = 0;
-	int n, i;
+	int n, d;
 
-	memset(out, 0, 256 * sizeof(uint16_t));
-	s_lay_shift[4] = 0;
-
-	/* evaluation: priority order from the rotation sprite, max 32 */
-	for (n = 0; n < 128 && n_items < 32; n++) {
+	memset(s_obj_lines, 0, sizeof(s_obj_lines));
+	for (n = 0; n < 128; n++) {
 		int s = (p->obj_first + n) & 127;
 		unsigned o = (unsigned)s << 2;
 		uint8_t hi = p->oam[0x200 + ((unsigned)s >> 2)];
@@ -1125,29 +1204,72 @@ static void render_obj(int line, const uint8_t* prio_tab) {
 		int w = s_obj_w[large][base_size];
 		int h = s_obj_h[large][base_size];
 		int x9 = p->oam[o] | ((((hi >> ((s & 3) << 1))) & 1) << 8);
-		int d = (line - p->oam[o + 1]) & 0xFF;
+		int y = p->oam[o + 1];
+		SnesObjCache* c = &s_obj_cache[s];
 
-		if (d >= h) {
+		if (x9 > 256 && x9 + w - 1 < 512) {
+			c->h = 0; /* fully off screen: never appended to a line */
 			continue;
 		}
-		if (x9 > 256 && x9 + w - 1 < 512) {
-			continue; /* fully off the right edge */
-		}
-		items[n_items++] = s;
-	}
+		c->x9 = (uint16_t)x9;
+		c->y = (uint8_t)y;
+		c->w = (uint8_t)w;
+		c->h = (uint8_t)h;
+		c->b2 = p->oam[o + 2];
+		c->b3 = p->oam[o + 3];
+		for (d = 0; d < h; d++) {
+			int line = (y + d) & 0xFF;
+			uint8_t* row;
+			unsigned cnt;
 
-	/* tile fetch + draw, highest priority first (first opaque wins) */
-	for (i = 0; i < n_items && tiles < 34; i++) {
-		int s = items[i];
-		unsigned o = (unsigned)s << 2;
-		uint8_t hi = p->oam[0x200 + ((unsigned)s >> 2)];
-		int large = (hi >> (((s & 3) << 1) + 1)) & 1;
-		int w = s_obj_w[large][base_size];
-		int h = s_obj_h[large][base_size];
-		int x9 = p->oam[o] | ((((hi >> ((s & 3) << 1))) & 1) << 8);
-		int b2 = p->oam[o + 2];
-		int b3 = p->oam[o + 3];
-		int y = (line - p->oam[o + 1]) & 0xFF;
+			if (line >= SNES_VISIBLE_H) {
+				continue;
+			}
+			row = &s_obj_lines[line * OBJ_LIST_STRIDE];
+			cnt = row[0];
+			if (cnt < 32) {
+				row[1 + cnt] = (uint8_t)s;
+				row[0] = (uint8_t)(cnt + 1);
+			}
+		}
+	}
+	s_obj_dirty = 0;
+	s_obj_first_cached = p->obj_first;
+	s_obj_obsel_cached = p->obsel;
+}
+
+static void render_obj(int line, const uint8_t* prio_tab) {
+	SnesPpu* p = &g_snes.ppu;
+	uint16_t* out = s_lay[4] + PPU_LAY_DATA;
+	int gap = (p->obsel >> 3) & 3;
+	int tile_base = (p->obsel & 7) << 13;
+	const uint8_t* row;
+	int count, tiles = 0, i;
+
+#if defined(_EE)
+	ppu_clear_row_ee(out);
+#else
+	memset(out, 0, 256 * sizeof(uint16_t));
+#endif
+
+	if (s_obj_dirty || p->obj_first != s_obj_first_cached || p->obsel != s_obj_obsel_cached) {
+		build_obj_lines();
+	}
+	if (line < 0 || line >= SNES_VISIBLE_H) {
+		return;
+	}
+	row = &s_obj_lines[line * OBJ_LIST_STRIDE];
+	count = row[0];
+
+	for (i = 0; i < count && tiles < 34; i++) {
+		int s = row[1 + i];
+		const SnesObjCache* c = &s_obj_cache[s];
+		int w = c->w;
+		int h = c->h;
+		int x9 = c->x9;
+		int b2 = c->b2;
+		int b3 = c->b3;
+		int y = (line - c->y) & 0xFF;
 		int hflip = (b3 >> 6) & 1;
 		int vflip = (b3 >> 7) & 1;
 		int char9 = ((b3 & 1) << 8) | b2;
@@ -1182,36 +1304,36 @@ static void render_obj(int line, const uint8_t* prio_tab) {
 			uint16_t p23 = vram_word(wa + 8u);
 			int sx = (sx0 + (tx << 3)) & 511;
 			int dx = (sx >= 256) ? sx - 512 : sx;
-			int c;
+			int cc;
+			const uint64_t* tab = hflip ? s_spread_lsb : s_spread_msb;
+			uint64_t cvb = tab[p01 & 255] | (tab[p01 >> 8] << 1) | (tab[p23 & 255] << 2) | (tab[p23 >> 8] << 3);
+			unsigned tbase_tok = (unsigned)tbase | pal;
 
-			{
-				const uint64_t* tab = hflip ? s_spread_lsb : s_spread_msb;
-				uint64_t cvb = tab[p01 & 255] | (tab[p01 >> 8] << 1) | (tab[p23 & 255] << 2) | (tab[p23 >> 8] << 3);
-				unsigned tbase_tok = (unsigned)tbase | pal;
+			if (sx >= 512) {
+				sx = 0;
+			}
+			if (cvb == 0) {
+				continue;
+			}
+			if (dx >= 0 && dx + 7 < 256) {
+				uint16_t* d2 = out + dx;
 
-				if (sx >= 512) {
-					sx = 0;
-				}
-				if (dx >= 0 && dx + 7 < 256) {
-					uint16_t* d2 = out + dx;
+				for (cc = 0; cc < 8; cc++) {
+					unsigned cv = (unsigned)(cvb & 0xFFu);
 
-					for (c = 0; c < 8; c++) {
-						unsigned cv = (unsigned)(cvb & 0xFFu);
-
-						cvb >>= 8;
-						if (cv && !d2[c]) {
-							d2[c] = (uint16_t)(tbase_tok + cv);
-						}
+					cvb >>= 8;
+					if (cv && !d2[cc]) {
+						d2[cc] = (uint16_t)(tbase_tok + cv);
 					}
-				} else {
-					for (c = 0; c < 8; c++) {
-						int px = dx + c;
-						unsigned cv = (unsigned)(cvb & 0xFFu);
+				}
+			} else {
+				for (cc = 0; cc < 8; cc++) {
+					int px = dx + cc;
+					unsigned cv = (unsigned)(cvb & 0xFFu);
 
-						cvb >>= 8;
-						if (px >= 0 && px < 256 && cv && !out[px]) {
-							out[px] = (uint16_t)(tbase_tok + cv);
-						}
+					cvb >>= 8;
+					if (px >= 0 && px < 256 && cv && !out[px]) {
+						out[px] = (uint16_t)(tbase_tok + cv);
 					}
 				}
 			}
@@ -1486,7 +1608,7 @@ void ppu_render_line(int line) {
 	for (l = 0; l < 5; l++) {
 		uint8_t bit = (uint8_t)(1u << l);
 		int use_m, use_s, m_eff, s_eff;
-		uint16_t* row = s_lay[l] + s_lay_shift[l];
+		uint16_t* row = s_lay[l] + PPU_LAY_DATA;
 		const uint16_t* mrow = row;
 		const uint16_t* srow = row;
 
@@ -1565,8 +1687,7 @@ void ppu_render_line(int line) {
 		if (bright == NULL && !has_force && ((cgadsub & 0x1Fu) == 0) && !direct_ok && ((cgadsub >> 5) & 1) && bmode && need_sub && !subtract && !halfbit && s_wc_const == 2 && mn == 3 && sn == 1) {
 			/* Common case (e.g. Super Mario World): three opaque-capable main
 			 * layers, one subscreen layer, only the backdrop uses add-type
-			 * colour math with brightness 15.  No per-pixel colour-math
-			 * dispatch: winner -> CGRAM, backdrop -> additive blend. */
+			 * colour math with brightness 15. */
 			const uint16_t* cm0 = mptr[0];
 			const uint16_t* cm1 = mptr[1];
 			const uint16_t* cm2 = mptr[2];
@@ -1575,35 +1696,58 @@ void ppu_render_line(int line) {
 			uint32_t fsum = cg0 + fixed;
 			uint32_t fcarry = (fsum - ((cg0 ^ fixed) & 0x0421u)) & 0x8420u;
 			uint16_t fixed_out = (uint16_t)(0x8000u | ((fsum - fcarry) | (fcarry - (fcarry >> 5))));
-			uint16_t* d2 = dst;
 
-			for (x = 0; x < 256; x++) {
-				uint16_t b = cm0[x];
-				uint16_t t = cm1[x];
-				uint16_t sb;
+			if (s_sub_gen != s_cgram_gen) {
+				build_sub_blend(cg0);
+			}
+			s_sub_blend[0] = fixed_out;
+#if defined(_EE)
+			{
+				PpuCompParamsEe cp;
 
-				if (t > b) {
-					b = t;
-				}
-				t = cm2[x];
-				if (t > b) {
-					b = t;
-				}
-				if (b) {
-					d2[x] = s_cgram_out[b & 0xFFu];
-					continue;
-				}
-				sb = cs0[x];
-				if (sb) {
-					uint32_t y = s_cgram_out[sb & 0xFFu] & 0x7FFFu;
-					uint32_t sum = cg0 + y;
-					uint32_t carry = (sum - ((cg0 ^ y) & 0x0421u)) & 0x8420u;
+				cp.dst = (uint32_t)(uintptr_t)dst;
+				cp.m0 = (uint32_t)(uintptr_t)cm0;
+				cp.m1 = (uint32_t)(uintptr_t)cm1;
+				cp.m2 = (uint32_t)(uintptr_t)cm2;
+				cp.s0 = (uint32_t)(uintptr_t)cs0;
+				cp.cgbase = (uint32_t)(uintptr_t)s_cgram_out;
+				cp.best = (uint32_t)(uintptr_t)s_best;
+				ppu_composite_fast_ee(&cp);
+				(void)cm0;
+			}
+#else
+			{
+				uint16_t* d2 = dst;
 
-					d2[x] = (uint16_t)(0x8000u | ((sum - carry) | (carry - (carry >> 5))));
-				} else {
-					d2[x] = fixed_out;
+				for (x = 0; x < 256; x++) {
+					uint16_t b = cm0[x];
+					uint16_t t = cm1[x];
+					uint16_t sb;
+
+					if (t > b) {
+						b = t;
+					}
+					t = cm2[x];
+					if (t > b) {
+						b = t;
+					}
+					if (b) {
+						d2[x] = s_cgram_out[b & 0xFFu];
+						continue;
+					}
+					sb = cs0[x];
+					if (sb) {
+						uint32_t y = s_cgram_out[sb & 0xFFu] & 0x7FFFu;
+						uint32_t sum = cg0 + y;
+						uint32_t carry = (sum - ((cg0 ^ y) & 0x0421u)) & 0x8420u;
+
+						d2[x] = (uint16_t)(0x8000u | ((sum - carry) | (carry - (carry >> 5))));
+					} else {
+						d2[x] = fixed_out;
+					}
 				}
 			}
+#endif
 		} else {
 			for (x = 0; x < 256; x++) {
 				uint16_t best = m0[x];
