@@ -107,6 +107,7 @@ static uint16_t* s_best; /* 0x2D80: 16-byte scratch for the MMI compositor      
 static uint32_t s_win_sig0 = 0xFFFFFFFFu, s_win_sig1 = 0xFFFFFFFFu, s_win_sig2 = 0xFFFFFFFFu;
 static uint32_t s_cgram_gen = 1u;
 static uint32_t s_sub_gen = 0u;
+static uint32_t s_sub_cg0 = 0u;
 
 #if defined(_EE)
 typedef struct
@@ -282,6 +283,7 @@ static void build_sub_blend(uint32_t cg0) {
 		s_sub_blend[i] = (uint16_t)(0x8000u | blend_c(cg0, (uint32_t)(s_cgram_out[i] & 0x7FFFu), 0, 0));
 	}
 #endif
+	s_sub_cg0 = cg0;
 	s_sub_gen = s_cgram_gen;
 }
 
@@ -508,18 +510,27 @@ void ppu_write(uint8_t reg, uint8_t value) {
 			p->cg_flip = 0;
 			return;
 
-		case 0x22: /* CGDATA: write-twice */
+		case 0x22: { /* CGDATA: write-twice */
+			uint32_t old_gen = s_cgram_gen;
+			unsigned idx;
+
 			if (!p->cg_flip) {
 				s_cg_lsb = value;
 				p->cg_flip = 1;
 				return;
 			}
 			p->cg_flip = 0;
-			p->cgram[p->cgadd] = (uint16_t)(((value & 0x7Fu) << 8) | s_cg_lsb);
-			s_cgram_out[p->cgadd] = (uint16_t)(p->cgram[p->cgadd] | 0x8000u);
+			idx = p->cgadd;
+			p->cgram[idx] = (uint16_t)(((value & 0x7Fu) << 8) | s_cg_lsb);
+			s_cgram_out[idx] = (uint16_t)(p->cgram[idx] | 0x8000u);
 			s_cgram_gen++;
+			if (idx != 0u && s_sub_gen == old_gen && s_sub_cg0 == (uint32_t)(s_cgram_out[0] & 0x7FFFu)) {
+				s_sub_blend[idx] = (uint16_t)(0x8000u | blend_c(s_sub_cg0, (uint32_t)(s_cgram_out[idx] & 0x7FFFu), 0, 0));
+				s_sub_gen = s_cgram_gen;
+			}
 			p->cgadd++;
 			return;
+		}
 
 		case 0x23: /* W12SEL */
 			p->w12sel = value;
@@ -1289,20 +1300,26 @@ static void render_obj(int line, const uint8_t* prio_tab) {
 
 		for (tx = 0; tx < tw && tiles < 34; tx++, tiles++) {
 			int mx = hflip ? (tw - 1 - tx) : tx;
-			unsigned taddr = (unsigned)(row_blk | (((char9 & 15) + mx) & 15));
-			unsigned wa = (unsigned)(base + (taddr << 4) + (unsigned)(y & 7)) & 0x7FFFu;
-			uint16_t p01 = vram_word(wa);
-			uint16_t p23 = vram_word(wa + 8u);
 			int sx = (sx0 + (tx << 3)) & 511;
 			int dx = (sx >= 256) ? sx - 512 : sx;
+			unsigned taddr;
+			unsigned wa;
+			uint16_t p01, p23;
 			int cc;
-			const uint64_t* tab = hflip ? s_spread_lsb : s_spread_msb;
-			uint64_t cvb = tab[p01 & 255] | (tab[p01 >> 8] << 1) | (tab[p23 & 255] << 2) | (tab[p23 >> 8] << 3);
-			unsigned tbase_tok = (unsigned)tbase | pal;
+			const uint64_t* tab;
+			uint64_t cvb;
+			unsigned tbase_tok;
 
-			if (sx >= 512) {
-				sx = 0;
+			if (dx <= -8 || dx >= 256) {
+				continue;
 			}
+			taddr = (unsigned)(row_blk | (((char9 & 15) + mx) & 15));
+			wa = (unsigned)(base + (taddr << 4) + (unsigned)(y & 7)) & 0x7FFFu;
+			p01 = vram_word(wa);
+			p23 = vram_word(wa + 8u);
+			tab = hflip ? s_spread_lsb : s_spread_msb;
+			cvb = tab[p01 & 255] | (tab[p01 >> 8] << 1) | (tab[p23 & 255] << 2) | (tab[p23 >> 8] << 3);
+			tbase_tok = (unsigned)tbase | pal;
 			if (cvb == 0) {
 				continue;
 			}

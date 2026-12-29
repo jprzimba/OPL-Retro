@@ -271,6 +271,9 @@ static SNES_ALWAYSINLINE void dsp_envelope(SnesApu* apu, int v, uint16_t sample_
 			state = 2;
 			apu->dsp_env_state[v] = (uint8_t)((apu->dsp_env_state[v] & ~3u) | (unsigned)state);
 		}
+		if (apu->dsp_env_value[v] == (int16_t)env && apu->dsp_env_timer[v] == (uint16_t)env && apu->dsp_env_rate[v] == 31u && apu->dsp_env_wait[v] == 0u) {
+			return;
+		}
 		apu->dsp_env_timer[v] = (uint16_t)env;
 		apu->dsp_env_value[v] = (int16_t)env;
 		apu->dsp_env_rate[v] = 31u;
@@ -343,7 +346,7 @@ static SNES_ALWAYSINLINE void dsp_envelope(SnesApu* apu, int v, uint16_t sample_
 /* One voice, one sample: returns the post-envelope output                */
 /* ---------------------------------------------------------------------- */
 
-static SNES_ALWAYSINLINE int dsp_voice_sample(SnesApu* apu, int v, int prev_out, int* main_out, int* echo_out, uint8_t flg, uint8_t koff, uint8_t pmon, uint8_t non, uint8_t eon, uint16_t sample_num) {
+static SNES_NOINLINE int dsp_voice_sample(SnesApu* apu, int v, int prev_out, int* main_out, int* echo_out, uint8_t flg, uint8_t koff, uint8_t pmon, uint8_t non, uint8_t eon, uint16_t sample_num) {
 	uint8_t* regs = apu->dsp_regs;
 	uint8_t* r = &regs[v << 4];
 	uint32_t vbit = 1u << v;
@@ -450,7 +453,7 @@ static SNES_ALWAYSINLINE int dsp_voice_sample(SnesApu* apu, int v, int prev_out,
 /* One 32 kHz stereo sample                                               */
 /* ---------------------------------------------------------------------- */
 
-static void dsp_sample(void) {
+static void dsp_sample(int echo_active) {
 	SnesApu* apu = &g_snes.apu;
 	uint8_t* regs = apu->dsp_regs;
 	uint8_t* ram = apu->ram;
@@ -521,7 +524,6 @@ static void dsp_sample(void) {
 	 * echo output and delay line are identically zero, so the FIR/history
 	 * work can be skipped (only the write position advances). */
 	{
-		int echo_active = (apu->dsp_echo_dirty || (eon & 0x7Fu) || regs[0x2C] != 0u || regs[0x3C] != 0u);
 		int addr = ((int)regs[0x6D] << 8) + ((int)apu->dsp_echo_wpos << 1);
 
 		if (echo_active) {
@@ -624,9 +626,13 @@ void dsp_run(int spc_cycles) {
 		return;
 	}
 	apu->dsp_cycle_acc += spc_cycles;
-	while (apu->dsp_cycle_acc >= 32) {
-		apu->dsp_cycle_acc -= 32;
-		dsp_sample();
+	{
+		int echo_active = (apu->dsp_echo_dirty || (apu->dsp_regs[0x4D] & 0x7Fu) || apu->dsp_regs[0x2C] != 0u || apu->dsp_regs[0x3C] != 0u);
+
+		while (apu->dsp_cycle_acc >= 32) {
+			apu->dsp_cycle_acc -= 32;
+			dsp_sample(echo_active);
+		}
 	}
 }
 
@@ -736,6 +742,8 @@ void dsp_reset(void) {
 	apu->dsp_pending = 0;
 	apu->dsp_silent_mask = 0;
 	apu->dsp_echo_dirty = 0;
+	apu->dsp_dirty = 0;
+	apu->dsp_sync_start = 0;
 	for (v = 0; v < 8; v++) {
 		apu->dsp_brr_end[v] = 0;
 		dsp_update_voice_cfg(apu, v);

@@ -30,6 +30,8 @@ uint8_t snes_prof_on;
 uint32_t snes_prof_ppu;
 uint32_t snes_prof_cpu;
 uint32_t snes_prof_apu;
+uint32_t snes_diag_insn;
+uint32_t snes_diag_skips;
 
 static inline uint32_t snes_core_cycles(void) {
 #if defined(_EE)
@@ -1037,9 +1039,11 @@ void snes_run_frame(uint16_t* framebuffer, int stride) {
 		uint32_t t0 = snes_core_cycles();
 
 		apu_sync();
+		apu_flush_dsp();
 		snes_prof_apu += snes_core_cycles() - t0;
 	} else {
 		apu_sync();
+		apu_flush_dsp();
 	}
 }
 

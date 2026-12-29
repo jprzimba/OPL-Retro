@@ -51,6 +51,7 @@
 
 uint32_t snes_prof_dsp;
 static inline uint32_t spc_prof_cycles(void);
+static void apu_flush_dsp_to(uint32_t total);
 
 /* PSW flags (bit layout matches the SPC700 PSW register). */
 #define SPC_C 0x01u
@@ -200,6 +201,7 @@ static SNES_NOINLINE uint8_t spc_io_read(uint16_t addr) {
 		case 0x00F2:
 			return (uint8_t)(apu->dsp_addr & 0x7Fu); /* bit 7 reads as 0 */
 		case 0x00F3:
+			apu_flush_dsp_to(apu->dsp_sync_start);
 			return dsp_read(apu->dsp_addr);
 		case 0x00F4:
 		case 0x00F5:
@@ -276,7 +278,9 @@ static SNES_NOINLINE void spc_io_write(uint16_t addr, uint8_t value) {
 		case 0x00F3:
 			/* registers $80-$FF are read-only mirrors */
 			if ((apu->dsp_addr & 0x80u) == 0) {
+				apu_flush_dsp_to(apu->dsp_sync_start);
 				dsp_write(apu->dsp_addr, value);
+				apu->dsp_dirty = 1;
 			}
 			break;
 		case 0x00F4:
@@ -2411,6 +2415,31 @@ void spc_reset(void) {
 	/* dsp_reset() and ARAM contents are owned by snes.c */
 }
 
+/* Runs the S-DSP up to the given SPC cycle total.  DSP work is normally
+ * deferred across apu_sync() calls so frequent CPU port polls do not switch
+ * into the DSP for a couple of samples at a time; it is flushed before any
+ * DSP register access and once at the end of the frame. */
+static void apu_flush_dsp_to(uint32_t total) {
+	SnesApu* apu = &g_snes.apu;
+	int pending = (int)(total - apu->dsp_done_total);
+
+	if (pending > 0) {
+		apu->dsp_done_total = total;
+		if (snes_prof_on) {
+			uint32_t td0 = spc_prof_cycles();
+
+			dsp_run(pending);
+			snes_prof_dsp += spc_prof_cycles() - td0;
+		} else {
+			dsp_run(pending);
+		}
+	}
+}
+
+void apu_flush_dsp(void) {
+	apu_flush_dsp_to(g_snes.apu.spc_total);
+}
+
 void apu_sync(void) {
 	SnesApu* apu = &g_snes.apu;
 	uint64_t now = g_snes.master_time;
@@ -2424,17 +2453,27 @@ void apu_sync(void) {
 	if (delta > (UINT64_C(1) << 40)) {
 		delta = UINT64_C(1) << 40; /* sanity clamp (200 s of master clock) */
 	}
+	apu->dsp_sync_start = apu->spc_total;
 	/* spc_acc is in units of (master cycle * SNES_SPC_CLOCK); dividing by
-	 * SNES_MASTER_CLOCK yields exact SPC cycles with no rounding drift. */
-	apu->spc_acc += delta * (uint64_t)SNES_SPC_CLOCK;
-
-	/* Convert the accumulated fractional time into a 32-bit cycle budget
-	 * once per sync so the per-access tick is a cheap decrement. */
+	 * SNES_MASTER_CLOCK yields exact SPC cycles with no rounding drift.
+	 * Convert in 4000-master-cycle chunks so the math stays 32-bit (the
+	 * product plus remainder always fits in uint32_t) and avoids the
+	 * 64-bit software divide on every sync. */
 	{
-		uint64_t cyc = apu->spc_acc / SNES_MASTER_CLOCK;
+		uint32_t rem = (uint32_t)apu->spc_acc;
+		uint32_t cycles = 0;
 
-		apu->spc_acc -= cyc * SNES_MASTER_CLOCK;
-		apu->spc_budget += (int32_t)cyc;
+		while (delta != 0) {
+			uint32_t chunk = (delta > 4000u) ? 4000u : (uint32_t)delta;
+			uint32_t num = rem + chunk * SNES_SPC_CLOCK;
+			uint32_t q = num / SNES_MASTER_CLOCK;
+
+			rem = num - q * SNES_MASTER_CLOCK;
+			cycles += q;
+			delta -= chunk;
+		}
+		apu->spc_acc = rem;
+		apu->spc_budget += (int32_t)cycles;
 	}
 	while (apu->spc_budget > 0 && !apu->stopped && !apu->waiting) {
 		spc_exec_one();
@@ -2445,20 +2484,12 @@ void apu_sync(void) {
 		apu->spc_budget--;
 		apu->spc_total++;
 	}
-	{
-		int pending = (int)(apu->spc_total - apu->dsp_done_total);
-
-		apu->dsp_done_total = apu->spc_total;
-		if (pending > 0) {
-			if (snes_prof_on) {
-				uint32_t td0 = spc_prof_cycles();
-
-				dsp_run(pending);
-				snes_prof_dsp += spc_prof_cycles() - td0;
-			} else {
-				dsp_run(pending);
-			}
-		}
+	/* A DSP write in this sync applies to the whole sync's pending sample
+	 * batch (matching the per-sync DSP flush timing); otherwise leave the
+	 * DSP work queued until a register access or end of frame. */
+	if (apu->dsp_dirty) {
+		apu->dsp_dirty = 0;
+		apu_flush_dsp_to(apu->spc_total);
 	}
 }
 

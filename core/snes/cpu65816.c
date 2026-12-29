@@ -307,7 +307,7 @@ static SNES_NOINLINE uint8_t cpu_rd8_slow(uint32_t a);
 static SNES_NOINLINE void cpu_wr8_slow(uint32_t a, uint8_t v);
 
 /* Side-effect-free code/data byte read used by the idle-loop detector. */
-static SNES_ALWAYSINLINE uint8_t peek_code8(uint8_t bank, uint16_t off) {
+static SNES_NOINLINE uint8_t peek_code8(uint8_t bank, uint16_t off) {
 	if (bank == 0x7Eu || bank == 0x7Fu) {
 		return g_snes.wram[((bank & 1u) << 16) | off];
 	}
@@ -1848,6 +1848,7 @@ static SNES_NOINLINE void cpu65816_exec_generic(Cpu65816* c, uint8_t opcode) {
 				if (len == 2 || len == 3) {
 					if (is_idle_read(c->pbr, c->pc, len, c)) {
 						/* idle wait loop: skip to the end of the segment */
+						snes_diag_skips++;
 						c->budget = 0;
 					}
 				}
@@ -2112,6 +2113,7 @@ void cpu65816_run(void) {
 		}
 
 		opcode = fetch8();
+		snes_diag_insn++;
 #ifdef SNES_CPU_TRACE
 		if (g_snes_trace_on) {
 			snes_cpu_trace(opcode, ((uint32_t)c->pbr << 16) | (uint16_t)(c->pc - 1), c);
@@ -2328,6 +2330,7 @@ void cpu65816_run(void) {
 						cy++;
 					}
 					if ((len == 2 || len == 3) && is_idle_read(c->pbr, c->pc, len, c)) {
+						snes_diag_skips++;
 						c->budget = 0;
 					}
 				}
@@ -2462,198 +2465,6 @@ void cpu65816_run(void) {
 			}
 			case 0xEA: /* NOP */
 				c->budget -= 2 * (fast ? 6 : 8);
-				continue;
-			case 0x18: /* CLC */
-			case 0x38: /* SEC */
-				if (opcode == 0x38) {
-					c->p |= F65816_C;
-				} else {
-					c->p = (uint8_t)(c->p & ~F65816_C);
-				}
-				c->budget -= 2 * (fast ? 6 : 8);
-				continue;
-			case 0x80: { /* BRA */
-				int8_t d = (int8_t)fetch8();
-				uint16_t old = c->pc;
-				int cy = 3;
-
-				c->pc = (uint16_t)(c->pc + d);
-				if (s_emulation && ((old ^ c->pc) & 0xFF00u)) {
-					cy++;
-				}
-				c->budget -= cy * (fast ? 6 : 8);
-				continue;
-			}
-			case 0xC6: /* DEC dp */
-			case 0xE6: { /* INC dp */
-				uint16_t ad = (uint16_t)(c->dp + fetch8());
-				int w = (c->p & F65816_M) == 0;
-				uint16_t v = w ? rd16(ad) : rd8(ad);
-				uint16_t r = do_incdec(opcode == 0xC6, v, w);
-				int cy = 5 + (w ? 2 : 0) + ((c->dp & 0xFFu) ? 1 : 0);
-
-				if (w) {
-					wr16(ad, r);
-				} else {
-					wr8(ad, (uint8_t)r);
-				}
-				c->budget -= cy * (fast ? 6 : 8);
-				continue;
-			}
-			case 0xA0: /* LDY #imm */
-			case 0xA2: { /* LDX #imm */
-				int w = (c->p & F65816_X) == 0;
-				uint16_t v = w ? fetch16() : fetch8();
-				uint16_t* reg = (opcode == 0xA0) ? &c->y : &c->x;
-
-				if (w) {
-					*reg = v;
-					set_nz16(v);
-				} else {
-					*reg = (uint16_t)(v & 0xFFu);
-					set_nz8((uint8_t)v);
-				}
-				c->budget -= (2 + (w ? 1 : 0)) * (fast ? 6 : 8);
-				continue;
-			}
-			case 0xC0: /* CPY #imm */
-			case 0xE0: { /* CPX #imm */
-				int w = (c->p & F65816_X) == 0;
-				uint16_t v = w ? fetch16() : fetch8();
-
-				do_cmp((opcode == 0xC0) ? c->y : c->x, v, w);
-				c->budget -= (2 + (w ? 1 : 0)) * (fast ? 6 : 8);
-				continue;
-			}
-			case 0x8C: /* STY abs */
-			case 0x8E: { /* STX abs */
-				uint32_t ad = ((uint32_t)c->db << 16) | fetch16();
-				int w = (c->p & F65816_X) == 0;
-				uint16_t v = (opcode == 0x8C) ? c->y : c->x;
-
-				if (w) {
-					wr16(ad, v);
-				} else {
-					wr8(ad, (uint8_t)v);
-				}
-				c->budget -= (4 + (w ? 1 : 0)) * (fast ? 6 : 8);
-				continue;
-			}
-			case 0x9C: { /* STZ abs */
-				uint32_t ad = ((uint32_t)c->db << 16) | fetch16();
-				int w = (c->p & F65816_M) == 0;
-
-				if (w) {
-					wr16(ad, 0);
-				} else {
-					wr8(ad, 0);
-				}
-				c->budget -= (4 + (w ? 1 : 0)) * (fast ? 6 : 8);
-				continue;
-			}
-			case 0x69: { /* ADC #imm */
-				int w = (c->p & F65816_M) == 0;
-				uint16_t v = w ? fetch16() : fetch8();
-
-				do_adc(v, w);
-				c->budget -= (2 + (w ? 1 : 0)) * (fast ? 6 : 8);
-				continue;
-			}
-			case 0xB9: { /* LDA abs,Y */
-				uint16_t base = fetch16();
-				uint32_t ad = ((uint32_t)c->db << 16) | (uint16_t)(base + c->y);
-				int w = (c->p & F65816_M) == 0;
-				uint16_t v = w ? rd16(ad) : rd8(ad);
-
-				if (w) {
-					c->a = v;
-					set_nz16(v);
-				} else {
-					c->a = (uint16_t)((c->a & 0xFF00u) | (v & 0xFFu));
-					set_nz8((uint8_t)v);
-				}
-				c->budget -= (5 + (w ? 1 : 0)) * (fast ? 6 : 8);
-				continue;
-			}
-			case 0xAC: /* LDY abs */
-			case 0xAE: { /* LDX abs */
-				uint32_t ad = ((uint32_t)c->db << 16) | fetch16();
-				int w = (c->p & F65816_X) == 0;
-				uint16_t v = w ? rd16(ad) : rd8(ad);
-				uint16_t* reg = (opcode == 0xAC) ? &c->y : &c->x;
-
-				if (w) {
-					*reg = v;
-					set_nz16(v);
-				} else {
-					*reg = (uint16_t)(v & 0xFFu);
-					set_nz8((uint8_t)v);
-				}
-				c->budget -= (4 + (w ? 1 : 0)) * (fast ? 6 : 8);
-				continue;
-			}
-			case 0xA4: { /* LDY dp */
-				uint16_t ad = (uint16_t)(c->dp + fetch8());
-				int w = (c->p & F65816_X) == 0;
-				uint16_t v = w ? rd16(ad) : rd8(ad);
-				int cy = 3 + (w ? 1 : 0) + ((c->dp & 0xFFu) ? 1 : 0);
-
-				if (w) {
-					c->y = v;
-					set_nz16(v);
-				} else {
-					c->y = (uint16_t)(v & 0xFFu);
-					set_nz8((uint8_t)v);
-				}
-				c->budget -= cy * (fast ? 6 : 8);
-				continue;
-			}
-			case 0x64: { /* STZ dp */
-				uint16_t ad = (uint16_t)(c->dp + fetch8());
-				int w = (c->p & F65816_M) == 0;
-				int cy = 3 + (w ? 1 : 0) + ((c->dp & 0xFFu) ? 1 : 0);
-
-				if (w) {
-					wr16(ad, 0);
-				} else {
-					wr8(ad, 0);
-				}
-				c->budget -= cy * (fast ? 6 : 8);
-				continue;
-			}
-			case 0x68: { /* PLA */
-				int w = (c->p & F65816_M) == 0;
-
-				if (w) {
-					c->a = pull16();
-					set_nz16(c->a);
-				} else {
-					uint8_t v = pull8();
-
-					c->a = (uint16_t)((c->a & 0xFF00u) | v);
-					set_nz8(v);
-				}
-				c->budget -= (4 + (w ? 1 : 0)) * (fast ? 6 : 8);
-				continue;
-			}
-			case 0x7A: { /* PLY */
-				int w = (c->p & F65816_X) == 0;
-
-				if (w) {
-					c->y = pull16();
-					set_nz16(c->y);
-				} else {
-					uint8_t v = pull8();
-
-					c->y = (uint16_t)v;
-					set_nz8(v);
-				}
-				c->budget -= (4 + (w ? 1 : 0)) * (fast ? 6 : 8);
-				continue;
-			}
-			case 0x4C: /* JMP abs */
-				c->pc = fetch16();
-				c->budget -= 3 * (fast ? 6 : 8);
 				continue;
 			default:
 				break;

@@ -248,6 +248,8 @@ typedef struct
 	uint8_t dsp_brr_end[8]; /* current BRR block ends the sample without loop */
 	uint8_t dsp_silent_mask; /* bit v: release+env 0, skip voice */
 	uint8_t dsp_echo_dirty; /* EON was ever nonzero: keep echo state */
+	uint8_t dsp_dirty; /* a DSP register was written in this sync */
+	uint32_t dsp_sync_start; /* spc_total at the current apu_sync entry */
 	uint8_t dsp_cfg_adsr[8];
 	uint8_t dsp_cfg_attack_rate[8];
 	uint8_t dsp_cfg_decay_rate[8];
@@ -348,6 +350,8 @@ extern uint32_t snes_prof_ppu_bg;
 extern uint32_t snes_prof_ppu_comp;
 extern uint32_t snes_prof_ppu_obj;
 extern uint32_t snes_prof_dsp;
+extern uint32_t snes_diag_insn;
+extern uint32_t snes_diag_skips;
 
 /* ---------------------------------------------------------------------- */
 /* snes.c - bus, timing, DMA/HDMA, frame loop, ROM loader                  */
@@ -415,6 +419,9 @@ void spc_reset(void);
  * master delta to SPC cycles, executes SPC700 instructions; the SPC core
  * calls dsp_run() every instruction). */
 void apu_sync(void);
+
+/* Runs any S-DSP samples still queued by deferred apu_sync() calls. */
+void apu_flush_dsp(void);
 
 /* CPU access to $2140+port; both sync the APU first. */
 void apu_port_write(int port, uint8_t value);

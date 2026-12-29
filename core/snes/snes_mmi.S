@@ -162,6 +162,41 @@ ppu_render_bg_ee:
 	lw	$s6, 20($a1)
 	lw	$s5, 24($a1)
 	lw	$s7, 28($a1)
+	andi	$t0, $s0, 0xfff0
+	sq	$zero, 0($t0)
+	sq	$zero, 16($t0)
+	sq	$zero, 32($t0)
+	sq	$zero, 48($t0)
+	sq	$zero, 64($t0)
+	sq	$zero, 80($t0)
+	sq	$zero, 96($t0)
+	sq	$zero, 112($t0)
+	sq	$zero, 128($t0)
+	sq	$zero, 144($t0)
+	sq	$zero, 160($t0)
+	sq	$zero, 176($t0)
+	sq	$zero, 192($t0)
+	sq	$zero, 208($t0)
+	sq	$zero, 224($t0)
+	sq	$zero, 240($t0)
+	sq	$zero, 256($t0)
+	sq	$zero, 272($t0)
+	sq	$zero, 288($t0)
+	sq	$zero, 304($t0)
+	sq	$zero, 320($t0)
+	sq	$zero, 336($t0)
+	sq	$zero, 352($t0)
+	sq	$zero, 368($t0)
+	sq	$zero, 384($t0)
+	sq	$zero, 400($t0)
+	sq	$zero, 416($t0)
+	sq	$zero, 432($t0)
+	sq	$zero, 448($t0)
+	sq	$zero, 464($t0)
+	sq	$zero, 480($t0)
+	sq	$zero, 496($t0)
+	sq	$zero, 512($t0)
+	sq	$zero, 528($t0)
 	lw	$t0, 48($a1)
 	li	$t1, 4
 	beq	$t0, $t1, $L_bg4
@@ -226,7 +261,7 @@ $L_bg4_nowrap:
 	lhu	$a5, 0($a4)
 	lhu	$a6, 16($a4)
 	or	$t0, $a5, $a6
-	beqz	$t0, $L_z4
+	beqz	$t0, $L_next4
 	nop
 	srl	$t3, $t1, 3
 	andi	$t3, $t3, 0x800
@@ -272,13 +307,6 @@ $L_bg4_nowrap:
 	sdr	$t8, 0($s0)
 	sdl	$t0, 15($s0)
 	sdr	$t0, 8($s0)
-	b	$L_next4
-	nop
-$L_z4:
-	sdl	$zero, 7($s0)
-	sdr	$zero, 0($s0)
-	sdl	$zero, 15($s0)
-	sdr	$zero, 8($s0)
 $L_next4:
 	addiu	$s0, $s0, 16
 	addiu	$s5, $s5, -1
@@ -339,7 +367,7 @@ $L_bg2_nowrap:
 	andi	$a4, $a4, 0xffff
 	addu	$a4, $s1, $a4
 	lhu	$a5, 0($a4)
-	beqz	$a5, $L_z2
+	beqz	$a5, $L_next2
 	nop
 	srl	$t3, $t1, 3
 	andi	$t3, $t3, 0x800
@@ -375,13 +403,6 @@ $L_bg2_nowrap:
 	sdr	$t8, 0($s0)
 	sdl	$t0, 15($s0)
 	sdr	$t0, 8($s0)
-	b	$L_next2
-	nop
-$L_z2:
-	sdl	$zero, 7($s0)
-	sdr	$zero, 0($s0)
-	sdl	$zero, 15($s0)
-	sdr	$zero, 8($s0)
 $L_next2:
 	addiu	$s0, $s0, 16
 	addiu	$s5, $s5, -1
@@ -418,7 +439,7 @@ $L_bg8:
 	or	$t0, $a5, $a6
 	or	$t0, $t0, $a0
 	or	$t0, $t0, $a2
-	beqz	$t0, $L_z8
+	beqz	$t0, $L_next8
 	nop
 	srl	$t3, $t1, 3
 	andi	$t3, $t3, 0x800
@@ -489,13 +510,6 @@ $L_bg8:
 	sdr	$t8, 0($s0)
 	sdl	$t0, 15($s0)
 	sdr	$t0, 8($s0)
-	b	$L_next8
-	nop
-$L_z8:
-	sdl	$zero, 7($s0)
-	sdr	$zero, 0($s0)
-	sdl	$zero, 15($s0)
-	sdr	$zero, 8($s0)
 $L_next8:
 	addiu	$s0, $s0, 16
 	addiu	$s4, $s4, 1

@@ -115,12 +115,17 @@ cache, so both instruction count and code/data footprint matter:
   gain levels are cached when DSP registers are written; BRR block end
   flags and Gaussian pool indices are cached; silent released voices set a
   per-voice mask and are skipped before touching the pool; the hot register
-  flags are hoisted out of the voice loop.
+  flags are hoisted out of the voice loop.  DSP sample batches are deferred
+  across the frequent CPU APU-port `apu_sync()` calls and flushed only
+  before a DSP register read/write or at end of frame, so port polling does
+  not switch into the DSP for a couple of samples at a time.  Master-time
+  to SPC-cycle conversion uses an exact 32-bit chunked remainder (no 64-bit
+  software divide per port sync).
 * **CPU**: a 256-entry per-bank ROM/WRAM mapping (1 KB total) plus inline
   WRAM-mirror/7E/7F checks keeps CPU data access inside the EE's 8 KB data
   cache; program fetch uses a cached PBR bank pointer/mask. The interpreter
-  keeps the frequent 2/4/8-bit addressing/ALU/branch opcodes in a compact
-  inline fast path and moves the full 256-opcode decoder into a separate
+  keeps the hottest addressing/ALU/branch opcodes in a compact inline fast
+  path (~8 KB) and moves the rest of the 256-opcode decoder into a separate
   cold function, with the same timing modifiers and generic idle-loop
   fast-forward. Host validation confirms bit-identical frames and audio.
 * **Build**: `snes.c` and `snes_ppu.c` use `-O2`; `cpu65816.c` and
@@ -133,7 +138,10 @@ is pixel-identical to the reference frames and the 48 kHz WAV is
 bit-identical across the optimization rounds.  The diagnostics overlay (R2)
 shows per-frame timings measured with the EE COP0 cycle counter:
 `ms EMU (core) / SND (resample) / AUD (audsrv) / DRAW (renderman)`,
-`PPU (total/bg/cmp/obj)` and `CPU / APU (dsp/spc)` split lines.
+`PPU (total/bg/cmp/obj)`, `CPU / APU (dsp/spc)` split lines and per-frame
+CPU instruction / idle-loop-skip counts (`INS` / `SKIP`).  Timings are
+nested: `EMU` wraps the frame, `PPU` includes `bg/cmp/obj`, and `CPU`
+includes APU port syncs recorded in `APU` as well.
 
 ## Known limitations (v1)
 
