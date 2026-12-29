@@ -1035,151 +1035,151 @@ int snes_run(const char* rom_path) {
 		uint64_t audio_clock_acc = 0;
 		int audio_clock_ready = 0;
 
-	while (1) {
-		int width, height;
+		while (1) {
+			int width, height;
 
-		readPads();
+			readPads();
 
-		if (getKeyPressed(KEY_START) && getKeyPressed(KEY_SELECT)) {
-			break;
-		}
+			if (getKeyPressed(KEY_START) && getKeyPressed(KEY_SELECT)) {
+				break;
+			}
 
-		if (getKeyOn(KEY_R2)) {
-			diag_visible = !diag_visible;
-		}
+			if (getKeyOn(KEY_R2)) {
+				diag_visible = !diag_visible;
+			}
 
-		snes_update_input();
-		{
-			uint32_t c0 = snes_cycles();
-			uint32_t c1, c2, c3;
-
-			uint32_t p0 = snes_prof_ppu, k0 = snes_prof_cpu, a0 = snes_prof_apu;
-			uint32_t b0 = snes_prof_ppu_bg, m0 = snes_prof_ppu_comp, o0 = snes_prof_ppu_obj, d0 = snes_prof_dsp;
-
-			snes_prof_on = diag_visible ? 1u : 0u;
-			snes_run_frame(snes_framebuffer, SNES_FB_TEX_WIDTH);
-			prof_ppu += (uint64_t)(snes_prof_ppu - p0);
-			prof_cpu += (uint64_t)(snes_prof_cpu - k0);
-			prof_apu += (uint64_t)(snes_prof_apu - a0);
-			prof_bg += (uint64_t)(snes_prof_ppu_bg - b0);
-			prof_cmp += (uint64_t)(snes_prof_ppu_comp - m0);
-			prof_obj += (uint64_t)(snes_prof_ppu_obj - o0);
-			prof_dsp += (uint64_t)(snes_prof_dsp - d0);
-			c1 = snes_cycles();
-#if defined(SNES_TEST_SILENT_AUDIO) && SNES_TEST_SILENT_AUDIO
-			c2 = c1;
-			c3 = c1;
-#else
+			snes_update_input();
 			{
-				uint32_t samples = snes_sound_generate(snes_audio_buffer, SNES_AUDIO_MAX_SAMPLES);
+				uint32_t c0 = snes_cycles();
+				uint32_t c1, c2, c3;
 
-				if (samples != 0) {
-					uint32_t out_pairs = samples;
-					int bytes;
+				uint32_t p0 = snes_prof_ppu, k0 = snes_prof_cpu, a0 = snes_prof_apu;
+				uint32_t b0 = snes_prof_ppu_bg, m0 = snes_prof_ppu_comp, o0 = snes_prof_ppu_obj, d0 = snes_prof_dsp;
 
-					snes_audio_scale(snes_audio_buffer, (int)samples);
-#if defined(_EE)
-					{
-						uint32_t dt = c1 - audio_last_cycle;
+				snes_prof_on = diag_visible ? 1u : 0u;
+				snes_run_frame(snes_framebuffer, SNES_FB_TEX_WIDTH);
+				prof_ppu += (uint64_t)(snes_prof_ppu - p0);
+				prof_cpu += (uint64_t)(snes_prof_cpu - k0);
+				prof_apu += (uint64_t)(snes_prof_apu - a0);
+				prof_bg += (uint64_t)(snes_prof_ppu_bg - b0);
+				prof_cmp += (uint64_t)(snes_prof_ppu_comp - m0);
+				prof_obj += (uint64_t)(snes_prof_ppu_obj - o0);
+				prof_dsp += (uint64_t)(snes_prof_dsp - d0);
+				c1 = snes_cycles();
+#if defined(SNES_TEST_SILENT_AUDIO) && SNES_TEST_SILENT_AUDIO
+				c2 = c1;
+				c3 = c1;
+#else
+				{
+					uint32_t samples = snes_sound_generate(snes_audio_buffer, SNES_AUDIO_MAX_SAMPLES);
 
-						if (audio_clock_ready && dt != 0 && dt < (uint32_t)(SNES_AUDIO_CYCLES_PER_MS * 200ull)) {
-							uint64_t acc = audio_clock_acc + (uint64_t)dt * 48000ull;
-							uint32_t want = (uint32_t)(acc / (SNES_AUDIO_CYCLES_PER_MS * 1000ull));
+					if (samples != 0) {
+						uint32_t out_pairs = samples;
+						int bytes;
 
-							audio_clock_acc = acc - (uint64_t)want * (SNES_AUDIO_CYCLES_PER_MS * 1000ull);
-							if (want > SNES_AUDIO_OUT_MAX_SAMPLES) {
-								want = SNES_AUDIO_OUT_MAX_SAMPLES;
+						snes_audio_scale(snes_audio_buffer, (int)samples);
+	#if defined(_EE)
+						{
+							uint32_t dt = c1 - audio_last_cycle;
+
+							if (audio_clock_ready && dt != 0 && dt < (uint32_t)(SNES_AUDIO_CYCLES_PER_MS * 200ull)) {
+								uint64_t acc = audio_clock_acc + (uint64_t)dt * 48000ull;
+								uint32_t want = (uint32_t)(acc / (SNES_AUDIO_CYCLES_PER_MS * 1000ull));
+
+								audio_clock_acc = acc - (uint64_t)want * (SNES_AUDIO_CYCLES_PER_MS * 1000ull);
+								if (want > SNES_AUDIO_OUT_MAX_SAMPLES) {
+									want = SNES_AUDIO_OUT_MAX_SAMPLES;
+									audio_clock_acc = 0;
+								}
+								if (want != 0) {
+									out_pairs = want;
+								}
+							} else if (!audio_clock_ready) {
 								audio_clock_acc = 0;
 							}
-							if (want != 0) {
-								out_pairs = want;
-							}
-						} else if (!audio_clock_ready) {
-							audio_clock_acc = 0;
+							audio_last_cycle = c1;
+							audio_clock_ready = 1;
 						}
-						audio_last_cycle = c1;
-						audio_clock_ready = 1;
+	#endif
+						if (out_pairs != samples) {
+							snes_audio_stretch(snes_audio_buffer, samples, snes_audio_out, out_pairs);
+						}
+						bytes = (int)out_pairs * 4;
+						c2 = snes_cycles();
+						audsrv_wait_audio(bytes);
+						audsrv_play_audio((const char*)((out_pairs != samples) ? snes_audio_out : snes_audio_buffer), bytes);
+						c3 = snes_cycles();
+					} else {
+						c2 = c1;
+						c3 = c1;
 					}
+				}
 #endif
-					if (out_pairs != samples) {
-						snes_audio_stretch(snes_audio_buffer, samples, snes_audio_out, out_pairs);
-					}
-					bytes = (int)out_pairs * 4;
-					c2 = snes_cycles();
-					audsrv_wait_audio(bytes);
-					audsrv_play_audio((const char*)((out_pairs != samples) ? snes_audio_out : snes_audio_buffer), bytes);
-					c3 = snes_cycles();
-				} else {
-					c2 = c1;
-					c3 = c1;
+				prof_emu += (uint64_t)(c1 - c0);
+				prof_snd += (uint64_t)(c2 - c1);
+				prof_aud += (uint64_t)(c3 - c2);
+				prof_frames++;
+			}
+
+			frame++;
+
+			fps_frames++;
+			{
+				clock_t now = clock();
+				clock_t elapsed = now - fps_start;
+				if ((elapsed > 0) && (elapsed >= (CLOCKS_PER_SEC / 2))) {
+					fps_tenths = (int)(((uint64_t)fps_frames * 10u * (uint64_t)CLOCKS_PER_SEC) / (uint64_t)elapsed);
+					fps_frames = 0;
+					fps_start = now;
 				}
 			}
-#endif
-			prof_emu += (uint64_t)(c1 - c0);
-			prof_snd += (uint64_t)(c2 - c1);
-			prof_aud += (uint64_t)(c3 - c2);
-			prof_frames++;
-		}
 
-		frame++;
+			/* 256x224 NTSC image stretched to the full 640x480 screen, the same
+			 * aspect ratio the console produces on a 4:3 display. */
+			width = SNES_SCREEN_W;
+			height = SNES_VISIBLE_H;
 
-		fps_frames++;
-		{
-			clock_t now = clock();
-			clock_t elapsed = now - fps_start;
-			if ((elapsed > 0) && (elapsed >= (CLOCKS_PER_SEC / 2))) {
-				fps_tenths = (int)(((uint64_t)fps_frames * 10u * (uint64_t)CLOCKS_PER_SEC) / (uint64_t)elapsed);
-				fps_frames = 0;
-				fps_start = now;
+			if (diag_visible) {
+				snes_draw_diagnostics(snes_framebuffer, SNES_FB_TEX_WIDTH, diag_bg, diag_fg, rom_name, size, frame, width, height, fps_tenths, emu_tenths, snd_tenths, aud_tenths, draw_tenths, ppu_tenths, cpu_tenths, apu_tenths, bg_tenths, cmp_tenths, obj_tenths, dsp_tenths, spc_tenths);
+			}
+
+			{
+				uint32_t d0 = snes_cycles();
+				uint32_t d1;
+
+				rmStartFrameNoClear();
+				fbtex.Vram = 0;
+				rmDrawPixmapRegion(&fbtex, 0, 0, 640, 480, 0, 0, width, height, gDefaultCol);
+
+				rmEndFrame();
+				d1 = snes_cycles();
+				prof_draw += (uint64_t)(d1 - d0);
+			}
+
+			if (prof_frames >= 60) {
+				uint64_t den = (uint64_t)prof_frames * 294912ull; /* EE cycles per ms */
+
+				emu_tenths = (int)((prof_emu * 10ull + den / 2) / den);
+				snd_tenths = (int)((prof_snd * 10ull + den / 2) / den);
+				aud_tenths = (int)((prof_aud * 10ull + den / 2) / den);
+				draw_tenths = (int)((prof_draw * 10ull + den / 2) / den);
+				ppu_tenths = (int)((prof_ppu * 10ull + den / 2) / den);
+				cpu_tenths = (int)((prof_cpu * 10ull + den / 2) / den);
+				apu_tenths = (int)((prof_apu * 10ull + den / 2) / den);
+				bg_tenths = (int)((prof_bg * 10ull + den / 2) / den);
+				cmp_tenths = (int)((prof_cmp * 10ull + den / 2) / den);
+				obj_tenths = (int)((prof_obj * 10ull + den / 2) / den);
+				dsp_tenths = (int)((prof_dsp * 10ull + den / 2) / den);
+				spc_tenths = apu_tenths - dsp_tenths;
+				if (spc_tenths < 0) {
+					spc_tenths = 0;
+				}
+				prof_emu = prof_snd = prof_aud = prof_draw = 0;
+				prof_ppu = prof_cpu = prof_apu = 0;
+				prof_bg = prof_cmp = prof_obj = prof_dsp = 0;
+				prof_frames = 0;
 			}
 		}
-
-		/* 256x224 NTSC image stretched to the full 640x480 screen, the same
-		 * aspect ratio the console produces on a 4:3 display. */
-		width = SNES_SCREEN_W;
-		height = SNES_VISIBLE_H;
-
-		if (diag_visible) {
-			snes_draw_diagnostics(snes_framebuffer, SNES_FB_TEX_WIDTH, diag_bg, diag_fg, rom_name, size, frame, width, height, fps_tenths, emu_tenths, snd_tenths, aud_tenths, draw_tenths, ppu_tenths, cpu_tenths, apu_tenths, bg_tenths, cmp_tenths, obj_tenths, dsp_tenths, spc_tenths);
-		}
-
-		{
-			uint32_t d0 = snes_cycles();
-			uint32_t d1;
-
-			rmStartFrameNoClear();
-			fbtex.Vram = 0;
-			rmDrawPixmapRegion(&fbtex, 0, 0, 640, 480, 0, 0, width, height, gDefaultCol);
-
-			rmEndFrame();
-			d1 = snes_cycles();
-			prof_draw += (uint64_t)(d1 - d0);
-		}
-
-		if (prof_frames >= 60) {
-			uint64_t den = (uint64_t)prof_frames * 294912ull; /* EE cycles per ms */
-
-			emu_tenths = (int)((prof_emu * 10ull + den / 2) / den);
-			snd_tenths = (int)((prof_snd * 10ull + den / 2) / den);
-			aud_tenths = (int)((prof_aud * 10ull + den / 2) / den);
-			draw_tenths = (int)((prof_draw * 10ull + den / 2) / den);
-			ppu_tenths = (int)((prof_ppu * 10ull + den / 2) / den);
-			cpu_tenths = (int)((prof_cpu * 10ull + den / 2) / den);
-			apu_tenths = (int)((prof_apu * 10ull + den / 2) / den);
-			bg_tenths = (int)((prof_bg * 10ull + den / 2) / den);
-			cmp_tenths = (int)((prof_cmp * 10ull + den / 2) / den);
-			obj_tenths = (int)((prof_obj * 10ull + den / 2) / den);
-			dsp_tenths = (int)((prof_dsp * 10ull + den / 2) / den);
-			spc_tenths = apu_tenths - dsp_tenths;
-			if (spc_tenths < 0) {
-				spc_tenths = 0;
-			}
-			prof_emu = prof_snd = prof_aud = prof_draw = 0;
-			prof_ppu = prof_cpu = prof_apu = 0;
-			prof_bg = prof_cmp = prof_obj = prof_dsp = 0;
-			prof_frames = 0;
-		}
-	}
 	}
 
 	audsrv_stop_audio();

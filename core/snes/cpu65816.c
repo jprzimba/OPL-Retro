@@ -2603,9 +2603,11 @@ void cpu65816_run(void) {
 				int w = (opcode == 0x9C) ? ((c->p & F65816_M) == 0) : ((c->p & F65816_X) == 0);
 
 				if (w) {
-					wr16(ad, (opcode == 0x8C) ? c->y : (opcode == 0x8E) ? c->x : 0u);
+					wr16(ad, (opcode == 0x8C) ? c->y : (opcode == 0x8E) ? c->x
+					                                                    : 0u);
 				} else {
-					wr8(ad, (uint8_t)((opcode == 0x8C) ? c->y : (opcode == 0x8E) ? c->x : 0u));
+					wr8(ad, (uint8_t)((opcode == 0x8C) ? c->y : (opcode == 0x8E) ? c->x
+					                                                             : 0u));
 				}
 				c->budget -= (4 + (w ? 1 : 0)) * (fast ? 6 : 8);
 				continue;
