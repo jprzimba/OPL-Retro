@@ -179,36 +179,38 @@ $L_bg4:
 	sll	$t1, $s4, 6
 	andi	$t1, $t1, 0x800
 	or	$t0, $t0, $t1
-	addu	$12, $s2, $t0
-	andi	$12, $12, 0xffff
+	addu	$a2, $s2, $t0
+	andi	$a2, $a2, 0xffff
 	andi	$t0, $s4, 31
-	li	$13, 32
-	subu	$13, $13, $t0
-	li	$14, -64
-	li	$t0, 31
-	beq	$s6, $t0, $L_bg4_delta_done
+	li	$a3, 32
+	subu	$a3, $a3, $t0
+	li	$t0, -64
+	li	$t1, 31
+	beq	$s6, $t1, $L_bg4_delta_done
 	nop
-	andi	$t0, $s4, 32
-	beqz	$t0, $L_bg4_delta_plus
+	andi	$t1, $s4, 32
+	beqz	$t1, $L_bg4_delta_plus
 	nop
-	li	$14, -2112
+	li	$t0, -2112
 	b	$L_bg4_delta_done
 	nop
 $L_bg4_delta_plus:
-	li	$14, 0x7c0
+	li	$t0, 0x7c0
 $L_bg4_delta_done:
-	andi	$t0, $12, 0xffff
+	sw	$t0, 64($sp)
+	andi	$t0, $a2, 0xffff
 	addu	$t0, $s1, $t0
 	lhu	$a0, 0($t0)
 $L_bg4_loop:
 	move	$t1, $a0
-	addiu	$12, $12, 2
-	addiu	$13, $13, -1
-	bne	$13, $zero, $L_bg4_nowrap
+	addiu	$a2, $a2, 2
+	addiu	$a3, $a3, -1
+	bne	$a3, $zero, $L_bg4_nowrap
 	nop
-	addu	$12, $12, $14
+	lw	$t0, 64($sp)
+	addu	$a2, $a2, $t0
 $L_bg4_nowrap:
-	andi	$t0, $12, 0xffff
+	andi	$t0, $a2, 0xffff
 	addu	$t0, $s1, $t0
 	lhu	$a0, 0($t0)
 	srl	$t2, $t1, 15
@@ -292,36 +294,38 @@ $L_bg2:
 	sll	$t1, $s4, 6
 	andi	$t1, $t1, 0x800
 	or	$t0, $t0, $t1
-	addu	$12, $s2, $t0
-	andi	$12, $12, 0xffff
+	addu	$a2, $s2, $t0
+	andi	$a2, $a2, 0xffff
 	andi	$t0, $s4, 31
-	li	$13, 32
-	subu	$13, $13, $t0
-	li	$14, -64
-	li	$t0, 31
-	beq	$s6, $t0, $L_bg2_delta_done
+	li	$a3, 32
+	subu	$a3, $a3, $t0
+	li	$t0, -64
+	li	$t1, 31
+	beq	$s6, $t1, $L_bg2_delta_done
 	nop
-	andi	$t0, $s4, 32
-	beqz	$t0, $L_bg2_delta_plus
+	andi	$t1, $s4, 32
+	beqz	$t1, $L_bg2_delta_plus
 	nop
-	li	$14, -2112
+	li	$t0, -2112
 	b	$L_bg2_delta_done
 	nop
 $L_bg2_delta_plus:
-	li	$14, 0x7c0
+	li	$t0, 0x7c0
 $L_bg2_delta_done:
-	andi	$t0, $12, 0xffff
+	sw	$t0, 64($sp)
+	andi	$t0, $a2, 0xffff
 	addu	$t0, $s1, $t0
 	lhu	$a0, 0($t0)
 $L_bg2_loop:
 	move	$t1, $a0
-	addiu	$12, $12, 2
-	addiu	$13, $13, -1
-	bne	$13, $zero, $L_bg2_nowrap
+	addiu	$a2, $a2, 2
+	addiu	$a3, $a3, -1
+	bne	$a3, $zero, $L_bg2_nowrap
 	nop
-	addu	$12, $12, $14
+	lw	$t0, 64($sp)
+	addu	$a2, $a2, $t0
 $L_bg2_nowrap:
-	andi	$t0, $12, 0xffff
+	andi	$t0, $a2, 0xffff
 	addu	$t0, $s1, $t0
 	lhu	$a0, 0($t0)
 	srl	$t2, $t1, 15
