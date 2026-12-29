@@ -264,16 +264,16 @@ static void cpu_page_map_build(void) {
 				wrp = rdp;
 			} else if (off >= 0x8000u && g_snes.rom && g_snes.rom_mask && !cpu_sram_hit(bank, off)) {
 				uint32_t a = g_snes.lorom
-				                 ? (((uint32_t)(bank & 0x7Fu) << 15) | (off & 0x7FFFu))
-				                 : (((uint32_t)(bank & 0x3Fu) << 16) | off);
+					? (((uint32_t)(bank & 0x7Fu) << 15) | (off & 0x7FFFu))
+					: (((uint32_t)(bank & 0x3Fu) << 16) | off);
 				rdp = &g_snes.rom[a & g_snes.rom_mask];
 			}
 		} else {
 			/* banks 40-7D and C0-FF: cartridge space unless SRAM */
 			if (g_snes.rom && g_snes.rom_mask && !cpu_sram_hit(bank, off)) {
 				uint32_t a = g_snes.lorom
-				                 ? (((uint32_t)(bank & 0x7Fu) << 15) | (off & 0x7FFFu))
-				                 : (((uint32_t)(bank & 0x3Fu) << 16) | off);
+					? (((uint32_t)(bank & 0x7Fu) << 15) | (off & 0x7FFFu))
+					: (((uint32_t)(bank & 0x3Fu) << 16) | off);
 				rdp = &g_snes.rom[a & g_snes.rom_mask];
 			}
 		}
