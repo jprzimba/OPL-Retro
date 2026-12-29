@@ -58,7 +58,7 @@
 
 /* Temporary diagnostic switch: 1 = skip S-DSP processing and audsrv output
  * (silent test build to measure non-audio frame cost).  Set to 0 to restore. */
-#define SNES_TEST_SILENT_AUDIO 1
+#define SNES_TEST_SILENT_AUDIO 0
 
 #define SNES_SCREEN_W 256 /* native SNES output width                  */
 #define SNES_SCREEN_H 240 /* framebuffer/texture height                */

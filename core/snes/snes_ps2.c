@@ -34,7 +34,12 @@
 #define SNES_AUDIO_MAX_SAMPLES 1024
 
 static uint16_t snes_framebuffer[SNES_FB_TEX_WIDTH * SNES_FB_TEX_HEIGHT] __attribute__((aligned(64)));
-static int16_t snes_audio_buffer[SNES_AUDIO_MAX_SAMPLES * 2] __attribute__((aligned(64)));
+/* Two frames are accumulated before the audsrv SIF RPC to amortise its
+ * per-call overhead (~2 ms/frame at 60 fps). */
+#define SNES_AUDIO_BATCH_FRAMES 2
+static int16_t snes_audio_batch[SNES_AUDIO_MAX_SAMPLES * 2 * SNES_AUDIO_BATCH_FRAMES] __attribute__((aligned(64)));
+static uint32_t snes_audio_batch_pairs;
+static int snes_audio_batch_frames;
 static char snes_last_error[256];
 
 const char* snes_get_error(void) {
@@ -998,20 +1003,30 @@ int snes_run(const char* rom_path) {
 			c3 = c1;
 #else
 			{
-				uint32_t samples = snes_sound_generate(snes_audio_buffer, SNES_AUDIO_MAX_SAMPLES);
+				uint32_t cap = (uint32_t)(SNES_AUDIO_MAX_SAMPLES * SNES_AUDIO_BATCH_FRAMES) - snes_audio_batch_pairs;
+				uint32_t samples;
 
-				if (samples != 0) {
-					int bytes = (int)samples * 4;
-
-					snes_audio_scale(snes_audio_buffer, (int)samples);
-					c2 = snes_cycles();
-					audsrv_wait_audio(bytes);
-					audsrv_play_audio((const char*)snes_audio_buffer, bytes);
-					c3 = snes_cycles();
-				} else {
-					c2 = c1;
-					c3 = c1;
+				if (cap > SNES_AUDIO_MAX_SAMPLES) {
+					cap = SNES_AUDIO_MAX_SAMPLES;
 				}
+				samples = snes_sound_generate(snes_audio_batch + (size_t)snes_audio_batch_pairs * 2u, cap);
+				if (samples != 0) {
+					snes_audio_scale(snes_audio_batch + (size_t)snes_audio_batch_pairs * 2u, (int)samples);
+					snes_audio_batch_pairs += samples;
+				}
+				c2 = snes_cycles();
+				snes_audio_batch_frames++;
+				if ((snes_audio_batch_frames >= SNES_AUDIO_BATCH_FRAMES) || (snes_audio_batch_pairs >= SNES_AUDIO_MAX_SAMPLES * SNES_AUDIO_BATCH_FRAMES)) {
+					if (snes_audio_batch_pairs != 0) {
+						int bytes = (int)snes_audio_batch_pairs * 4;
+
+						audsrv_wait_audio(bytes);
+						audsrv_play_audio((const char*)snes_audio_batch, bytes);
+					}
+					snes_audio_batch_pairs = 0;
+					snes_audio_batch_frames = 0;
+				}
+				c3 = snes_cycles();
 			}
 #endif
 			prof_emu += (uint64_t)(c1 - c0);
