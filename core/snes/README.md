@@ -60,11 +60,14 @@ The S-DSP pushes 32 kHz stereo pairs into a 4096-pair ring. Each frame
 `snes_sound_generate()` drains it and resamples 3:2 to 48 kHz using an
 integer accumulator, returning the exact pair count for the frame
 (798/799 at 60.0988 Hz). On the PS2 the frontend applies a playback-only 3x
-gain and linearly time-stretches that frame's pairs to the real elapsed VSync
-interval before handing them to `audsrv`: at the nominal 60 Hz this fills the
-full 800 pairs per frame, and when the core runs slower it keeps audio
-continuous and in sync with the slower video instead of leaving underrun gaps
-between frames. The core output itself (and the host WAV) stays unchanged.
+gain and linearly time-stretches that frame's pairs in one pass before
+handing them to `audsrv` (configured for 48 kHz stereo S16). The stretch
+target follows a slow 1/128 frame-period tracker rather than the raw frame
+delta, so a single missed VSync does not momentarily halve the pitch; at the
+nominal 60 Hz it is a ~0.2% stretch (about 801 pairs/frame), and when the
+core runs slower the audio follows the slower video instead of leaving
+underrun gaps between frames. The core output (and the host WAV) stays
+unchanged.
 
 ## ROM loading
 
@@ -94,13 +97,14 @@ cache, so both instruction count and code/data footprint matter:
   `SQ` stores so transparent tile rows only skip to the next chunk. The EE
   build uses a compact fast wrapper and moves the generic/hires/mosaic path
   to a separate cold function.
-* **PPU line batching**: visible lines only capture a compact PPU register
-  snapshot as the frame runs; the actual scanline rendering is batched at
-  the start of VBlank, before the NMI/vblank CPU work. This keeps the
-  CPU/SPC/DSP and PPU hot code/data sets from evicting each other on every
-  scanline. If a game writes VRAM/OAM/CGRAM during visible display, pending
-  lines are flushed before the write and the rest of that frame renders
-  immediately (exact old behaviour).
+* **PPU line batching**: visible lines only mark pending lines when the
+  frame starts; while no PPU register/VRAM/OAM/CGRAM write happens, all
+  224 lines are rendered together at the start of VBlank from one shared
+  register snapshot. A mid-frame write flushes the pending lines with the
+  old state before the write and falls back to immediate rendering for the
+  rest of that frame (exact old behaviour). This keeps the CPU/SPC/DSP and
+  PPU hot code/data sets from evicting each other on every scanline without
+  copying a snapshot per line.
 * **PPU compositor**: the common 3-main/1-sub, brightness 15, backdrop
   add-math case (with a uniform-enabled colour-math window, including the
   gameplay window configuration used by Super Mario World) runs in

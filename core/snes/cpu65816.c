@@ -49,9 +49,9 @@
 
 /* Emulation mode (E): 1 = 6502 emulation mode, 0 = native mode. */
 static uint8_t s_emulation;
-/* Cached result of bank_is_fast(cpu.pbr); updated whenever PBR or MEMSEL
- * changes so the interpreter does not recompute it per instruction. */
-static int s_fast;
+/* Cached instruction-cycle multiplier (6 FastROM / 8 slow); updated when
+ * PBR or MEMSEL changes so the interpreter does not recompute it. */
+static int s_fast = 8;
 
 /* Cycle modifier bits (table entries; interpreted only for operand modes). */
 #define CY_M16 0x01u /* +1 when M = 0 (16-bit data)                   */
@@ -261,14 +261,14 @@ static SNES_ALWAYSINLINE int bank_is_fast(uint8_t bank) {
 }
 
 void cpu65816_memsel_changed(void) {
-	s_fast = bank_is_fast(g_snes.cpu.pbr);
+	s_fast = bank_is_fast(g_snes.cpu.pbr) ? 6 : 8;
 }
 
 static void cpu_set_pbr(uint8_t bank) {
 	Cpu65816* c = &g_snes.cpu;
 
 	c->pbr = bank;
-	s_fast = bank_is_fast(bank);
+	s_fast = bank_is_fast(bank) ? 6 : 8;
 	if (bank == 0x7Eu) {
 		s_pbr_ptr = g_snes.wram;
 		s_pbr_mask = 0xFFFFu;
@@ -2078,7 +2078,7 @@ static SNES_NOINLINE void cpu65816_exec_generic(Cpu65816* c, uint8_t opcode) {
 
 	/* The budget may go slightly negative here; snes.c carries the
 	 * overflow into the following segment (see README timing model). */
-	c->budget -= cycles * (fast ? 6 : 8);
+	c->budget -= cycles * fast;
 }
 
 void cpu65816_run(void) {
@@ -2104,13 +2104,13 @@ void cpu65816_run(void) {
 			c->nmi_pending = 0;
 			fast = s_fast;
 			enter_exception(0xFFEAu, 0xFFFAu, 0);
-			c->budget -= (s_emulation ? 7 : 8) * (fast ? 6 : 8);
+			c->budget -= (s_emulation ? 7 : 8) * fast;
 			continue;
 		}
 		if (c->irq_line && !(c->p & F65816_I)) {
 			fast = s_fast;
 			enter_exception(0xFFEEu, 0xFFFEu, 0);
-			c->budget -= (s_emulation ? 7 : 8) * (fast ? 6 : 8);
+			c->budget -= (s_emulation ? 7 : 8) * fast;
 			continue;
 		}
 		if (c->budget <= 0) {
@@ -2142,7 +2142,7 @@ void cpu65816_run(void) {
 					c->a = (uint16_t)((c->a & 0xFF00u) | (v & 0xFFu));
 					set_nz8((uint8_t)v);
 				}
-				c->budget -= cy * (fast ? 6 : 8);
+				c->budget -= cy * fast;
 				continue;
 			}
 			case 0x85: { /* STA dp */
@@ -2155,7 +2155,7 @@ void cpu65816_run(void) {
 				} else {
 					wr8(ad, (uint8_t)c->a);
 				}
-				c->budget -= cy * (fast ? 6 : 8);
+				c->budget -= cy * fast;
 				continue;
 			}
 			case 0x8D: { /* STA abs */
@@ -2168,7 +2168,7 @@ void cpu65816_run(void) {
 				} else {
 					wr8(ad, (uint8_t)c->a);
 				}
-				c->budget -= cy * (fast ? 6 : 8);
+				c->budget -= cy * fast;
 				continue;
 			}
 			case 0xBD: { /* LDA abs,X */
@@ -2185,7 +2185,7 @@ void cpu65816_run(void) {
 					c->a = (uint16_t)((c->a & 0xFF00u) | (v & 0xFFu));
 					set_nz8((uint8_t)v);
 				}
-				c->budget -= cy * (fast ? 6 : 8);
+				c->budget -= cy * fast;
 				continue;
 			}
 			case 0x9D: { /* STA abs,X */
@@ -2199,7 +2199,7 @@ void cpu65816_run(void) {
 				} else {
 					wr8(ad, (uint8_t)c->a);
 				}
-				c->budget -= cy * (fast ? 6 : 8);
+				c->budget -= cy * fast;
 				continue;
 			}
 			case 0x1D: { /* ORA abs,X */
@@ -2218,7 +2218,7 @@ void cpu65816_run(void) {
 					c->a = (uint16_t)((c->a & 0xFF00u) | r);
 					set_nz8(r);
 				}
-				c->budget -= cy * (fast ? 6 : 8);
+				c->budget -= cy * fast;
 				continue;
 			}
 			case 0xA9: { /* LDA #imm */
@@ -2233,7 +2233,7 @@ void cpu65816_run(void) {
 					c->a = (uint16_t)((c->a & 0xFF00u) | (v & 0xFFu));
 					set_nz8((uint8_t)v);
 				}
-				c->budget -= cy * (fast ? 6 : 8);
+				c->budget -= cy * fast;
 				continue;
 			}
 			case 0xC9: { /* CMP #imm */
@@ -2242,7 +2242,7 @@ void cpu65816_run(void) {
 				int cy = 2 + (w ? 1 : 0);
 
 				do_cmp(c->a, v, w);
-				c->budget -= cy * (fast ? 6 : 8);
+				c->budget -= cy * fast;
 				continue;
 			}
 			case 0x29: { /* AND #imm */
@@ -2259,7 +2259,7 @@ void cpu65816_run(void) {
 					c->a = (uint16_t)((c->a & 0xFF00u) | r);
 					set_nz8(r);
 				}
-				c->budget -= cy * (fast ? 6 : 8);
+				c->budget -= cy * fast;
 				continue;
 			}
 			case 0x0A:
@@ -2268,7 +2268,7 @@ void cpu65816_run(void) {
 				uint16_t r = do_shift(opcode == 0x4A ? 1 : 0, c->a, w);
 
 				c->a = w ? r : (uint16_t)((c->a & 0xFF00u) | (r & 0xFFu));
-				c->budget -= 2 * (fast ? 6 : 8);
+				c->budget -= 2 * fast;
 				continue;
 			}
 			case 0xC8:
@@ -2281,7 +2281,7 @@ void cpu65816_run(void) {
 				uint16_t r = do_incdec(dec, *reg, w);
 
 				*reg = w ? r : (uint16_t)(r & 0xFFu);
-				c->budget -= 2 * (fast ? 6 : 8);
+				c->budget -= 2 * fast;
 				continue;
 			}
 			case 0xC2:
@@ -2295,19 +2295,19 @@ void cpu65816_run(void) {
 				}
 				fix_emu_p();
 				fix_index();
-				c->budget -= 3 * (fast ? 6 : 8);
+				c->budget -= 3 * fast;
 				continue;
 			}
 			case 0x60: /* RTS */
 				c->pc = (uint16_t)(pull16() + 1);
-				c->budget -= 6 * (fast ? 6 : 8);
+				c->budget -= 6 * fast;
 				continue;
 			case 0x20: { /* JSR */
 				uint16_t target = fetch16();
 
 				push16((uint16_t)(c->pc - 1));
 				c->pc = target;
-				c->budget -= 6 * (fast ? 6 : 8);
+				c->budget -= 6 * fast;
 				continue;
 			}
 			case 0xF0:
@@ -2337,7 +2337,7 @@ void cpu65816_run(void) {
 						c->budget = 0;
 					}
 				}
-				c->budget -= cy * (fast ? 6 : 8);
+				c->budget -= cy * fast;
 				continue;
 			}
 			case 0xCD: { /* CMP abs */
@@ -2346,7 +2346,7 @@ void cpu65816_run(void) {
 				uint16_t v = w ? rd16(ad) : rd8(ad);
 
 				do_cmp(c->a, v, w);
-				c->budget -= (4 + (w ? 1 : 0)) * (fast ? 6 : 8);
+				c->budget -= (4 + (w ? 1 : 0)) * fast;
 				continue;
 			}
 			case 0xAD: { /* LDA abs */
@@ -2361,7 +2361,7 @@ void cpu65816_run(void) {
 					c->a = (uint16_t)((c->a & 0xFF00u) | (v & 0xFFu));
 					set_nz8((uint8_t)v);
 				}
-				c->budget -= (4 + (w ? 1 : 0)) * (fast ? 6 : 8);
+				c->budget -= (4 + (w ? 1 : 0)) * fast;
 				continue;
 			}
 			case 0xEB: { /* XBA */
@@ -2369,7 +2369,7 @@ void cpu65816_run(void) {
 
 				c->a = (uint16_t)((a << 8) | (a >> 8));
 				set_nz8((uint8_t)c->a);
-				c->budget -= 3 * (fast ? 6 : 8);
+				c->budget -= 3 * fast;
 				continue;
 			}
 			case 0xA6: { /* LDX dp */
@@ -2385,7 +2385,7 @@ void cpu65816_run(void) {
 					c->x = (uint16_t)(v & 0xFFu);
 					set_nz8((uint8_t)v);
 				}
-				c->budget -= cy * (fast ? 6 : 8);
+				c->budget -= cy * fast;
 				continue;
 			}
 			case 0xA7: { /* LDA [dp] */
@@ -2401,7 +2401,7 @@ void cpu65816_run(void) {
 					c->a = (uint16_t)((c->a & 0xFF00u) | (v & 0xFFu));
 					set_nz8((uint8_t)v);
 				}
-				c->budget -= cy * (fast ? 6 : 8);
+				c->budget -= cy * fast;
 				continue;
 			}
 			case 0xB7: { /* LDA [dp],Y */
@@ -2417,7 +2417,7 @@ void cpu65816_run(void) {
 					c->a = (uint16_t)((c->a & 0xFF00u) | (v & 0xFFu));
 					set_nz8((uint8_t)v);
 				}
-				c->budget -= cy * (fast ? 6 : 8);
+				c->budget -= cy * fast;
 				continue;
 			}
 			case 0x86: { /* STX dp */
@@ -2430,7 +2430,7 @@ void cpu65816_run(void) {
 				} else {
 					wr8(ad, (uint8_t)c->x);
 				}
-				c->budget -= cy * (fast ? 6 : 8);
+				c->budget -= cy * fast;
 				continue;
 			}
 			case 0x97: { /* STA [dp],Y */
@@ -2443,7 +2443,7 @@ void cpu65816_run(void) {
 				} else {
 					wr8(ad, (uint8_t)c->a);
 				}
-				c->budget -= cy * (fast ? 6 : 8);
+				c->budget -= cy * fast;
 				continue;
 			}
 			case 0x9F: { /* STA long,X */
@@ -2455,7 +2455,7 @@ void cpu65816_run(void) {
 				} else {
 					wr8(ad, (uint8_t)c->a);
 				}
-				c->budget -= (5 + (w ? 1 : 0)) * (fast ? 6 : 8);
+				c->budget -= (5 + (w ? 1 : 0)) * fast;
 				continue;
 			}
 			case 0x1A: { /* INC A */
@@ -2463,40 +2463,40 @@ void cpu65816_run(void) {
 				uint16_t r = do_incdec(0, c->a, w);
 
 				c->a = w ? r : (uint16_t)((c->a & 0xFF00u) | (r & 0xFFu));
-				c->budget -= 2 * (fast ? 6 : 8);
+				c->budget -= 2 * fast;
 				continue;
 			}
 			case 0xEA: /* NOP */
-				c->budget -= 2 * (fast ? 6 : 8);
+				c->budget -= 2 * fast;
 				continue;
 			/* ---- flag set/clear ---------------------------------- */
 			case 0x18: /* CLC */
 				c->p = (uint8_t)(c->p & ~F65816_C);
-				c->budget -= 2 * (fast ? 6 : 8);
+				c->budget -= 2 * fast;
 				continue;
 			case 0x38: /* SEC */
 				c->p |= F65816_C;
-				c->budget -= 2 * (fast ? 6 : 8);
+				c->budget -= 2 * fast;
 				continue;
 			case 0x58: /* CLI */
 				c->p = (uint8_t)(c->p & ~F65816_I);
-				c->budget -= 2 * (fast ? 6 : 8);
+				c->budget -= 2 * fast;
 				continue;
 			case 0x78: /* SEI */
 				c->p |= F65816_I;
-				c->budget -= 2 * (fast ? 6 : 8);
+				c->budget -= 2 * fast;
 				continue;
 			case 0xB8: /* CLV */
 				c->p = (uint8_t)(c->p & ~F65816_V);
-				c->budget -= 2 * (fast ? 6 : 8);
+				c->budget -= 2 * fast;
 				continue;
 			case 0xD8: /* CLD */
 				c->p = (uint8_t)(c->p & ~F65816_D);
-				c->budget -= 2 * (fast ? 6 : 8);
+				c->budget -= 2 * fast;
 				continue;
 			case 0xF8: /* SED */
 				c->p |= F65816_D;
-				c->budget -= 2 * (fast ? 6 : 8);
+				c->budget -= 2 * fast;
 				continue;
 			/* ---- register transfers ------------------------------ */
 			case 0xA8: /* TAY */
@@ -2507,7 +2507,7 @@ void cpu65816_run(void) {
 					c->y = c->a;
 					set_nz16(c->a);
 				}
-				c->budget -= 2 * (fast ? 6 : 8);
+				c->budget -= 2 * fast;
 				continue;
 			case 0xAA: /* TAX */
 				if (c->p & F65816_X) {
@@ -2517,7 +2517,7 @@ void cpu65816_run(void) {
 					c->x = c->a;
 					set_nz16(c->a);
 				}
-				c->budget -= 2 * (fast ? 6 : 8);
+				c->budget -= 2 * fast;
 				continue;
 			case 0x8A: /* TXA */
 				if (c->p & F65816_M) {
@@ -2527,7 +2527,7 @@ void cpu65816_run(void) {
 					c->a = c->x;
 					set_nz16(c->x);
 				}
-				c->budget -= 2 * (fast ? 6 : 8);
+				c->budget -= 2 * fast;
 				continue;
 			case 0x98: /* TYA */
 				if (c->p & F65816_M) {
@@ -2537,7 +2537,7 @@ void cpu65816_run(void) {
 					c->a = c->y;
 					set_nz16(c->y);
 				}
-				c->budget -= 2 * (fast ? 6 : 8);
+				c->budget -= 2 * fast;
 				continue;
 			case 0x9B: /* TXY */
 				if (c->p & F65816_X) {
@@ -2547,7 +2547,7 @@ void cpu65816_run(void) {
 					c->y = c->x;
 					set_nz16(c->x);
 				}
-				c->budget -= 2 * (fast ? 6 : 8);
+				c->budget -= 2 * fast;
 				continue;
 			case 0xBB: /* TYX */
 				if (c->p & F65816_X) {
@@ -2557,7 +2557,7 @@ void cpu65816_run(void) {
 					c->x = c->y;
 					set_nz16(c->y);
 				}
-				c->budget -= 2 * (fast ? 6 : 8);
+				c->budget -= 2 * fast;
 				continue;
 			/* ---- index immediates / compares ---------------------- */
 			case 0xA0:
@@ -2583,7 +2583,7 @@ void cpu65816_run(void) {
 						set_nz8((uint8_t)v);
 					}
 				}
-				c->budget -= cy * (fast ? 6 : 8);
+				c->budget -= cy * fast;
 				continue;
 			}
 			case 0xC0:
@@ -2592,7 +2592,7 @@ void cpu65816_run(void) {
 				uint16_t v = w ? fetch16() : fetch8();
 
 				do_cmp(opcode == 0xC0 ? c->y : c->x, v, w);
-				c->budget -= (2 + (w ? 1 : 0)) * (fast ? 6 : 8);
+				c->budget -= (2 + (w ? 1 : 0)) * fast;
 				continue;
 			}
 			/* ---- absolute/absolute,Y stores/loads ----------------- */
@@ -2609,7 +2609,7 @@ void cpu65816_run(void) {
 					wr8(ad, (uint8_t)((opcode == 0x8C) ? c->y : (opcode == 0x8E) ? c->x
 					                                                             : 0u));
 				}
-				c->budget -= (4 + (w ? 1 : 0)) * (fast ? 6 : 8);
+				c->budget -= (4 + (w ? 1 : 0)) * fast;
 				continue;
 			}
 			case 0x64: { /* STZ dp */
@@ -2622,7 +2622,7 @@ void cpu65816_run(void) {
 				} else {
 					wr8(ad, 0);
 				}
-				c->budget -= cy * (fast ? 6 : 8);
+				c->budget -= cy * fast;
 				continue;
 			}
 			case 0x99: { /* STA abs,Y */
@@ -2635,7 +2635,7 @@ void cpu65816_run(void) {
 				} else {
 					wr8(ad, (uint8_t)c->a);
 				}
-				c->budget -= (5 + (w ? 1 : 0)) * (fast ? 6 : 8);
+				c->budget -= (5 + (w ? 1 : 0)) * fast;
 				continue;
 			}
 			case 0xB9: { /* LDA abs,Y */
@@ -2651,7 +2651,7 @@ void cpu65816_run(void) {
 					c->a = (uint16_t)((c->a & 0xFF00u) | (v & 0xFFu));
 					set_nz8((uint8_t)v);
 				}
-				c->budget -= (5 + (w ? 1 : 0)) * (fast ? 6 : 8);
+				c->budget -= (5 + (w ? 1 : 0)) * fast;
 				continue;
 			}
 			/* ---- direct-page read-modify-write -------------------- */
@@ -2668,13 +2668,13 @@ void cpu65816_run(void) {
 				} else {
 					wr8(ad, (uint8_t)r);
 				}
-				c->budget -= cy * (fast ? 6 : 8);
+				c->budget -= cy * fast;
 				continue;
 			}
 			/* ---- jumps / branches --------------------------------- */
 			case 0x4C: /* JMP abs */
 				c->pc = fetch16();
-				c->budget -= 3 * (fast ? 6 : 8);
+				c->budget -= 3 * fast;
 				continue;
 			case 0x80: { /* BRA */
 				int8_t d = (int8_t)fetch8();
@@ -2685,7 +2685,7 @@ void cpu65816_run(void) {
 				if (s_emulation && ((old ^ c->pc) & 0xFF00u)) {
 					cy++;
 				}
-				c->budget -= cy * (fast ? 6 : 8);
+				c->budget -= cy * fast;
 				continue;
 			}
 			/* ---- stack -------------------------------------------- */
@@ -2695,7 +2695,7 @@ void cpu65816_run(void) {
 				} else {
 					push16(c->a);
 				}
-				c->budget -= ((c->p & F65816_M) ? 3 : 4) * (fast ? 6 : 8);
+				c->budget -= ((c->p & F65816_M) ? 3 : 4) * fast;
 				continue;
 			case 0x68: { /* PLA */
 				if (c->p & F65816_M) {
@@ -2703,13 +2703,13 @@ void cpu65816_run(void) {
 
 					c->a = (uint16_t)((c->a & 0xFF00u) | v);
 					set_nz8(v);
-					c->budget -= 4 * (fast ? 6 : 8);
+					c->budget -= 4 * fast;
 				} else {
 					uint16_t v = pull16();
 
 					c->a = v;
 					set_nz16(v);
-					c->budget -= 5 * (fast ? 6 : 8);
+					c->budget -= 5 * fast;
 				}
 				continue;
 			}
@@ -2719,7 +2719,7 @@ void cpu65816_run(void) {
 				} else {
 					push16(c->y);
 				}
-				c->budget -= ((c->p & F65816_X) ? 3 : 4) * (fast ? 6 : 8);
+				c->budget -= ((c->p & F65816_X) ? 3 : 4) * fast;
 				continue;
 			case 0x7A: { /* PLY */
 				if (c->p & F65816_X) {
@@ -2727,13 +2727,13 @@ void cpu65816_run(void) {
 
 					c->y = v;
 					set_nz8(v);
-					c->budget -= 4 * (fast ? 6 : 8);
+					c->budget -= 4 * fast;
 				} else {
 					uint16_t v = pull16();
 
 					c->y = v;
 					set_nz16(v);
-					c->budget -= 5 * (fast ? 6 : 8);
+					c->budget -= 5 * fast;
 				}
 				continue;
 			}
@@ -2743,7 +2743,7 @@ void cpu65816_run(void) {
 				uint16_t v = w ? fetch16() : fetch8();
 
 				do_adc(v, w);
-				c->budget -= (2 + (w ? 1 : 0)) * (fast ? 6 : 8);
+				c->budget -= (2 + (w ? 1 : 0)) * fast;
 				continue;
 			}
 			case 0x65: { /* ADC dp */
@@ -2753,7 +2753,7 @@ void cpu65816_run(void) {
 				int cy = 3 + (w ? 1 : 0) + ((c->dp & 0xFFu) ? 1 : 0);
 
 				do_adc(v, w);
-				c->budget -= cy * (fast ? 6 : 8);
+				c->budget -= cy * fast;
 				continue;
 			}
 			default:

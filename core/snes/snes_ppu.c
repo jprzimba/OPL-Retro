@@ -138,7 +138,7 @@ typedef struct
 	uint8_t fix_r, fix_g, fix_b;
 } PpuLineSnap;
 
-static PpuLineSnap s_line_snap[SNES_VISIBLE_H];
+static PpuLineSnap s_defer_snap;
 static int s_defer_pending;
 static int s_defer_immediate;
 static int s_defer_active;
@@ -250,19 +250,18 @@ static void ppu_snap_restore(const PpuLineSnap* s) {
 }
 
 static void ppu_flush_deferred(void) {
-	PpuLineSnap saved;
 	int i;
 
 	if (s_defer_pending <= 0) {
 		s_defer_pending = 0;
 		return;
 	}
-	ppu_snap_save(&saved);
+	/* Every pending line shares the state captured when the batch started:
+	 * ppu_write() flushes the batch before applying any register change. */
+	ppu_snap_restore(&s_defer_snap);
 	for (i = 0; i < s_defer_pending; i++) {
-		ppu_snap_restore(&s_line_snap[i]);
 		ppu_render_line(i);
 	}
-	ppu_snap_restore(&saved);
 	s_defer_pending = 0;
 }
 
@@ -277,7 +276,9 @@ void ppu_line_begin(int line) {
 		return;
 	}
 	if (s_defer_active && !s_defer_immediate) {
-		ppu_snap_save(&s_line_snap[line]);
+		if (s_defer_pending == 0) {
+			ppu_snap_save(&s_defer_snap);
+		}
 		s_defer_pending = line + 1;
 		return;
 	}
@@ -519,6 +520,11 @@ void ppu_frame_begin(void) {
 
 void ppu_write(uint8_t reg, uint8_t value) {
 	SnesPpu* p = &g_snes.ppu;
+
+	/* A mid-frame register write makes the already-pending lines use the
+	 * old state (flushed here); later lines of this frame render immediately
+	 * with the new register values. */
+	ppu_memory_write_begin();
 
 	switch (reg) {
 		case 0x00: /* INIDISP */
@@ -1548,6 +1554,31 @@ static void build_windows(const SnesPpu* p) {
 	}
 }
 
+/* Zero a contiguous (possibly unaligned) run of 16-bit tokens with 64-bit
+ * stores; avoids calling libc memset from the per-layer-line window mask. */
+static SNES_ALWAYSINLINE void zero_tokens(uint16_t* p, int count) {
+	uint16_t* end;
+
+	if (count <= 0) {
+		return;
+	}
+	end = p + count;
+	if ((uintptr_t)p & 2u) {
+		*p++ = 0;
+	}
+	if (((uintptr_t)p & 4u) && (p + 2 <= end)) {
+		*(uint32_t*)(void*)p = 0;
+		p += 2;
+	}
+	while (p + 4 <= end) {
+		*(uint64_t*)(void*)p = 0;
+		p += 4;
+	}
+	while (p < end) {
+		*p++ = 0;
+	}
+}
+
 /* Single-window mask (en1 ^ en2): hidden region is a contiguous range.
  * SNES windows exclude the inside area unless the invert bit is set. */
 static void mask_tokens_single(uint16_t* out, int wh_a, int wh_b, int inv) {
@@ -1556,7 +1587,7 @@ static void mask_tokens_single(uint16_t* out, int wh_a, int wh_b, int inv) {
 	if (wh_a > wh_b) {
 		/* empty window: s_w[] is 0 everywhere, hidden = inv */
 		if (inv) {
-			memset(out, 0, 256 * sizeof(uint16_t));
+			zero_tokens(out, 256);
 		}
 		return;
 	}
@@ -1564,14 +1595,14 @@ static void mask_tokens_single(uint16_t* out, int wh_a, int wh_b, int inv) {
 	hi = wh_b;
 	if (!inv) {
 		/* hidden inside [lo..hi] */
-		memset(out + lo, 0, (size_t)(hi - lo + 1) * sizeof(uint16_t));
+		zero_tokens(out + lo, hi - lo + 1);
 	} else {
 		/* hidden outside [lo..hi] */
 		if (lo > 0) {
-			memset(out, 0, (size_t)lo * sizeof(uint16_t));
+			zero_tokens(out, lo);
 		}
 		if (hi < 255) {
-			memset(out + hi + 1, 0, (size_t)(255 - hi) * sizeof(uint16_t));
+			zero_tokens(out + hi + 1, 255 - hi);
 		}
 	}
 }
