@@ -113,7 +113,7 @@ cache, so both instruction count and code/data footprint matter:
   flags and Gaussian pool indices are cached; silent released voices are
   skipped before touching the pool; the hot register flags are hoisted out
   of the voice loop.
-* **CPU**: cached code-fetch base/mask per PBR bank (updated on PBR changes) makes fetch8 a base+index load; compact inline memory core in operand_read; -Os keeps the interpreter compact after -O2 caused I-cache thrash. Inline fast bus paths for WRAM/ROM (I/O, SRAM and open bus fall
+* **CPU**: cached code-fetch base/mask per PBR bank (updated on PBR changes) makes fetch8 a base+index load; compact inline memory core in operand_read; built at -O2 only after the cached-fetch/compact-memory rewrite reduced the interpreter from 35 KB to ~17.7 KB (the earlier -O2 build thrashed the 16 KB I-cache). Inline fast bus paths for WRAM/ROM (I/O, SRAM and open bus fall
   back to the full bus), always-inline small helpers, and generic
   fast-forward of idle wait loops (a taken backward branch whose body is
   a single side-effect-free read of WRAM or HVBJOY, e.g. `LDA $10 / BEQ -4`
