@@ -56,8 +56,8 @@ static int s_bright_ready;
 
 /* per-line renderer state (tokens: see the Background layer renderer) */
 static SNES_ALIGN16 uint16_t s_lay[5][256]; /* 0-3 = BG1-4, 4 = OBJ           */
-static uint8_t s_w1[256], s_w2[256]; /* window 1/2 inside flags         *//* cached window signature: windows only need rebuilding when WH0-WH3 or
- * the window/math selection registers change */
+static uint8_t s_w1[256], s_w2[256]; /* window 1/2 inside flags         */ /* cached window signature: windows only need rebuilding when WH0-WH3 or
+                                                                            * the window/math selection registers change */
 static uint32_t s_win_sig0 = 0xFFFFFFFFu, s_win_sig1 = 0xFFFFFFFFu, s_win_sig2 = 0xFFFFFFFFu;
 
 static uint8_t s_wc[256]; /* colour-math window test         */
@@ -1575,14 +1575,14 @@ void ppu_render_line(int line) {
 				int math_win = cw_math[wc];
 
 				if (!(math_en && math_win)) {
-					out = (uint16_t)(mc & (uint16_t)-(int)(!force_black));
+					out = (uint16_t)(mc & (uint16_t) - (int)(!force_black));
 					if (!has_force) {
 						/* nothing can change the pixel any more */
 						if (bright == NULL) {
-				dst[x] = (uint16_t)(0x8000u | out);
-			} else {
-				dst[x] = (uint16_t)(0x8000u | ((uint16_t)bright[(out >> 10) & 31] << 10) | ((uint16_t)bright[(out >> 5) & 31] << 5) | bright[out & 31]);
-			}
+							dst[x] = (uint16_t)(0x8000u | out);
+						} else {
+							dst[x] = (uint16_t)(0x8000u | ((uint16_t)bright[(out >> 10) & 31] << 10) | ((uint16_t)bright[(out >> 5) & 31] << 5) | bright[out & 31]);
+						}
 						continue;
 					}
 				} else {

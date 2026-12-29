@@ -6,17 +6,17 @@
 
 /* Force inlining of the small hot helpers in the emulation core. */
 #if defined(_MSC_VER)
-#define SNES_FORCEINLINE __forceinline
-#define SNES_ALWAYSINLINE __forceinline
-#define SNES_ALIGN16 __declspec(align(16))
+	#define SNES_FORCEINLINE __forceinline
+	#define SNES_ALWAYSINLINE __forceinline
+	#define SNES_ALIGN16 __declspec(align(16))
 #elif defined(__GNUC__)
-#define SNES_FORCEINLINE inline
-#define SNES_ALWAYSINLINE inline __attribute__((always_inline))
-#define SNES_ALIGN16 __attribute__((aligned(16)))
+	#define SNES_FORCEINLINE inline
+	#define SNES_ALWAYSINLINE inline __attribute__((always_inline))
+	#define SNES_ALIGN16 __attribute__((aligned(16)))
 #else
-#define SNES_FORCEINLINE inline
-#define SNES_ALWAYSINLINE inline
-#define SNES_ALIGN16
+	#define SNES_FORCEINLINE inline
+	#define SNES_ALWAYSINLINE inline
+	#define SNES_ALIGN16
 #endif
 
 /*
