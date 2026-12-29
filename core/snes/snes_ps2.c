@@ -830,7 +830,7 @@ static SNES_PS2_NOINLINE void snes_draw_diagnostics(uint16_t* fb, int fb_width, 
 	snes_fb_text(fb, fb_width, 4, y, max_x, line, fg);
 	y += line_height;
 
-	snes_fb_text(fb, fb_width, 4, y, max_x, "R2:diag v11 START+SELECT:exit", fg);
+	snes_fb_text(fb, fb_width, 4, y, max_x, "R2:diag v12 START+SELECT:exit", fg);
 }
 
 /* Playback-stage gain so SNES output sits in the same loudness range as
@@ -1035,8 +1035,11 @@ int snes_run(const char* rom_path) {
 	/* Do not inherit OPL's BGM volume (default 70% = -8.8 dB, or mute). */
 	audsrv_set_volume(100);
 	{
-		uint32_t audio_last_cycle = 0;
-		uint32_t audio_smooth_q4 = 0;
+		/* Start the frame-period tracker from a sane nominal 60 Hz frame;
+		 * audio_last_cycle is armed just before the loop so the first frame
+		 * never uses the absolute COP0 uptime since console boot. */
+		uint32_t audio_last_cycle = snes_cycles();
+		uint32_t audio_smooth_q4 = 78643200u; /* 4,915,200 cycles * 16 */
 		int audio_clock_ready = 0;
 
 		while (1) {
@@ -1085,8 +1088,11 @@ int snes_run(const char* rom_path) {
 						{
 							uint32_t dt = c1 - audio_last_cycle;
 
+							audio_last_cycle = c1;
 							if (!audio_clock_ready) {
-								audio_smooth_q4 = dt << 4;
+								if (dt != 0 && dt < 20000000u) {
+									audio_smooth_q4 = dt << 4;
+								}
 								audio_clock_ready = 1;
 							} else if (dt != 0 && dt < 20000000u) {
 								int32_t target = (int32_t)(dt << 4);
@@ -1099,15 +1105,20 @@ int snes_run(const char* rom_path) {
 							}
 							if (audio_clock_ready) {
 								uint32_t want = (audio_smooth_q4 + 49152u) / 98304u;
+								uint32_t max_want = samples * 2u;
 
+								if (max_want > SNES_AUDIO_OUT_MAX_SAMPLES) {
+									max_want = SNES_AUDIO_OUT_MAX_SAMPLES;
+								}
 								if (want == 0) {
 									want = samples;
-								} else if (want > SNES_AUDIO_OUT_MAX_SAMPLES) {
-									want = SNES_AUDIO_OUT_MAX_SAMPLES;
+								} else if (want > max_want) {
+									/* Never let audio over-production make
+									 * audsrv_wait_audio throttle the emulator. */
+									want = max_want;
 								}
 								out_pairs = want;
 							}
-							audio_last_cycle = c1;
 						}
 	#endif
 						snes_audio_output(snes_audio_buffer, samples, snes_audio_out, out_pairs);
