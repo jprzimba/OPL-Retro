@@ -76,6 +76,7 @@ static uint16_t (*s_mlay)[272]; /* 0x0AA0: masked copy (one-screen windows)     
 static uint8_t* s_w1; /* 0x1540: window 1 inside flags                           */
 static uint8_t* s_w2; /* 0x1640: window 2 inside flags                           */
 static uint8_t* s_wc; /* 0x1740: colour-math window test                         */
+static uint8_t s_wc_const; /* 1 = s_wc all zero, 2 = all one, 0 = mixed            */
 static uint16_t* s_cgram_out; /* 0x1840: CGRAM values with 0x8000 set             */
 static uint64_t* s_spread_msb; /* 0x1A40: bit-spread of a byte (pixel 0 = bit 7)   */
 static uint64_t* s_spread_lsb; /* 0x2240: bit-spread of a byte (pixel 0 = bit 0)   */
@@ -1250,6 +1251,19 @@ static void build_windows(const SnesPpu* p) {
 			s_wc[x] = (uint8_t)v;
 		}
 	}
+	{
+		uint8_t first = s_wc[0];
+		int all = 1;
+
+		for (x = 1; x < 256; x++) {
+			if (s_wc[x] != first) {
+				all = 0;
+				break;
+			}
+		}
+		s_wc_const = all ? (first ? 2u : 1u) : 0u;
+	}
+
 }
 
 /* Single-window mask (en1 ^ en2): hidden region is a contiguous range.
@@ -1411,6 +1425,7 @@ void ppu_render_line(int line) {
 				build_windows(p);
 			} else {
 				memset(s_wc, 0, 256);
+				s_wc_const = 1;
 			}
 		}
 	}
@@ -1518,7 +1533,49 @@ void ppu_render_line(int line) {
 		int backdrop_math = (cgadsub >> 5) & 1;
 		uint16_t backdrop_plain = (bright == NULL) ? s_cgram_out[0] : (uint16_t)(0x8000u | mix_bright(bright, (uint16_t)(s_cgram_out[0] & 0x7FFFu)));
 
-		for (x = 0; x < 256; x++) {
+		if (bright == NULL && !has_force && ((cgadsub & 0x1Fu) == 0) && !direct_ok && ((cgadsub >> 5) & 1) && bmode && need_sub && !subtract && !halfbit && s_wc_const == 2 && mn == 3 && sn == 1) {
+			/* Common case (e.g. Super Mario World): three opaque-capable main
+			 * layers, one subscreen layer, only the backdrop uses add-type
+			 * colour math with brightness 15.  No per-pixel colour-math
+			 * dispatch: winner -> CGRAM, backdrop -> additive blend. */
+			const uint16_t* cm0 = mptr[0];
+			const uint16_t* cm1 = mptr[1];
+			const uint16_t* cm2 = mptr[2];
+			const uint16_t* cs0 = sptr[0];
+			uint32_t cg0 = s_cgram_out[0] & 0x7FFFu;
+			uint32_t fsum = cg0 + fixed;
+			uint32_t fcarry = (fsum - ((cg0 ^ fixed) & 0x0421u)) & 0x8420u;
+			uint16_t fixed_out = (uint16_t)(0x8000u | ((fsum - fcarry) | (fcarry - (fcarry >> 5))));
+			uint16_t* d2 = dst;
+
+			for (x = 0; x < 256; x++) {
+				uint16_t b = cm0[x];
+				uint16_t t = cm1[x];
+				uint16_t sb;
+
+				if (t > b) {
+					b = t;
+				}
+				t = cm2[x];
+				if (t > b) {
+					b = t;
+				}
+				if (b) {
+					d2[x] = s_cgram_out[b & 0xFFu];
+					continue;
+				}
+				sb = cs0[x];
+				if (sb) {
+					uint32_t y = s_cgram_out[sb & 0xFFu] & 0x7FFFu;
+					uint32_t sum = cg0 + y;
+					uint32_t carry = (sum - ((cg0 ^ y) & 0x0421u)) & 0x8420u;
+
+					d2[x] = (uint16_t)(0x8000u | ((sum - carry) | (carry - (carry >> 5))));
+				} else {
+					d2[x] = fixed_out;
+				}
+			}
+		} else for (x = 0; x < 256; x++) {
 			uint16_t best = m0[x];
 			int bl = l0;
 			uint16_t t, mc, out;

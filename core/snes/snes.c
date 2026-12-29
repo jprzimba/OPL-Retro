@@ -26,6 +26,22 @@
 
 SnesMachine g_snes;
 
+uint8_t snes_prof_on;
+uint32_t snes_prof_ppu;
+uint32_t snes_prof_cpu;
+uint32_t snes_prof_apu;
+
+static inline uint32_t snes_core_cycles(void) {
+#if defined(_EE)
+	uint32_t v;
+
+	__asm__ volatile("mfc0 %0, $9" : "=r"(v));
+	return v;
+#else
+	return 0;
+#endif
+}
+
 /* ---------------------------------------------------------------------- */
 /* Local state                                                             */
 /* ---------------------------------------------------------------------- */
@@ -918,7 +934,14 @@ static void snes_run_scanline(uint32_t line) {
 	/* The PPU renders scanline N from the register state left by scanline
 	 * N-1, so a visible line is drawn as soon as it begins. */
 	if (line >= 1 && line <= SNES_VISIBLE_H && g_snes.fb) {
-		ppu_render_line((int)(line - 1));
+		if (snes_prof_on) {
+			uint32_t t0 = snes_core_cycles();
+
+			ppu_render_line((int)(line - 1));
+			snes_prof_ppu += snes_core_cycles() - t0;
+		} else {
+			ppu_render_line((int)(line - 1));
+		}
 	}
 
 	/* DRAM refresh stalls the CPU once per scanline (bsnes: 5 x 8 cycles). */
@@ -946,7 +969,14 @@ static void snes_run_scanline(uint32_t line) {
 
 		g_snes.cpu.budget = budget;
 		g_snes.cpu_budget = budget;
-		cpu65816_run();
+		if (snes_prof_on) {
+			uint32_t t0 = snes_core_cycles();
+
+			cpu65816_run();
+			snes_prof_cpu += snes_core_cycles() - t0;
+		} else {
+			cpu65816_run();
+		}
 
 		g_snes.master_time += (uint64_t)seg;
 
@@ -977,7 +1007,14 @@ void snes_run_frame(uint16_t* framebuffer, int stride) {
 	/* The APU only needs to keep up at port accesses (apu_port_read/write
 	 * sync) and for audio output; syncing once per frame keeps the SPC700
 	 * and S-DSP code out of the per-scanline instruction working set. */
-	apu_sync();
+	if (snes_prof_on) {
+		uint32_t t0 = snes_core_cycles();
+
+		apu_sync();
+		snes_prof_apu += snes_core_cycles() - t0;
+	} else {
+		apu_sync();
+	}
 }
 
 void snes_set_pad(uint16_t buttons) {

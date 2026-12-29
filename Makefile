@@ -791,7 +791,7 @@ $(EE_OBJS_DIR)retro_snes_ppu.o: core/snes/snes_ppu.c core/snes/snes_machine.h | 
 	$(EE_CC) $(EE_CFLAGS) -Os -fomit-frame-pointer -fno-strict-aliasing $(EE_INCS) -c $< -o $@
 
 $(EE_OBJS_DIR)retro_spc700.o: core/snes/spc700.c core/snes/snes_machine.h | $(EE_OBJS_DIR)
-	$(EE_CC) $(EE_CFLAGS) -O2 -fomit-frame-pointer -fno-strict-aliasing $(EE_INCS) -c $< -o $@
+	$(EE_CC) $(EE_CFLAGS) -Os -fomit-frame-pointer -fno-strict-aliasing $(EE_INCS) -c $< -o $@
 
 $(EE_OBJS_DIR)retro_s_dsp.o: core/snes/s_dsp.c core/snes/snes_machine.h | $(EE_OBJS_DIR)
 	$(EE_CC) $(EE_CFLAGS) -O2 -fomit-frame-pointer -fno-strict-aliasing $(EE_INCS) -c $< -o $@

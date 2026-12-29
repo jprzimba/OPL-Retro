@@ -100,64 +100,84 @@ static const uint8_t spc_ipl_rom[64] = {
 /* Cycle accounting and timers                                             */
 /* ---------------------------------------------------------------------- */
 
-static inline void apu_timer_step(int n) {
+/* Advances the timers lazily from apu->timer_pos up to apu->spc_total.
+ * Only timer register accesses and writes need the exact counter values, so
+ * the hot per-cycle path just increments spc_total. */
+static void apu_timers_sync(void) {
 	SnesApu* apu = &g_snes.apu;
-	uint8_t cnt;
+	uint32_t target = apu->spc_total;
+	uint32_t delta = target - apu->timer_pos;
+	int n;
 
-	if ((apu->control & (uint8_t)(1u << n)) == 0) {
-		return; /* timer disabled: prescaler still runs */
-	}
-	/* stage2: counts up to the TnDIV target (wraps at 256) */
-	cnt = (uint8_t)(apu->timer_cnt[n] + 1u);
-	apu->timer_cnt[n] = cnt;
-	if (cnt != apu->timer_div[n]) {
+	if (delta == 0) {
 		return;
 	}
-	/* stage3: 4-bit output counter ($FD/$FE/$FF) */
-	apu->timer_cnt[n] = 0;
-	if (n == 0) {
-		apu->control = (uint8_t)((apu->control & 0x87u) | ((((apu->control >> 3) + 1u) & 0x0Fu) << 3));
-	} else if (n == 1) {
-		apu->aux_port = (uint8_t)((apu->aux_port & 0xF0u) | ((apu->aux_port + 1u) & 0x0Fu));
-	} else {
-		apu->aux_port = (uint8_t)((apu->aux_port & 0x0Fu) | ((apu->aux_port + 0x10u) & 0xF0u));
+	apu->timer_pos = target;
+
+	for (n = 0; n < 3; n++) {
+		uint32_t lim = (n == 2) ? 16u : 128u;
+		uint32_t tt = delta + apu->timer_pre[n];
+		uint32_t steps = tt / lim;
+		uint32_t wraps = 0;
+
+		apu->timer_pre[n] = (uint8_t)(tt - steps * lim);
+		if (steps == 0 || (apu->control & (1u << n)) == 0) {
+			continue;
+		}
+		{
+			uint32_t div = apu->timer_div[n];
+			uint32_t c = apu->timer_cnt[n];
+
+			if (div == 0) {
+				uint32_t total = c + steps;
+
+				wraps = total / 256u;
+				apu->timer_cnt[n] = (uint8_t)(total & 255u);
+			} else {
+				uint32_t dist = (c <= div) ? (div - c) : (256u - c + div);
+
+				if (steps < dist) {
+					apu->timer_cnt[n] = (uint8_t)(c + steps);
+					continue;
+				}
+				steps -= dist;
+				wraps = 1u + steps / div;
+				apu->timer_cnt[n] = (uint8_t)(steps % div);
+			}
+		}
+		if (wraps) {
+			uint32_t nib = wraps & 15u;
+
+			if (n == 0) {
+				uint32_t cur = (apu->control >> 3) & 0x0Fu;
+
+				apu->control = (uint8_t)((apu->control & 0x87u) | (((cur + nib) & 0x0Fu) << 3));
+			} else if (n == 1) {
+				uint32_t cur = apu->aux_port & 0x0Fu;
+
+				apu->aux_port = (uint8_t)((apu->aux_port & 0xF0u) | ((cur + nib) & 0x0Fu));
+			} else {
+				uint32_t cur = (apu->aux_port >> 4) & 0x0Fu;
+
+				apu->aux_port = (uint8_t)((apu->aux_port & 0x0Fu) | (((cur + nib) & 0x0Fu) << 4));
+			}
+		}
 	}
 }
 
-/* Consumes one SPC cycle from the pending-master-cycle accumulator and
- * advances the timers. Does nothing when less than one full SPC cycle is
- * pending (fractional time stays in spc_acc). The DSP is advanced in one
- * batch per apu_sync() call through dsp_pending. */
+/* Consumes one SPC cycle from the pending-master-cycle accumulator.  Does
+ * nothing when less than one full SPC cycle is pending (fractional time
+ * stays in spc_acc).  The DSP is advanced in one batch per apu_sync() call
+ * through dsp_pending and the timers advance lazily in apu_timers_sync(). */
 static inline void apu_tick_cycle(void) {
 	SnesApu* apu = &g_snes.apu;
-	uint8_t p;
 
 	if (apu->spc_acc < (uint64_t)SNES_MASTER_CLOCK) {
 		return;
 	}
 	apu->spc_acc -= (uint64_t)SNES_MASTER_CLOCK;
+	apu->spc_total++;
 	apu->dsp_pending++;
-	p = (uint8_t)(apu->timer_pre[0] + 1u);
-	if (p < 128u) {
-		apu->timer_pre[0] = p;
-	} else {
-		apu->timer_pre[0] = 0;
-		apu_timer_step(0);
-	}
-	p = (uint8_t)(apu->timer_pre[1] + 1u);
-	if (p < 128u) {
-		apu->timer_pre[1] = p;
-	} else {
-		apu->timer_pre[1] = 0;
-		apu_timer_step(1);
-	}
-	p = (uint8_t)(apu->timer_pre[2] + 1u);
-	if (p < 16u) {
-		apu->timer_pre[2] = p;
-	} else {
-		apu->timer_pre[2] = 0;
-		apu_timer_step(2);
-	}
 }
 
 /* ---------------------------------------------------------------------- */
@@ -167,6 +187,9 @@ static inline void apu_tick_cycle(void) {
 static uint8_t spc_io_read(uint16_t addr) {
 	SnesApu* apu = &g_snes.apu;
 
+	if (addr >= 0x00FAu && addr <= 0x00FFu) {
+		apu_timers_sync();
+	}
 	switch (addr) {
 		case 0x00F0:
 			return 0x00u; /* TEST: write-only */
@@ -211,6 +234,9 @@ static uint8_t spc_io_read(uint16_t addr) {
 static void spc_io_write(uint16_t addr, uint8_t value) {
 	SnesApu* apu = &g_snes.apu;
 
+	if ((addr == 0x00F1u) || (addr >= 0x00FAu && addr <= 0x00FCu)) {
+		apu_timers_sync();
+	}
 	switch (addr) {
 		case 0x00F0:
 			break; /* TEST: ignored (no wait-state control on SNES) */
@@ -2062,6 +2088,8 @@ void spc_reset(void) {
 	apu->apu_time = 0;
 	apu->spc_acc = 0;
 	apu->dsp_pending = 0;
+	apu->spc_total = 0;
+	apu->timer_pos = 0;
 	/* dsp_reset() and ARAM contents are owned by snes.c */
 }
 
@@ -2101,12 +2129,37 @@ void apu_sync(void) {
 	}
 }
 
+static inline uint32_t spc_prof_cycles(void) {
+#if defined(_EE)
+	uint32_t v;
+
+	__asm__ volatile("mfc0 %0, $9" : "=r"(v));
+	return v;
+#else
+	return 0;
+#endif
+}
+
 void apu_port_write(int port, uint8_t value) {
-	apu_sync(); /* contract: always sync first */
+	if (snes_prof_on) {
+		uint32_t t0 = spc_prof_cycles();
+
+		apu_sync(); /* contract: always sync first */
+		snes_prof_apu += spc_prof_cycles() - t0;
+	} else {
+		apu_sync(); /* contract: always sync first */
+	}
 	g_snes.apu.cpu_to_spc[port & 3] = value;
 }
 
 uint8_t apu_port_read(int port) {
-	apu_sync(); /* contract: always sync first */
+	if (snes_prof_on) {
+		uint32_t t0 = spc_prof_cycles();
+
+		apu_sync(); /* contract: always sync first */
+		snes_prof_apu += spc_prof_cycles() - t0;
+	} else {
+		apu_sync(); /* contract: always sync first */
+	}
 	return g_snes.apu.spc_to_cpu[port & 3];
 }

@@ -102,14 +102,18 @@ cache, so both instruction count and code/data footprint matter:
   a single side-effect-free read of WRAM or HVBJOY, e.g. `LDA $10 / BEQ -4`
   or `BIT $4212 / BPL -5`): the rest of the CPU segment is consumed at once
   because the condition cannot change before the next segment boundary.
-* **Build**: emulation cores use `-Os` (16 KB I-cache), `snes_ps2.c` uses
+* **Build**: emulation cores use `-Os` (16 KB I-cache: the 65816 and SPC700
+  interpreters must stay small), `s_dsp.c` uses `-O2`, `snes_ps2.c` uses
   `-O3`; `snes_mmi.S` supplies the R5900 MMI kernel.
+* **SPC700 timers**: advanced lazily from `spc_total` on timer register
+  accesses instead of on every SPC cycle.
 
 Host profiling (`pc/snestest`, frames 600-900 of Super Mario World):
 `10.5 M -> ~3.7 M` TSC ticks per frame (~2.8x).  The diagnostics overlay
-(R2) now also shows a per-frame timing breakdown measured with the EE
-COP0 cycle counter: `ms EMU (core) / SND (resample) / AUD (audsrv) /
-DRAW (renderman)`.
+(R2) now also shows per-frame timings measured with the EE COP0 cycle
+counter: `ms EMU (core) / SND (resample) / AUD (audsrv) / DRAW (renderman)`
+and `CORE PPU / CPU / APU` for the three core sections (CPU includes APU
+port sync time).
 
 ## Known limitations (v1)
 

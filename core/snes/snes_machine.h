@@ -191,6 +191,8 @@ typedef struct
 	uint8_t timer_div[3]; /* $FA-$FC reload values                         */
 	uint8_t timer_cnt[3]; /* internal 8-bit timer counters                 */
 	uint8_t timer_pre[3]; /* prescaler counters                            */
+	uint32_t spc_total; /* total SPC cycles since reset (wraps) */
+	uint32_t timer_pos; /* SPC cycle count the timers have been advanced to */
 	uint8_t cpu_to_spc[4]; /* CPU $2140-$2143 -> SPC $F4-$F7                */
 	uint8_t spc_to_cpu[4]; /* SPC $F4-$F7 -> CPU $2140-$2143                */
 
@@ -300,6 +302,13 @@ typedef struct
 } SnesMachine;
 
 extern SnesMachine g_snes;
+
+/* Optional per-section EE cycle profiling (enabled while the diagnostics
+ * overlay is visible).  Values are raw COP0 cycle counts; 0 on non-EE. */
+extern uint8_t snes_prof_on;
+extern uint32_t snes_prof_ppu;
+extern uint32_t snes_prof_cpu;
+extern uint32_t snes_prof_apu;
 
 /* ---------------------------------------------------------------------- */
 /* snes.c - bus, timing, DMA/HDMA, frame loop, ROM loader                  */

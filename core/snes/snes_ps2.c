@@ -716,14 +716,14 @@ static inline uint32_t snes_cycles(void) {
 }
 #endif
 
-static SNES_PS2_NOINLINE void snes_draw_diagnostics(uint16_t* fb, int fb_width, uint16_t bg, uint16_t fg, const char* rom_name, int rom_size, uint32_t frame, int width, int height, int fps_tenths, int emu_tenths, int snd_tenths, int aud_tenths, int draw_tenths) {
+static SNES_PS2_NOINLINE void snes_draw_diagnostics(uint16_t* fb, int fb_width, uint16_t bg, uint16_t fg, const char* rom_name, int rom_size, uint32_t frame, int width, int height, int fps_tenths, int emu_tenths, int snd_tenths, int aud_tenths, int draw_tenths, int ppu_tenths, int cpu_tenths, int apu_tenths) {
 	char line[96];
 	char* p;
 	int y = 3;
 	const int max_x = (width < fb_width ? width : fb_width) - 2;
 	const int line_height = 9;
 
-	snes_fb_fill(fb, fb_width, 0, 0, width, 76, bg);
+	snes_fb_fill(fb, fb_width, 0, 0, width, 85, bg);
 
 	snes_fb_text(fb, fb_width, 4, y, max_x, "OPL Retro - Super Nintendo", fg);
 	y += line_height;
@@ -795,6 +795,17 @@ static SNES_PS2_NOINLINE void snes_draw_diagnostics(uint16_t* fb, int fb_width, 
 	snes_fb_text(fb, fb_width, 4, y, max_x, line, fg);
 	y += line_height;
 
+	p = line;
+	p = snes_fmt_str(p, "CORE PPU:");
+	p = snes_fmt_ms(p, (unsigned int)ppu_tenths);
+	p = snes_fmt_str(p, " CPU:");
+	p = snes_fmt_ms(p, (unsigned int)cpu_tenths);
+	p = snes_fmt_str(p, " APU:");
+	p = snes_fmt_ms(p, (unsigned int)apu_tenths);
+	*p = '\0';
+	snes_fb_text(fb, fb_width, 4, y, max_x, line, fg);
+	y += line_height;
+
 	snes_fb_text(fb, fb_width, 4, y, max_x, "R2:diag START+SELECT:exit", fg);
 }
 
@@ -832,6 +843,8 @@ int snes_run(const char* rom_path) {
 	int emu_tenths = 0, snd_tenths = 0, aud_tenths = 0, draw_tenths = 0;
 	uint64_t prof_emu = 0, prof_snd = 0, prof_aud = 0, prof_draw = 0;
 	uint32_t prof_frames = 0;
+	int ppu_tenths = 0, cpu_tenths = 0, apu_tenths = 0;
+	uint64_t prof_ppu = 0, prof_cpu = 0, prof_apu = 0;
 
 	snes_last_error[0] = '\0';
 	LOG("SNES: Loading ROM '%s'\n", rom_path);
@@ -950,7 +963,13 @@ int snes_run(const char* rom_path) {
 			uint32_t c0 = snes_cycles();
 			uint32_t c1, c2, c3;
 
+			uint32_t p0 = snes_prof_ppu, k0 = snes_prof_cpu, a0 = snes_prof_apu;
+
+			snes_prof_on = diag_visible ? 1u : 0u;
 			snes_run_frame(snes_framebuffer, SNES_FB_TEX_WIDTH);
+			prof_ppu += (uint64_t)(snes_prof_ppu - p0);
+			prof_cpu += (uint64_t)(snes_prof_cpu - k0);
+			prof_apu += (uint64_t)(snes_prof_apu - a0);
 			c1 = snes_cycles();
 			{
 				uint32_t samples = snes_sound_generate(snes_audio_buffer, SNES_AUDIO_MAX_SAMPLES);
@@ -993,7 +1012,7 @@ int snes_run(const char* rom_path) {
 		height = SNES_VISIBLE_H;
 
 		if (diag_visible) {
-			snes_draw_diagnostics(snes_framebuffer, SNES_FB_TEX_WIDTH, diag_bg, diag_fg, rom_name, size, frame, width, height, fps_tenths, emu_tenths, snd_tenths, aud_tenths, draw_tenths);
+			snes_draw_diagnostics(snes_framebuffer, SNES_FB_TEX_WIDTH, diag_bg, diag_fg, rom_name, size, frame, width, height, fps_tenths, emu_tenths, snd_tenths, aud_tenths, draw_tenths, ppu_tenths, cpu_tenths, apu_tenths);
 		}
 
 		{
@@ -1016,7 +1035,11 @@ int snes_run(const char* rom_path) {
 			snd_tenths = (int)((prof_snd * 10ull + den / 2) / den);
 			aud_tenths = (int)((prof_aud * 10ull + den / 2) / den);
 			draw_tenths = (int)((prof_draw * 10ull + den / 2) / den);
+			ppu_tenths = (int)((prof_ppu * 10ull + den / 2) / den);
+			cpu_tenths = (int)((prof_cpu * 10ull + den / 2) / den);
+			apu_tenths = (int)((prof_apu * 10ull + den / 2) / den);
 			prof_emu = prof_snd = prof_aud = prof_draw = 0;
+			prof_ppu = prof_cpu = prof_apu = 0;
 			prof_frames = 0;
 		}
 	}
