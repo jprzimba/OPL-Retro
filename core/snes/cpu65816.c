@@ -1574,8 +1574,8 @@ void cpu65816_run(void) {
 			case 0xB0: { /* BEQ/BNE/BPL/BMI/BCC/BCS */
 				int8_t d = (int8_t)fetch8();
 				uint8_t mask = (opcode == 0xF0 || opcode == 0xD0) ? F65816_Z
-				               : (opcode == 0x10 || opcode == 0x30) ? F65816_N
-				                                                    : F65816_C;
+					: (opcode == 0x10 || opcode == 0x30)          ? F65816_N
+																  : F65816_C;
 				int want = (opcode == 0xF0 || opcode == 0x30 || opcode == 0xB0);
 				int taken = (((c->p & mask) != 0) == (want != 0));
 				int cy = 2;
