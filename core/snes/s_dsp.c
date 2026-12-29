@@ -511,33 +511,43 @@ static void dsp_sample(void) {
 		prev_out = dsp_voice_sample(apu, v, prev_out, main_out, echo_out, flg, koff, pmon, non, eon, sample_num);
 	}
 
-	/* echo: read the delay line, run the 8-tap FIR over the history */
+	/* echo: read the delay line, run the 8-tap FIR over the history.
+	 * When EON has never been used and the echo master volumes are zero the
+	 * echo output and delay line are identically zero, so the FIR/history
+	 * work can be skipped (only the write position advances). */
 	{
+		int echo_active = (apu->dsp_echo_dirty || (eon & 0x7Fu) || regs[0x2C] != 0u || regs[0x3C] != 0u);
 		int addr = ((int)regs[0x6D] << 8) + ((int)apu->dsp_echo_wpos << 1);
-		int l = (int16_t)(uint16_t)(ram[addr & 0xFFFF] | ((uint16_t)ram[(addr + 1) & 0xFFFF] << 8));
-		int r = (int16_t)(uint16_t)(ram[(addr + 2) & 0xFFFF] | ((uint16_t)ram[(addr + 3) & 0xFFFF] << 8));
 
-		for (ch = 0; ch < 2; ch++) {
-			int sum = 0;
-			int fir;
+		if (echo_active) {
+			int l = (int16_t)(uint16_t)(ram[addr & 0xFFFF] | ((uint16_t)ram[(addr + 1) & 0xFFFF] << 8));
+			int r = (int16_t)(uint16_t)(ram[(addr + 2) & 0xFFFF] | ((uint16_t)ram[(addr + 3) & 0xFFFF] << 8));
 
-			for (i = 0; i < 6; i++) {
-				sum += (apu->dsp_echo_hist[i][ch] * (int8_t)regs[0x0F + i * 0x10]) >> 6;
+			for (ch = 0; ch < 2; ch++) {
+				int sum = 0;
+				int fir;
+
+				for (i = 0; i < 6; i++) {
+					sum += (apu->dsp_echo_hist[i][ch] * (int8_t)regs[0x0F + i * 0x10]) >> 6;
+				}
+				fir = sum + ((apu->dsp_echo_hist[6][ch] * (int8_t)regs[0x6F]) >> 6);
+				fir = (int16_t)fir; /* taps 0-6 wrap at 16 bits */
+				fir += (int16_t)((apu->dsp_echo_hist[7][ch] * (int8_t)regs[0x7F]) >> 6);
+				fir = dsp_clamp16(fir);
+				echo_in[ch] = fir & ~1;
 			}
-			fir = sum + ((apu->dsp_echo_hist[6][ch] * (int8_t)regs[0x6F]) >> 6);
-			fir = (int16_t)fir; /* taps 0-6 wrap at 16 bits */
-			fir += (int16_t)((apu->dsp_echo_hist[7][ch] * (int8_t)regs[0x7F]) >> 6);
-			fir = dsp_clamp16(fir);
-			echo_in[ch] = fir & ~1;
-		}
 
-		/* shift the history and insert this sample (kept as s >> 1) */
-		for (i = 7; i > 0; i--) {
-			apu->dsp_echo_hist[i][0] = apu->dsp_echo_hist[i - 1][0];
-			apu->dsp_echo_hist[i][1] = apu->dsp_echo_hist[i - 1][1];
+			/* shift the history and insert this sample (kept as s >> 1) */
+			for (i = 7; i > 0; i--) {
+				apu->dsp_echo_hist[i][0] = apu->dsp_echo_hist[i - 1][0];
+				apu->dsp_echo_hist[i][1] = apu->dsp_echo_hist[i - 1][1];
+			}
+			apu->dsp_echo_hist[0][0] = (int16_t)(l >> 1);
+			apu->dsp_echo_hist[0][1] = (int16_t)(r >> 1);
+		} else {
+			echo_in[0] = 0;
+			echo_in[1] = 0;
 		}
-		apu->dsp_echo_hist[0][0] = (int16_t)(l >> 1);
-		apu->dsp_echo_hist[0][1] = (int16_t)(r >> 1);
 
 		/* master volume + echo volume */
 		out_l = (int16_t)((main_out[0] * (int8_t)regs[0x0C]) >> 7) + (int16_t)((echo_in[0] * (int8_t)regs[0x2C]) >> 7);
@@ -565,18 +575,20 @@ static void dsp_sample(void) {
 		apu->dsp_last_out[0] = (int16_t)out_l;
 		apu->dsp_last_out[1] = (int16_t)out_r;
 
-		/* echo feedback (EFB), then write the delay line (FLG.5 = off) */
-		for (ch = 0; ch < 2; ch++) {
-			int fb = echo_out[ch] + (int16_t)((echo_in[ch] * (int8_t)regs[0x0D]) >> 7);
+		if (echo_active) {
+			/* echo feedback (EFB), then write the delay line (FLG.5 = off) */
+			for (ch = 0; ch < 2; ch++) {
+				int fb = echo_out[ch] + (int16_t)((echo_in[ch] * (int8_t)regs[0x0D]) >> 7);
 
-			fb = dsp_clamp16(fb);
-			echo_out[ch] = fb & ~1;
-		}
-		if ((flg & 0x20u) == 0) {
-			ram[addr & 0xFFFF] = (uint8_t)echo_out[0];
-			ram[(addr + 1) & 0xFFFF] = (uint8_t)(echo_out[0] >> 8);
-			ram[(addr + 2) & 0xFFFF] = (uint8_t)echo_out[1];
-			ram[(addr + 3) & 0xFFFF] = (uint8_t)(echo_out[1] >> 8);
+				fb = dsp_clamp16(fb);
+				echo_out[ch] = fb & ~1;
+			}
+			if ((flg & 0x20u) == 0) {
+				ram[addr & 0xFFFF] = (uint8_t)echo_out[0];
+				ram[(addr + 1) & 0xFFFF] = (uint8_t)(echo_out[0] >> 8);
+				ram[(addr + 2) & 0xFFFF] = (uint8_t)echo_out[1];
+				ram[(addr + 3) & 0xFFFF] = (uint8_t)(echo_out[1] >> 8);
+			}
 		}
 
 		/* advance the delay line; the length is latched at wrap to 0 */
@@ -672,6 +684,9 @@ void dsp_write(uint8_t reg, uint8_t value) {
 		return;
 	}
 	apu->dsp_regs[reg] = value;
+	if (reg == 0x4Du && (value & 0x7Fu) != 0u) {
+		apu->dsp_echo_dirty = 1;
+	}
 	if ((reg & 0x0Fu) <= 7u) {
 		int vv = (int)(reg >> 4);
 
@@ -715,6 +730,7 @@ void dsp_reset(void) {
 	apu->dsp_noise_wait = 0;
 	apu->dsp_pending = 0;
 	apu->dsp_silent_mask = 0;
+	apu->dsp_echo_dirty = 0;
 	for (v = 0; v < 8; v++) {
 		apu->dsp_brr_end[v] = 0;
 		dsp_update_voice_cfg(apu, v);

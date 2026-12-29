@@ -247,6 +247,7 @@ typedef struct
 	int16_t dsp_env_direct_val[8];
 	uint8_t dsp_brr_end[8]; /* current BRR block ends the sample without loop */
 	uint8_t dsp_silent_mask; /* bit v: release+env 0, skip voice */
+	uint8_t dsp_echo_dirty; /* EON was ever nonzero: keep echo state */
 	uint8_t dsp_cfg_adsr[8];
 	uint8_t dsp_cfg_attack_rate[8];
 	uint8_t dsp_cfg_decay_rate[8];
