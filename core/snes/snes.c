@@ -30,8 +30,6 @@ uint8_t snes_prof_on;
 uint32_t snes_prof_ppu;
 uint32_t snes_prof_cpu;
 uint32_t snes_prof_apu;
-uint32_t snes_diag_insn;
-uint32_t snes_diag_skips;
 
 static inline uint32_t snes_core_cycles(void) {
 #if defined(_EE)

@@ -346,7 +346,7 @@ static SNES_ALWAYSINLINE void dsp_envelope(SnesApu* apu, int v, uint16_t sample_
 /* One voice, one sample: returns the post-envelope output                */
 /* ---------------------------------------------------------------------- */
 
-static SNES_NOINLINE int dsp_voice_sample(SnesApu* apu, int v, int prev_out, int* main_out, int* echo_out, uint8_t flg, uint8_t koff, uint8_t pmon, uint8_t non, uint8_t eon, uint16_t sample_num) {
+static SNES_ALWAYSINLINE int dsp_voice_sample(SnesApu* apu, int v, int prev_out, int* main_out, int* echo_out, uint8_t flg, uint8_t koff, uint8_t pmon, uint8_t non, uint8_t eon, uint16_t sample_num) {
 	uint8_t* regs = apu->dsp_regs;
 	uint8_t* r = &regs[v << 4];
 	uint32_t vbit = 1u << v;

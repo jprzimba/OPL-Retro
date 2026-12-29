@@ -1848,7 +1848,6 @@ static SNES_NOINLINE void cpu65816_exec_generic(Cpu65816* c, uint8_t opcode) {
 				if (len == 2 || len == 3) {
 					if (is_idle_read(c->pbr, c->pc, len, c)) {
 						/* idle wait loop: skip to the end of the segment */
-						snes_diag_skips++;
 						c->budget = 0;
 					}
 				}
@@ -2113,7 +2112,6 @@ void cpu65816_run(void) {
 		}
 
 		opcode = fetch8();
-		snes_diag_insn++;
 #ifdef SNES_CPU_TRACE
 		if (g_snes_trace_on) {
 			snes_cpu_trace(opcode, ((uint32_t)c->pbr << 16) | (uint16_t)(c->pc - 1), c);
@@ -2330,7 +2328,6 @@ void cpu65816_run(void) {
 						cy++;
 					}
 					if ((len == 2 || len == 3) && is_idle_read(c->pbr, c->pc, len, c)) {
-						snes_diag_skips++;
 						c->budget = 0;
 					}
 				}

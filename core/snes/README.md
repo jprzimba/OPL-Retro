@@ -87,8 +87,13 @@ cache, so both instruction count and code/data footprint matter:
   expands them through the two 256-entry bit-spread tables in the
   scratchpad, converts the eight packed indices to 16-bit tokens with MMI
   (`PEXTLB` / `PCGTH` / `PCPYLD` / `PCPYH` / `POR` / `PAND`) and stores
-  them with unaligned `SDL`/`SDR` pairs. Host builds keep the scalar C fast
-  path (same output layout).
+  them with unaligned `SDL`/`SDR` pairs. Rows are pre-cleared with aligned
+  `SQ` stores so transparent tile rows only skip to the next chunk. 2/4 bpp
+  chunks use a 256-entry direct-mapped token-row cache (tags + 16-byte
+  token rows + zero flags in scratchpad; invalidated by a VRAM write
+  generation), so repeated tiles avoid map/bitplane/spread/MMI work. The
+  cache is built once in `ppu_reset`/VRAM writes and the host build uses
+  the compact wrapper + full reference path.
 * **PPU compositor**: the common 3-main/1-sub, brightness 15, backdrop
   add-math case (with a uniform-enabled colour-math window, including the
   gameplay window configuration used by Super Mario World) runs in

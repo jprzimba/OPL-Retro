@@ -350,8 +350,6 @@ extern uint32_t snes_prof_ppu_bg;
 extern uint32_t snes_prof_ppu_comp;
 extern uint32_t snes_prof_ppu_obj;
 extern uint32_t snes_prof_dsp;
-extern uint32_t snes_diag_insn;
-extern uint32_t snes_diag_skips;
 
 /* ---------------------------------------------------------------------- */
 /* snes.c - bus, timing, DMA/HDMA, frame loop, ROM loader                  */
