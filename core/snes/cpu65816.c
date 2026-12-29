@@ -1379,6 +1379,227 @@ void cpu65816_run(void) {
 			snes_cpu_trace(opcode, ((uint32_t)c->pbr << 16) | (uint16_t)(c->pc - 1), c);
 		}
 #endif
+#ifndef SNES_CPU_TRACE
+		/* Fast path for the most frequent 65C816 opcodes in SMW-style
+		 * code: avoids the Op table lookup + ea()/kind dispatch switches.
+		 * Cycle modifiers mirror the generic path exactly. */
+		fast = bank_is_fast(c->pbr);
+		switch (opcode) {
+			case 0xA5: { /* LDA dp */
+				uint16_t ad = (uint16_t)(c->dp + fetch8());
+				int w = (c->p & F65816_M) == 0;
+				uint16_t v = w ? rd16(ad) : rd8(ad);
+				int cy = 3 + (w ? 1 : 0) + ((c->dp & 0xFFu) ? 1 : 0);
+
+				if (w) {
+					c->a = v;
+					set_nz16(v);
+				} else {
+					c->a = (uint16_t)((c->a & 0xFF00u) | (v & 0xFFu));
+					set_nz8((uint8_t)v);
+				}
+				c->budget -= cy * (fast ? 6 : 8);
+				continue;
+			}
+			case 0x85: { /* STA dp */
+				uint16_t ad = (uint16_t)(c->dp + fetch8());
+				int w = (c->p & F65816_M) == 0;
+				int cy = 3 + (w ? 1 : 0) + ((c->dp & 0xFFu) ? 1 : 0);
+
+				if (w) {
+					wr16(ad, c->a);
+				} else {
+					wr8(ad, (uint8_t)c->a);
+				}
+				c->budget -= cy * (fast ? 6 : 8);
+				continue;
+			}
+			case 0x8D: { /* STA abs */
+				uint32_t ad = ((uint32_t)c->db << 16) | fetch16();
+				int w = (c->p & F65816_M) == 0;
+				int cy = 4 + (w ? 1 : 0);
+
+				if (w) {
+					wr16(ad, c->a);
+				} else {
+					wr8(ad, (uint8_t)c->a);
+				}
+				c->budget -= cy * (fast ? 6 : 8);
+				continue;
+			}
+			case 0xBD: { /* LDA abs,X */
+				uint16_t base = fetch16();
+				uint32_t ad = ((uint32_t)c->db << 16) | (uint16_t)(base + c->x);
+				int w = (c->p & F65816_M) == 0;
+				uint16_t v = w ? rd16(ad) : rd8(ad);
+				int cy = 5 + (w ? 1 : 0); /* base 4 + CY_SLOW */
+
+				if (w) {
+					c->a = v;
+					set_nz16(v);
+				} else {
+					c->a = (uint16_t)((c->a & 0xFF00u) | (v & 0xFFu));
+					set_nz8((uint8_t)v);
+				}
+				c->budget -= cy * (fast ? 6 : 8);
+				continue;
+			}
+			case 0x9D: { /* STA abs,X */
+				uint16_t base = fetch16();
+				uint32_t ad = ((uint32_t)c->db << 16) | (uint16_t)(base + c->x);
+				int w = (c->p & F65816_M) == 0;
+				int cy = 5 + (w ? 1 : 0);
+
+				if (w) {
+					wr16(ad, c->a);
+				} else {
+					wr8(ad, (uint8_t)c->a);
+				}
+				c->budget -= cy * (fast ? 6 : 8);
+				continue;
+			}
+			case 0x1D: { /* ORA abs,X */
+				uint16_t base = fetch16();
+				uint32_t ad = ((uint32_t)c->db << 16) | (uint16_t)(base + c->x);
+				int w = (c->p & F65816_M) == 0;
+				uint16_t v = w ? rd16(ad) : rd8(ad);
+				int cy = 5 + (w ? 1 : 0);
+
+				if (w) {
+					c->a |= v;
+					set_nz16(c->a);
+				} else {
+					uint8_t r = (uint8_t)((uint8_t)c->a | (uint8_t)v);
+
+					c->a = (uint16_t)((c->a & 0xFF00u) | r);
+					set_nz8(r);
+				}
+				c->budget -= cy * (fast ? 6 : 8);
+				continue;
+			}
+			case 0xA9: { /* LDA #imm */
+				int w = (c->p & F65816_M) == 0;
+				uint16_t v = w ? fetch16() : fetch8();
+				int cy = 2 + (w ? 1 : 0);
+
+				if (w) {
+					c->a = v;
+					set_nz16(v);
+				} else {
+					c->a = (uint16_t)((c->a & 0xFF00u) | (v & 0xFFu));
+					set_nz8((uint8_t)v);
+				}
+				c->budget -= cy * (fast ? 6 : 8);
+				continue;
+			}
+			case 0xC9: { /* CMP #imm */
+				int w = (c->p & F65816_M) == 0;
+				uint16_t v = w ? fetch16() : fetch8();
+				int cy = 2 + (w ? 1 : 0);
+
+				do_cmp(c->a, v, w);
+				c->budget -= cy * (fast ? 6 : 8);
+				continue;
+			}
+			case 0x29: { /* AND #imm */
+				int w = (c->p & F65816_M) == 0;
+				uint16_t v = w ? fetch16() : fetch8();
+				int cy = 2 + (w ? 1 : 0);
+
+				if (w) {
+					c->a &= v;
+					set_nz16(c->a);
+				} else {
+					uint8_t r = (uint8_t)((uint8_t)c->a & (uint8_t)v);
+
+					c->a = (uint16_t)((c->a & 0xFF00u) | r);
+					set_nz8(r);
+				}
+				c->budget -= cy * (fast ? 6 : 8);
+				continue;
+			}
+			case 0x0A:
+			case 0x4A: { /* ASL A / LSR A */
+				int w = (c->p & F65816_M) == 0;
+				uint16_t r = do_shift(opcode == 0x4A ? 1 : 0, c->a, w);
+
+				c->a = w ? r : (uint16_t)((c->a & 0xFF00u) | (r & 0xFFu));
+				c->budget -= 2 * (fast ? 6 : 8);
+				continue;
+			}
+			case 0xC8:
+			case 0xE8:
+			case 0xCA:
+			case 0x88: { /* INY/INX/DEX/DEY */
+				int dec = (opcode == 0xCA || opcode == 0x88);
+				int w = (c->p & F65816_X) == 0;
+				uint16_t* reg = (opcode == 0xC8 || opcode == 0x88) ? &c->y : &c->x;
+				uint16_t r = do_incdec(dec, *reg, w);
+
+				*reg = w ? r : (uint16_t)(r & 0xFFu);
+				c->budget -= 2 * (fast ? 6 : 8);
+				continue;
+			}
+			case 0xC2:
+			case 0xE2: { /* REP / SEP */
+				uint8_t m = fetch8();
+
+				if (opcode == 0xE2) {
+					c->p |= m;
+				} else {
+					c->p = (uint8_t)(c->p & ~m);
+				}
+				fix_emu_p();
+				fix_index();
+				c->budget -= 3 * (fast ? 6 : 8);
+				continue;
+			}
+			case 0x60: /* RTS */
+				c->pc = (uint16_t)(pull16() + 1);
+				c->budget -= 6 * (fast ? 6 : 8);
+				continue;
+			case 0x20: { /* JSR */
+				uint16_t target = fetch16();
+
+				push16((uint16_t)(c->pc - 1));
+				c->pc = target;
+				c->budget -= 6 * (fast ? 6 : 8);
+				continue;
+			}
+			case 0xF0:
+			case 0xD0:
+			case 0x10:
+			case 0x30:
+			case 0x90:
+			case 0xB0: { /* BEQ/BNE/BPL/BMI/BCC/BCS */
+				int8_t d = (int8_t)fetch8();
+				uint8_t mask = (opcode == 0xF0 || opcode == 0xD0) ? F65816_Z
+				               : (opcode == 0x10 || opcode == 0x30) ? F65816_N
+				                                                    : F65816_C;
+				int want = (opcode == 0xF0 || opcode == 0x30 || opcode == 0xB0);
+				int taken = (((c->p & mask) != 0) == (want != 0));
+				int cy = 2;
+
+				if (taken) {
+					uint16_t old = c->pc;
+					int len = -2 - (int)d;
+
+					c->pc = (uint16_t)(c->pc + d);
+					cy++;
+					if (s_emulation && ((old ^ c->pc) & 0xFF00u)) {
+						cy++;
+					}
+					if ((len == 2 || len == 3) && is_idle_read(c->pbr, c->pc, len, c)) {
+						c->budget = 0;
+					}
+				}
+				c->budget -= cy * (fast ? 6 : 8);
+				continue;
+			}
+			default:
+				break;
+		}
+#endif
 		e = &s_ops[opcode];
 		mode = e->mode;
 		kind = e->kind;

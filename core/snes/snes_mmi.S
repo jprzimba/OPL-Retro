@@ -182,7 +182,20 @@ $L_bg4:
 	addu	$t0, $s2, $t0
 	andi	$t0, $t0, 0xffff
 	addu	$t0, $s1, $t0
-	lhu	$t1, 0($t0)
+	lhu	$a0, 0($t0)
+$L_bg4_loop:
+	move	$t1, $a0
+	addiu	$a2, $s4, 1
+	and	$a2, $a2, $s6
+	sll	$t0, $a2, 1
+	andi	$t0, $t0, 62
+	sll	$t3, $a2, 6
+	andi	$t3, $t3, 0x800
+	or	$t0, $t0, $t3
+	addu	$t0, $s2, $t0
+	andi	$t0, $t0, 0xffff
+	addu	$t0, $s1, $t0
+	lhu	$a0, 0($t0)
 	srl	$t2, $t1, 15
 	negu	$t2, $t2
 	andi	$t2, $t2, 14
@@ -251,10 +264,9 @@ $L_z4:
 	sdr	$zero, 8($s0)
 $L_next4:
 	addiu	$s0, $s0, 16
-	addiu	$s4, $s4, 1
-	and	$s4, $s4, $s6
+	move	$s4, $a2
 	addiu	$s5, $s5, -1
-	bne	$s5, $zero, $L_bg4
+	bne	$s5, $zero, $L_bg4_loop
 	nop
 	b	$L_bg_done
 	nop
@@ -269,7 +281,20 @@ $L_bg2:
 	addu	$t0, $s2, $t0
 	andi	$t0, $t0, 0xffff
 	addu	$t0, $s1, $t0
-	lhu	$t1, 0($t0)
+	lhu	$a0, 0($t0)
+$L_bg2_loop:
+	move	$t1, $a0
+	addiu	$a2, $s4, 1
+	and	$a2, $a2, $s6
+	sll	$t0, $a2, 1
+	andi	$t0, $t0, 62
+	sll	$t3, $a2, 6
+	andi	$t3, $t3, 0x800
+	or	$t0, $t0, $t3
+	addu	$t0, $s2, $t0
+	andi	$t0, $t0, 0xffff
+	addu	$t0, $s1, $t0
+	lhu	$a0, 0($t0)
 	srl	$t2, $t1, 15
 	negu	$t2, $t2
 	andi	$t2, $t2, 14
@@ -326,10 +351,9 @@ $L_z2:
 	sdr	$zero, 8($s0)
 $L_next2:
 	addiu	$s0, $s0, 16
-	addiu	$s4, $s4, 1
-	and	$s4, $s4, $s6
+	move	$s4, $a2
 	addiu	$s5, $s5, -1
-	bne	$s5, $zero, $L_bg2
+	bne	$s5, $zero, $L_bg2_loop
 	nop
 	b	$L_bg_done
 	nop
