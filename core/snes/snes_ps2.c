@@ -1081,7 +1081,7 @@ int snes_run(const char* rom_path) {
 						uint32_t out_pairs = samples;
 						int bytes;
 
-#if defined(_EE)
+	#if defined(_EE)
 						{
 							uint32_t dt = c1 - audio_last_cycle;
 
@@ -1109,7 +1109,7 @@ int snes_run(const char* rom_path) {
 							}
 							audio_last_cycle = c1;
 						}
-#endif
+	#endif
 						snes_audio_output(snes_audio_buffer, samples, snes_audio_out, out_pairs);
 						bytes = (int)out_pairs * 4;
 						c2 = snes_cycles();
