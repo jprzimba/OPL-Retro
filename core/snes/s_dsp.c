@@ -598,6 +598,11 @@ static void dsp_sample(void) {
 void dsp_run(int spc_cycles) {
 	SnesApu* apu = &g_snes.apu;
 
+#if defined(SNES_TEST_SILENT_AUDIO) && SNES_TEST_SILENT_AUDIO
+	(void)spc_cycles;
+	(void)apu;
+	return;
+#endif
 	if (spc_cycles <= 0) {
 		return;
 	}

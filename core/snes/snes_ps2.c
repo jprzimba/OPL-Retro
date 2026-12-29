@@ -993,6 +993,10 @@ int snes_run(const char* rom_path) {
 			prof_obj += (uint64_t)(snes_prof_ppu_obj - o0);
 			prof_dsp += (uint64_t)(snes_prof_dsp - d0);
 			c1 = snes_cycles();
+#if defined(SNES_TEST_SILENT_AUDIO) && SNES_TEST_SILENT_AUDIO
+			c2 = c1;
+			c3 = c1;
+#else
 			{
 				uint32_t samples = snes_sound_generate(snes_audio_buffer, SNES_AUDIO_MAX_SAMPLES);
 
@@ -1009,6 +1013,7 @@ int snes_run(const char* rom_path) {
 					c3 = c1;
 				}
 			}
+#endif
 			prof_emu += (uint64_t)(c1 - c0);
 			prof_snd += (uint64_t)(c2 - c1);
 			prof_aud += (uint64_t)(c3 - c2);
