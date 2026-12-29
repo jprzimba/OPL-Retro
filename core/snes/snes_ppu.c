@@ -65,14 +65,14 @@ static int s_bright_ready;
  * the window cache is invalidated, so it is safe even if another component
  * touches the scratchpad between frames. */
 #if defined(_EE)
-#define PPU_MEM_BASE ((uintptr_t)0x70000000u)
+	#define PPU_MEM_BASE ((uintptr_t)0x70000000u)
 #else
 static SNES_ALIGN16 uint8_t s_ppu_host_mem[0x2C40];
-#define PPU_MEM_BASE ((uintptr_t)s_ppu_host_mem)
+	#define PPU_MEM_BASE ((uintptr_t)s_ppu_host_mem)
 #endif
 
-static uint16_t(*s_lay)[272]; /* 0x0000: per-layer tokens (0-3 = BG1-4, 4 = OBJ) */
-static uint16_t(*s_mlay)[272]; /* 0x0AA0: masked copy (one-screen windows)        */
+static uint16_t (*s_lay)[272]; /* 0x0000: per-layer tokens (0-3 = BG1-4, 4 = OBJ) */
+static uint16_t (*s_mlay)[272]; /* 0x0AA0: masked copy (one-screen windows)        */
 static uint8_t* s_w1; /* 0x1540: window 1 inside flags                           */
 static uint8_t* s_w2; /* 0x1640: window 2 inside flags                           */
 static uint8_t* s_wc; /* 0x1740: colour-math window test                         */
@@ -97,7 +97,6 @@ static void ppu_mem_init(void) {
 	s_spread_lsb = (uint64_t*)(PPU_MEM_BASE + 0x2240u);
 	s_main_best = (uint16_t*)(PPU_MEM_BASE + 0x2A40u);
 }
-
 
 /* ---------------------------------------------------------------------- */
 /* Small helpers                                                           */
