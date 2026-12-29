@@ -34,15 +34,14 @@ static uint32_t s_wr_len = 0;
 static int s_wr_frame = -1;
 static int s_cur_frame = 0;
 
-void snes_bus_trace_write(uint32_t address, uint8_t value)
-{
-	if ((s_wr_frame < 0) || (s_cur_frame < s_wr_frame))
+void snes_bus_trace_write(uint32_t address, uint8_t value) {
+	if ((s_wr_frame < 0) || (s_cur_frame < s_wr_frame)) {
 		return;
-	if ((address < s_wr_base) || (address >= s_wr_base + s_wr_len))
+	}
+	if ((address < s_wr_base) || (address >= s_wr_base + s_wr_len)) {
 		return;
-	printf("W %06X <- %02X f=%d pc=%02X:%04X line=%u dot=%u%s\n", address, value,
-	       s_cur_frame, g_snes.cpu.pbr, g_snes.cpu.pc, g_snes.line, g_snes.hdot,
-	       g_snes.cpu.waiting ? " WAI" : "");
+	}
+	printf("W %06X <- %02X f=%d pc=%02X:%04X line=%u dot=%u%s\n", address, value, s_cur_frame, g_snes.cpu.pbr, g_snes.cpu.pc, g_snes.line, g_snes.hdot, g_snes.cpu.waiting ? " WAI" : "");
 	fflush(stdout);
 }
 #endif
@@ -51,34 +50,38 @@ static unsigned int s_dump_len = 64;
 static int s_dump_frame = -1;
 
 /* Raw memory peek for the -m dump option (no I/O side effects). */
-static uint8_t mem_peek(uint32_t addr)
-{
+static uint8_t mem_peek(uint32_t addr) {
 	uint32_t bank = (addr >> 16) & 0xFF;
 	uint32_t off = addr & 0xFFFF;
 	uint32_t a;
 
-	if (bank == 0x7E || bank == 0x7F)
+	if (bank == 0x7E || bank == 0x7F) {
 		return g_snes.wram[(bank == 0x7F) ? (0x10000u + off) : off];
-	if (bank <= 0x3F || (bank >= 0x80 && bank <= 0xBF)) {
-		if (off < 0x2000)
-			return g_snes.wram[off];
-		if (off >= 0x6000 && off < 0x8000 && g_snes.has_sram)
-			return g_snes.sram[off & (g_snes.sram_size - 1)];
-		if (off < 0x8000)
-			return 0;
 	}
-	if (!g_snes.rom)
+	if (bank <= 0x3F || (bank >= 0x80 && bank <= 0xBF)) {
+		if (off < 0x2000) {
+			return g_snes.wram[off];
+		}
+		if (off >= 0x6000 && off < 0x8000 && g_snes.has_sram) {
+			return g_snes.sram[off & (g_snes.sram_size - 1)];
+		}
+		if (off < 0x8000) {
+			return 0;
+		}
+	}
+	if (!g_snes.rom) {
 		return 0;
+	}
 	a = g_snes.lorom ? (((bank & 0x7F) << 15) | (off & 0x7FFF)) : (((bank & 0x3F) << 16) | (off & 0xFFFF));
-	if (g_snes.rom_mask)
+	if (g_snes.rom_mask) {
 		a &= g_snes.rom_mask;
-	else if (a >= g_snes.rom_size)
+	} else if (a >= g_snes.rom_size) {
 		a %= g_snes.rom_size;
+	}
 	return g_snes.rom[a];
 }
 
-static void dump_mem(int frame)
-{
+static void dump_mem(int frame) {
 	unsigned int i;
 
 	printf("MEM %06X (%u bytes) @ frame %d\n", s_dump_addr, s_dump_len, frame);
@@ -87,8 +90,9 @@ static void dump_mem(int frame)
 		char line[80];
 		int p = snprintf(line, sizeof(line), "  %06X:", (uint32_t)(s_dump_addr + i));
 
-		for (j = 0; (j < 16) && (i + j < s_dump_len); j++)
+		for (j = 0; (j < 16) && (i + j < s_dump_len); j++) {
 			p += snprintf(line + p, sizeof(line) - (size_t)p, " %02X", mem_peek((uint32_t)(s_dump_addr + i + j)));
+		}
 		printf("%s\n", line);
 	}
 	fflush(stdout);
@@ -100,55 +104,50 @@ static int s_trace_start = -1;
 static unsigned long s_trace_count = 0;
 
 /* Side-effect free peek used by the trace (never touches I/O). */
-static uint8_t trace_peek(uint32_t addr)
-{
+static uint8_t trace_peek(uint32_t addr) {
 	uint32_t bank = (addr >> 16) & 0xFF;
 	uint32_t off = addr & 0xFFFF;
 	uint32_t a;
 
-	if (!g_snes.rom)
+	if (!g_snes.rom) {
 		return 0;
-	if (bank == 0x7E || bank == 0x7F)
+	}
+	if (bank == 0x7E || bank == 0x7F) {
 		return g_snes.wram[(bank == 0x7F) ? (0x10000u + off) : off];
+	}
 	if (bank <= 0x3F || (bank >= 0x80 && bank <= 0xBF)) {
-		if (off < 0x2000)
+		if (off < 0x2000) {
 			return g_snes.wram[off];
-		if (off < 0x8000)
+		}
+		if (off < 0x8000) {
 			return 0;
+		}
 	}
 	a = g_snes.lorom ? (((bank & 0x7F) << 15) | (off & 0x7FFF)) : (((bank & 0x3F) << 16) | off);
-	if (g_snes.rom_mask)
+	if (g_snes.rom_mask) {
 		a &= g_snes.rom_mask;
-	else if (a >= g_snes.rom_size)
+	} else if (a >= g_snes.rom_size) {
 		a %= g_snes.rom_size;
+	}
 	return g_snes.rom[a];
 }
 
-void snes_cpu_trace(uint8_t opcode, uint32_t address, const Cpu65816* c)
-{
-	printf("T %06X: %02X %02X %02X  A=%04X X=%04X Y=%04X S=%04X D=%04X P=%02X%s%s\n",
-	       address, opcode, trace_peek(address + 1), trace_peek(address + 2),
-	       c->a, c->x, c->y, c->s, c->dp, c->p, c->waiting ? " WAI" : "",
-	       c->halted ? " STP" : "");
+void snes_cpu_trace(uint8_t opcode, uint32_t address, const Cpu65816* c) {
+	printf("T %06X: %02X %02X %02X  A=%04X X=%04X Y=%04X S=%04X D=%04X P=%02X%s%s\n", address, opcode, trace_peek(address + 1), trace_peek(address + 2), c->a, c->x, c->y, c->s, c->dp, c->p, c->waiting ? " WAI" : "", c->halted ? " STP" : "");
 	fflush(stdout);
-	if (s_trace_count > 0 && --s_trace_count == 0)
+	if (s_trace_count > 0 && --s_trace_count == 0) {
 		g_snes_trace_on = 0;
+	}
 }
 #endif
 
-static void print_state(int frame)
-{
+static void print_state(int frame) {
 	printf("f=%4d pc=%02X:%04X p=%02X sp=%04X dp=%04X | inidisp=%02X bgmode=%02X tm=%02X ts=%02X "
 	       "nmitimen=%02X hdma=%02X vmadd=%04X cgadd=%02X oamadd=%04X line=%u joy=%04X ring=%u/%u spc=%04X\n",
-	       frame, g_snes.cpu.pbr, g_snes.cpu.pc, g_snes.cpu.p, g_snes.cpu.s, g_snes.cpu.dp,
-	       g_snes.ppu.inidisp, g_snes.ppu.bgmode, g_snes.ppu.tm, g_snes.ppu.ts,
-	       g_snes.nmitimen, g_snes.hdma_enable, g_snes.ppu.vmadd, g_snes.ppu.cgadd,
-	       g_snes.ppu.oamadd, g_snes.line, g_snes.joy[0],
-	       g_snes.apu.ring_r, g_snes.apu.ring_w, g_snes.apu.pc);
+	       frame, g_snes.cpu.pbr, g_snes.cpu.pc, g_snes.cpu.p, g_snes.cpu.s, g_snes.cpu.dp, g_snes.ppu.inidisp, g_snes.ppu.bgmode, g_snes.ppu.tm, g_snes.ppu.ts, g_snes.nmitimen, g_snes.hdma_enable, g_snes.ppu.vmadd, g_snes.ppu.cgadd, g_snes.ppu.oamadd, g_snes.line, g_snes.joy[0], g_snes.apu.ring_r, g_snes.apu.ring_w, g_snes.apu.pc);
 }
 
-static void wav_open(const char* path)
-{
+static void wav_open(const char* path) {
 	unsigned char hdr[44];
 
 	s_wav = fopen(path, "wb");
@@ -160,29 +159,29 @@ static void wav_open(const char* path)
 	memcpy(hdr + 0, "RIFF", 4);
 	memcpy(hdr + 8, "WAVE", 4);
 	memcpy(hdr + 12, "fmt ", 4);
-	hdr[16] = 16;                      /* fmt chunk size */
-	hdr[20] = 1;                       /* PCM */
-	hdr[22] = 2;                       /* stereo */
-	hdr[24] = 0x00;                    /* byte rate 192000 */
+	hdr[16] = 16; /* fmt chunk size */
+	hdr[20] = 1; /* PCM */
+	hdr[22] = 2; /* stereo */
+	hdr[24] = 0x00; /* byte rate 192000 */
 	hdr[25] = 0xEE;
 	hdr[26] = 0x02;
-	hdr[28] = 4;                       /* block align */
-	hdr[30] = 16;                      /* bits per sample */
+	hdr[28] = 4; /* block align */
+	hdr[30] = 16; /* bits per sample */
 	memcpy(hdr + 36, "data", 4);
 	fwrite(hdr, 1, 44, s_wav);
 }
 
-static void wav_close(void)
-{
+static void wav_close(void) {
 	unsigned char n[4];
 
-	if (!s_wav)
+	if (!s_wav) {
 		return;
+	}
 	n[0] = (unsigned char)(s_wav_bytes);
 	n[1] = (unsigned char)(s_wav_bytes >> 8);
 	n[2] = (unsigned char)(s_wav_bytes >> 16);
 	n[3] = (unsigned char)(s_wav_bytes >> 24);
-	fseek(s_wav, 4, SEEK_SET);         /* RIFF chunk size */
+	fseek(s_wav, 4, SEEK_SET); /* RIFF chunk size */
 	{
 		uint32_t riff = s_wav_bytes + 36;
 
@@ -192,7 +191,7 @@ static void wav_close(void)
 		n[3] = (unsigned char)(riff >> 24);
 		fwrite(n, 1, 4, s_wav);
 	}
-	fseek(s_wav, 40, SEEK_SET);        /* data chunk size */
+	fseek(s_wav, 40, SEEK_SET); /* data chunk size */
 	n[0] = (unsigned char)(s_wav_bytes);
 	n[1] = (unsigned char)(s_wav_bytes >> 8);
 	n[2] = (unsigned char)(s_wav_bytes >> 16);
@@ -202,8 +201,7 @@ static void wav_close(void)
 	s_wav = NULL;
 }
 
-static void dump_ppm(const char* prefix, int index)
-{
+static void dump_ppm(const char* prefix, int index) {
 	char path[512];
 	unsigned char* row;
 	FILE* f;
@@ -238,8 +236,7 @@ static void dump_ppm(const char* prefix, int index)
 	printf("wrote %s\n", path);
 }
 
-static uint8_t* read_file(const char* path, uint32_t* size)
-{
+static uint8_t* read_file(const char* path, uint32_t* size) {
 	FILE* f = fopen(path, "rb");
 	uint8_t* data;
 	long len;
@@ -270,8 +267,7 @@ static uint8_t* read_file(const char* path, uint32_t* size)
 	return data;
 }
 
-int main(int argc, char** argv)
-{
+int main(int argc, char** argv) {
 	const char* rom_path = NULL;
 	const char* prefix = "frame";
 	const char* wav_path = NULL;
@@ -320,8 +316,9 @@ int main(int argc, char** argv)
 
 			if (sscanf(argv[++i], "%lu:%lu", &start, &s_trace_count) >= 1) {
 				s_trace_start = (int)start;
-				if (s_trace_count == 0)
+				if (s_trace_count == 0) {
 					s_trace_count = 400;
+				}
 			}
 #endif
 		} else if (argv[i][0] == '-') {
@@ -338,8 +335,9 @@ int main(int argc, char** argv)
 	}
 
 	rom = read_file(rom_path, &rom_size);
-	if (!rom)
+	if (!rom) {
 		return 1;
+	}
 
 	err = snes_load_rom(rom, rom_size);
 	if (err) {
@@ -347,19 +345,20 @@ int main(int argc, char** argv)
 		free(rom);
 		return 1;
 	}
-	printf("loaded %s: %u bytes, %s, sram %u bytes\n", rom_path, g_snes.rom_size,
-	       g_snes.lorom ? "LoROM" : "HiROM", g_snes.sram_size);
+	printf("loaded %s: %u bytes, %s, sram %u bytes\n", rom_path, g_snes.rom_size, g_snes.lorom ? "LoROM" : "HiROM", g_snes.sram_size);
 
-	if (wav_path)
+	if (wav_path) {
 		wav_open(wav_path);
+	}
 
 	for (f = 0; f < frames; f++) {
 #ifdef SNES_BUS_TRACE
 		s_cur_frame = f;
 #endif
 #ifdef SNES_CPU_TRACE
-		if ((s_trace_start >= 0) && (f == s_trace_start))
+		if ((s_trace_start >= 0) && (f == s_trace_start)) {
 			g_snes_trace_on = 1;
+		}
 #endif
 		snes_run_frame(s_fb, SNES_SCREEN_W);
 
@@ -367,11 +366,13 @@ int main(int argc, char** argv)
 			print_state(f);
 			fflush(stdout);
 		}
-		if ((s_dump_frame >= 0) && (f == s_dump_frame))
+		if ((s_dump_frame >= 0) && (f == s_dump_frame)) {
 			dump_mem(f);
+		}
 
-		if (dump_every > 0 && (f % dump_every) == 0)
+		if (dump_every > 0 && (f % dump_every) == 0) {
 			dump_ppm(prefix, f);
+		}
 
 		if (s_wav) {
 			uint32_t n = snes_sound_generate(s_audio, 8192);

@@ -203,10 +203,8 @@ static void dsp_decode_brr(SnesApu* apu, int v) {
 	off = (uint8_t)(off + 2u);
 	if (off >= 9u) {
 		uint16_t dir = (uint16_t)(((uint16_t)regs[0x5D] << 8) + ((uint16_t)r[4] << 2));
-		uint16_t start = (uint16_t)(ram[dir & 0xFFFFu] |
-			((uint16_t)ram[(dir + 1u) & 0xFFFFu] << 8));
-		uint16_t loop_addr = (uint16_t)(ram[(dir + 2u) & 0xFFFFu] |
-			((uint16_t)ram[(dir + 3u) & 0xFFFFu] << 8));
+		uint16_t start = (uint16_t)(ram[dir & 0xFFFFu] | ((uint16_t)ram[(dir + 1u) & 0xFFFFu] << 8));
+		uint16_t loop_addr = (uint16_t)(ram[(dir + 2u) & 0xFFFFu] | ((uint16_t)ram[(dir + 3u) & 0xFFFFu] << 8));
 
 		if (header & 0x01u) {
 			/* end of sample: raise ENDX and jump to the loop block */
@@ -385,7 +383,7 @@ static int dsp_voice_sample(SnesApu* apu, int v, int prev_out, int* main_out, in
 	env = apu->dsp_env_value[v];
 	output = ((output * env) >> 15) & ~1;
 	r[9] = (uint8_t)((uint16_t)output >> 8); /* OUTX */
-	r[8] = (uint8_t)(env >> 8);              /* ENVX */
+	r[8] = (uint8_t)(env >> 8); /* ENVX */
 
 	/* soft reset or a non-looping sample's END forces release */
 	if ((regs[0x6C] & 0x80u) || ((header & 0x03u) == 0x01u)) {
@@ -475,18 +473,15 @@ static void dsp_sample(void) {
 	/* echo: read the delay line, run the 8-tap FIR over the history */
 	{
 		int addr = ((int)regs[0x6D] << 8) + ((int)apu->dsp_echo_wpos << 1);
-		int l = (int16_t)(uint16_t)(ram[addr & 0xFFFF] |
-			((uint16_t)ram[(addr + 1) & 0xFFFF] << 8));
-		int r = (int16_t)(uint16_t)(ram[(addr + 2) & 0xFFFF] |
-			((uint16_t)ram[(addr + 3) & 0xFFFF] << 8));
+		int l = (int16_t)(uint16_t)(ram[addr & 0xFFFF] | ((uint16_t)ram[(addr + 1) & 0xFFFF] << 8));
+		int r = (int16_t)(uint16_t)(ram[(addr + 2) & 0xFFFF] | ((uint16_t)ram[(addr + 3) & 0xFFFF] << 8));
 
 		for (ch = 0; ch < 2; ch++) {
 			int sum = 0;
 			int fir;
 
 			for (i = 0; i < 6; i++) {
-				sum += (apu->dsp_echo_hist[i][ch] *
-					(int8_t)regs[0x0F + i * 0x10]) >> 6;
+				sum += (apu->dsp_echo_hist[i][ch] * (int8_t)regs[0x0F + i * 0x10]) >> 6;
 			}
 			fir = sum + ((apu->dsp_echo_hist[6][ch] * (int8_t)regs[0x6F]) >> 6);
 			fir = (int16_t)fir; /* taps 0-6 wrap at 16 bits */
@@ -504,11 +499,9 @@ static void dsp_sample(void) {
 		apu->dsp_echo_hist[0][1] = (int16_t)(r >> 1);
 
 		/* master volume + echo volume */
-		out_l = (int16_t)((main_out[0] * (int8_t)regs[0x0C]) >> 7) +
-			(int16_t)((echo_in[0] * (int8_t)regs[0x2C]) >> 7);
+		out_l = (int16_t)((main_out[0] * (int8_t)regs[0x0C]) >> 7) + (int16_t)((echo_in[0] * (int8_t)regs[0x2C]) >> 7);
 		out_l = dsp_clamp16(out_l);
-		out_r = (int16_t)((main_out[1] * (int8_t)regs[0x1C]) >> 7) +
-			(int16_t)((echo_in[1] * (int8_t)regs[0x3C]) >> 7);
+		out_r = (int16_t)((main_out[1] * (int8_t)regs[0x1C]) >> 7) + (int16_t)((echo_in[1] * (int8_t)regs[0x3C]) >> 7);
 		out_r = dsp_clamp16(out_r);
 
 		/* global mute (FLG.6) */
