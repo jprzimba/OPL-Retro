@@ -969,6 +969,7 @@ void snes_run_frame(uint16_t* framebuffer, int stride) {
 
 	g_snes.fb = framebuffer;
 	g_snes.fb_stride = stride;
+	ppu_frame_begin();
 
 	for (line = 0; line < SNES_LINES_PER_FRAME; line++) {
 		snes_run_scanline(line);

@@ -143,7 +143,7 @@ typedef struct
 	uint8_t setini; /* $2133                              */
 
 	/* PPU memory */
-	uint8_t vram[0x10000]; /* 64 KB                                       */
+	SNES_ALIGN16 uint8_t vram[0x10000]; /* 64 KB                                       */
 	uint8_t oam[0x220]; /* 544 bytes                                   */
 	uint16_t cgram[256]; /* 15-bit colours                              */
 
@@ -345,6 +345,9 @@ void cpu65816_run(void);
 /* ---------------------------------------------------------------------- */
 
 void ppu_reset(void);
+
+/* Refreshes the scratchpad tables at the start of every frame. */
+void ppu_frame_begin(void);
 
 /* reg: 0x00-0x3F maps to $2100-$213F. */
 void ppu_write(uint8_t reg, uint8_t value);

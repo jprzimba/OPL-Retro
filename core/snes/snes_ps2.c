@@ -694,14 +694,36 @@ static char* snes_fmt_hex(char* p, uint32_t v, int digits) {
 	return p;
 }
 
-static SNES_PS2_NOINLINE void snes_draw_diagnostics(uint16_t* fb, int fb_width, uint16_t bg, uint16_t fg, const char* rom_name, int rom_size, uint32_t frame, int width, int height, int fps_tenths) {
+static char* snes_fmt_ms(char* p, unsigned int tenths) {
+	p = snes_fmt_dec(p, tenths / 10u);
+	*p++ = '.';
+	*p++ = (char)('0' + (tenths % 10u));
+	return p;
+}
+
+/* EE cycle counter (COP0 register 9) for the per-section timing line of the
+ * diagnostics overlay; returns 0 on non-EE builds. */
+#if defined(_EE)
+static inline uint32_t snes_cycles(void) {
+	uint32_t v;
+
+	__asm__ volatile("mfc0 %0, $9" : "=r"(v));
+	return v;
+}
+#else
+static inline uint32_t snes_cycles(void) {
+	return 0;
+}
+#endif
+
+static SNES_PS2_NOINLINE void snes_draw_diagnostics(uint16_t* fb, int fb_width, uint16_t bg, uint16_t fg, const char* rom_name, int rom_size, uint32_t frame, int width, int height, int fps_tenths, int emu_tenths, int snd_tenths, int aud_tenths, int draw_tenths) {
 	char line[96];
 	char* p;
 	int y = 3;
 	const int max_x = (width < fb_width ? width : fb_width) - 2;
 	const int line_height = 9;
 
-	snes_fb_fill(fb, fb_width, 0, 0, width, 58, bg);
+	snes_fb_fill(fb, fb_width, 0, 0, width, 76, bg);
 
 	snes_fb_text(fb, fb_width, 4, y, max_x, "OPL Retro - Super Nintendo", fg);
 	y += line_height;
@@ -760,6 +782,19 @@ static SNES_PS2_NOINLINE void snes_draw_diagnostics(uint16_t* fb, int fb_width, 
 	snes_fb_text(fb, fb_width, 4, y, max_x, line, fg);
 	y += line_height;
 
+	p = line;
+	p = snes_fmt_str(p, "ms EMU:");
+	p = snes_fmt_ms(p, (unsigned int)emu_tenths);
+	p = snes_fmt_str(p, " SND:");
+	p = snes_fmt_ms(p, (unsigned int)snd_tenths);
+	p = snes_fmt_str(p, " AUD:");
+	p = snes_fmt_ms(p, (unsigned int)aud_tenths);
+	p = snes_fmt_str(p, " DRAW:");
+	p = snes_fmt_ms(p, (unsigned int)draw_tenths);
+	*p = '\0';
+	snes_fb_text(fb, fb_width, 4, y, max_x, line, fg);
+	y += line_height;
+
 	snes_fb_text(fb, fb_width, 4, y, max_x, "R2:diag START+SELECT:exit", fg);
 }
 
@@ -794,6 +829,9 @@ int snes_run(const char* rom_path) {
 	int fps_tenths = 0;
 	int fps_frames = 0;
 	clock_t fps_start = clock();
+	int emu_tenths = 0, snd_tenths = 0, aud_tenths = 0, draw_tenths = 0;
+	uint64_t prof_emu = 0, prof_snd = 0, prof_aud = 0, prof_draw = 0;
+	uint32_t prof_frames = 0;
 
 	snes_last_error[0] = '\0';
 	LOG("SNES: Loading ROM '%s'\n", rom_path);
@@ -908,17 +946,32 @@ int snes_run(const char* rom_path) {
 		}
 
 		snes_update_input();
-		snes_run_frame(snes_framebuffer, SNES_FB_TEX_WIDTH);
 		{
-			uint32_t samples = snes_sound_generate(snes_audio_buffer, SNES_AUDIO_MAX_SAMPLES);
+			uint32_t c0 = snes_cycles();
+			uint32_t c1, c2, c3;
 
-			if (samples != 0) {
-				int bytes = (int)samples * 4;
+			snes_run_frame(snes_framebuffer, SNES_FB_TEX_WIDTH);
+			c1 = snes_cycles();
+			{
+				uint32_t samples = snes_sound_generate(snes_audio_buffer, SNES_AUDIO_MAX_SAMPLES);
 
-				snes_audio_scale(snes_audio_buffer, (int)samples);
-				audsrv_wait_audio(bytes);
-				audsrv_play_audio((const char*)snes_audio_buffer, bytes);
+				if (samples != 0) {
+					int bytes = (int)samples * 4;
+
+					snes_audio_scale(snes_audio_buffer, (int)samples);
+					c2 = snes_cycles();
+					audsrv_wait_audio(bytes);
+					audsrv_play_audio((const char*)snes_audio_buffer, bytes);
+					c3 = snes_cycles();
+				} else {
+					c2 = c1;
+					c3 = c1;
+				}
 			}
+			prof_emu += (uint64_t)(c1 - c0);
+			prof_snd += (uint64_t)(c2 - c1);
+			prof_aud += (uint64_t)(c3 - c2);
+			prof_frames++;
 		}
 
 		frame++;
@@ -940,14 +993,32 @@ int snes_run(const char* rom_path) {
 		height = SNES_VISIBLE_H;
 
 		if (diag_visible) {
-			snes_draw_diagnostics(snes_framebuffer, SNES_FB_TEX_WIDTH, diag_bg, diag_fg, rom_name, size, frame, width, height, fps_tenths);
+			snes_draw_diagnostics(snes_framebuffer, SNES_FB_TEX_WIDTH, diag_bg, diag_fg, rom_name, size, frame, width, height, fps_tenths, emu_tenths, snd_tenths, aud_tenths, draw_tenths);
 		}
 
-		rmStartFrameNoClear();
-		fbtex.Vram = 0;
-		rmDrawPixmapRegion(&fbtex, 0, 0, 640, 480, 0, 0, width, height, gDefaultCol);
+		{
+			uint32_t d0 = snes_cycles();
+			uint32_t d1;
 
-		rmEndFrame();
+			rmStartFrameNoClear();
+			fbtex.Vram = 0;
+			rmDrawPixmapRegion(&fbtex, 0, 0, 640, 480, 0, 0, width, height, gDefaultCol);
+
+			rmEndFrame();
+			d1 = snes_cycles();
+			prof_draw += (uint64_t)(d1 - d0);
+		}
+
+		if (prof_frames >= 60) {
+			uint64_t den = (uint64_t)prof_frames * 294912ull; /* EE cycles per ms */
+
+			emu_tenths = (int)((prof_emu * 10ull + den / 2) / den);
+			snd_tenths = (int)((prof_snd * 10ull + den / 2) / den);
+			aud_tenths = (int)((prof_aud * 10ull + den / 2) / den);
+			draw_tenths = (int)((prof_draw * 10ull + den / 2) / den);
+			prof_emu = prof_snd = prof_aud = prof_draw = 0;
+			prof_frames = 0;
+		}
 	}
 
 	audsrv_stop_audio();

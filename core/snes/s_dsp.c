@@ -133,7 +133,7 @@ static void dsp_key_on(SnesApu* apu, int v) {
 /* BRR block decode (four samples per call)                                */
 /* ---------------------------------------------------------------------- */
 
-static inline void dsp_decode_brr(SnesApu* apu, int v) {
+static SNES_ALWAYSINLINE void dsp_decode_brr(SnesApu* apu, int v) {
 	uint8_t* regs = apu->dsp_regs;
 	uint8_t* r = &regs[v << 4];
 	uint8_t* ram = apu->ram;
@@ -218,7 +218,7 @@ static inline void dsp_decode_brr(SnesApu* apu, int v) {
 /* Gaussian interpolation over the four samples around the cursor          */
 /* ---------------------------------------------------------------------- */
 
-static inline int dsp_interpolate(SnesApu* apu, int v, int pos) {
+static SNES_ALWAYSINLINE int dsp_interpolate(SnesApu* apu, int v, int pos) {
 	int offset = (pos >> 4) & 0xFF;
 	int g = (pos >> 12) - 1; /* pool index of window[0] */
 	int16_t window[4];
@@ -255,7 +255,7 @@ static inline int dsp_interpolate(SnesApu* apu, int v, int pos) {
 /* Envelope (ADSR / GAIN), runs once per sample for the next output       */
 /* ---------------------------------------------------------------------- */
 
-static inline void dsp_envelope(SnesApu* apu, int v) {
+static SNES_ALWAYSINLINE void dsp_envelope(SnesApu* apu, int v) {
 	uint8_t* r = &apu->dsp_regs[v << 4];
 	int state = apu->dsp_env_state[v] & 3;
 	int env = apu->dsp_env_value[v];
@@ -347,7 +347,7 @@ static inline void dsp_envelope(SnesApu* apu, int v) {
 /* One voice, one sample: returns the post-envelope output                */
 /* ---------------------------------------------------------------------- */
 
-static inline int dsp_voice_sample(SnesApu* apu, int v, int prev_out, int* main_out, int* echo_out) {
+static SNES_ALWAYSINLINE int dsp_voice_sample(SnesApu* apu, int v, int prev_out, int* main_out, int* echo_out) {
 	uint8_t* regs = apu->dsp_regs;
 	uint8_t* r = &regs[v << 4];
 	uint8_t* ram = apu->ram;

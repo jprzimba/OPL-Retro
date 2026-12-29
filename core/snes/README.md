@@ -76,30 +76,40 @@ then resets the machine. The ROM buffer stays owned by the caller.
 The EE runs at 295 MHz with a 16 KB instruction cache and an 8 KB data
 cache, so both instruction count and code/data footprint matter:
 
-* **PPU**: layers render 8-pixel tile spans into 16-bit tokens
-  (priority | group | palette index) instead of per-pixel colour arrays;
-  pixel decode uses nibble expansion tables; windows are baked into the
-  tokens once per line with a single-window range fast path and rebuilt
-  only when the window registers change; the compositor unrolls the layer
-  priority selection, specialises the common one-subscreen-layer case and
-  short-circuits pixels that colour math cannot touch (brightness 15 goes
-  straight through a | 0x8000 CGRAM shadow table).
-* **APU**: pu_sync() runs once per frame plus before every CPU access
-  to $2140- (port helpers sync), so SPC700/S-DSP code stays out of
-  the per-scanline working set while port timing stays exact. SPC bus
-  cycles are batched into one dsp_run() per sync, timers use a cheap
-  prescaler branch and the DSP rate counters avoid per-sample modulo.
-  Released voices with a zero envelope are skipped.
-* **CPU**: inline WRAM/ROM fast paths for the 65816 bus (I/O, SRAM and
-  open bus fall back to the full bus), with the small helpers inlined.
-* **Build**: the emulation cores are compiled with -Os (the 65816
-  interpreter is ~6 KB and the PPU ~8 KB, so the CPU+PPU working set fits
-  the 16 KB instruction cache); snes_ps2.c stays at -O3.
+* **PPU scratchpad**: the hot per-line tables (token rows, window masks,
+  CGRAM shadow, bit-spread tables, composite output) live in the 16 KB EE
+  scratchpad at `0x70000000`, outside the data cache, and are rebuilt or
+  refreshed at the start of every frame (`ppu_frame_begin()`). The D-cache
+  is then free for VRAM, WRAM and ROM lines.
+* **PPU background renderer**: tile spans are emitted in tile-grid order
+  into a 272-token staging row (per-layer shift `hofs & 7` is applied by
+  the compositor). Bitplanes are combined into one palette-index byte per
+  pixel with two 256-entry bit-spread tables, then expanded to eight 16-bit
+  tokens by `ppu_emit_tokens8_ee` in `snes_mmi.S` using R5900 MMI
+  (`PEXTLB` / `PCGTH` / `PCPYH` / `POR` / `PAND` / `SQ`); host builds use
+  the scalar equivalent.
+* **PPU compositor**: unrolled layer priority selection, one-subscreen
+  fast path, direct CGRAM output table for brightness 15, and short
+  circuits for pixels colour math cannot touch.
+* **APU**: `apu_sync()` runs once per frame plus before every CPU access
+  to `$2140-$2143`, so SPC700/S-DSP code stays out of the per-scanline
+  working set while port timing stays exact. SPC cycles are batched into
+  one `dsp_run()` per sync; timers use an inline prescaler; DSP rate
+  counters avoid per-sample modulo; released silent voices are skipped.
+* **CPU**: inline fast bus paths for WRAM/ROM (I/O, SRAM and open bus fall
+  back to the full bus), always-inline small helpers, and generic
+  fast-forward of idle wait loops (a taken backward branch whose body is
+  a single side-effect-free read of WRAM or HVBJOY, e.g. `LDA $10 / BEQ -4`
+  or `BIT $4212 / BPL -5`): the rest of the CPU segment is consumed at once
+  because the condition cannot change before the next segment boundary.
+* **Build**: emulation cores use `-Os` (16 KB I-cache), `snes_ps2.c` uses
+  `-O3`; `snes_mmi.S` supplies the R5900 MMI kernel.
 
-Host profiling (pc/snestest, frames 600-900 of Super Mario World):
-`10.5 M -> ~4.1 M` TSC ticks per frame (≈2.5x faster), with the PPU
-at ~58% and the CPU+APU at ~40%.  Results on real hardware depend on the
-I-cache effect of the -Os core builds.
+Host profiling (`pc/snestest`, frames 600-900 of Super Mario World):
+`10.5 M -> ~3.7 M` TSC ticks per frame (~2.8x).  The diagnostics overlay
+(R2) now also shows a per-frame timing breakdown measured with the EE
+COP0 cycle counter: `ms EMU (core) / SND (resample) / AUD (audsrv) /
+DRAW (renderman)`.
 
 ## Known limitations (v1)
 

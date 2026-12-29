@@ -228,6 +228,59 @@ static SNES_FORCEINLINE uint8_t cpu_rom_rd(uint32_t bank, uint32_t off) {
 	return g_snes.rom[a];
 }
 
+/* Side-effect-free code/data byte read used by the idle-loop detector. */
+static SNES_FORCEINLINE uint8_t peek_code8(uint8_t bank, uint16_t off) {
+	if (bank == 0x7Eu || bank == 0x7Fu) {
+		return g_snes.wram[((bank & 1u) << 16) | off];
+	}
+	if (off >= 0x8000u || (bank & 0x40u)) {
+		return cpu_rom_rd(bank, off);
+	}
+	if (off < 0x2000u && (bank < 0x40u || (bank >= 0x80u && bank < 0xC0u))) {
+		return g_snes.wram[off];
+	}
+	return 0xFFu;
+}
+
+/* A taken branch at the end of a loop whose whole body is a single read of
+ * WRAM or HVBJOY ($4212) can never change its condition within a CPU
+ * segment: the read has no side effects and no event happens until the next
+ * segment boundary.  The interpreter fast-forwards such wait loops (e.g.
+ * LDA $10 / BEQ -4 waiting for the NMI flag) by consuming the rest of the
+ * segment budget. */
+static int is_idle_read(uint8_t bank, uint16_t pc, int len, const Cpu65816* c) {
+	uint8_t op = peek_code8(bank, pc);
+	uint16_t ea;
+
+	(void)bank;
+	if (len == 2) {
+		if (op != 0xA5u) {
+			return 0;
+		}
+		ea = (uint16_t)(c->dp + peek_code8(c->pbr, (uint16_t)(pc + 1u)));
+		return ea < 0x2000u || ea == 0x4212u;
+	}
+	if (len == 3) {
+		uint8_t db = c->db;
+
+		if (op != 0xADu && op != 0x2Cu) {
+			return 0;
+		}
+		ea = (uint16_t)(peek_code8(c->pbr, (uint16_t)(pc + 1u)) | ((uint16_t)peek_code8(c->pbr, (uint16_t)(pc + 2u)) << 8));
+		if (ea == 0x4212u && (db < 0x40u || (db >= 0x80u && db < 0xC0u))) {
+			return 1; /* HVBJOY */
+		}
+		if (db == 0x7Eu || db == 0x7Fu) {
+			return 1; /* WRAM */
+		}
+		if (ea < 0x2000u && (db < 0x40u || (db >= 0x80u && db < 0xC0u))) {
+			return 1; /* WRAM mirror */
+		}
+		return 0;
+	}
+	return 0;
+}
+
 /* Slow path: SRAM, I/O ports, joypad, CPU/DMA registers and open bus. */
 static uint8_t cpu_rd8_slow(uint32_t a) {
 	uint32_t bank = a >> 16;
@@ -1701,11 +1754,18 @@ void cpu65816_run(void) {
 
 				if (taken) {
 					uint16_t old = c->pc;
+					int len = -2 - (int)d;
 
 					c->pc = (uint16_t)(c->pc + d);
 					cycles++;
 					if (s_emulation && ((old ^ c->pc) & 0xFF00u)) {
 						cycles++;
+					}
+					if (len == 2 || len == 3) {
+						if (is_idle_read(c->pbr, c->pc, len, c)) {
+							/* idle wait loop: skip to the end of the segment */
+							c->budget = 0;
+						}
 					}
 				}
 				break;
