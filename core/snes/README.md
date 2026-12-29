@@ -88,12 +88,16 @@ cache, so both instruction count and code/data footprint matter:
   scratchpad, converts the eight packed indices to 16-bit tokens with MMI
   (`PEXTLB` / `PCGTH` / `PCPYLD` / `PCPYH` / `POR` / `PAND`) and stores
   them with unaligned `SDL`/`SDR` pairs. Rows are pre-cleared with aligned
-  `SQ` stores so transparent tile rows only skip to the next chunk. 2/4 bpp
-  chunks use a 256-entry direct-mapped token-row cache (tags + 16-byte
-  token rows + zero flags in scratchpad; invalidated by a VRAM write
-  generation), so repeated tiles avoid map/bitplane/spread/MMI work. The
-  cache is built once in `ppu_reset`/VRAM writes and the host build uses
-  the compact wrapper + full reference path.
+  `SQ` stores so transparent tile rows only skip to the next chunk. The EE
+  build uses a compact fast wrapper and moves the generic/hires/mosaic path
+  to a separate cold function.
+* **PPU line batching**: visible lines only capture a compact PPU register
+  snapshot as the frame runs; the actual scanline rendering is batched at
+  the start of VBlank, before the NMI/vblank CPU work. This keeps the
+  CPU/SPC/DSP and PPU hot code/data sets from evicting each other on every
+  scanline. If a game writes VRAM/OAM/CGRAM during visible display, pending
+  lines are flushed before the write and the rest of that frame renders
+  immediately (exact old behaviour).
 * **PPU compositor**: the common 3-main/1-sub, brightness 15, backdrop
   add-math case (with a uniform-enabled colour-math window, including the
   gameplay window configuration used by Super Mario World) runs in

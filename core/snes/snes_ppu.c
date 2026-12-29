@@ -82,7 +82,7 @@ static inline uint32_t ppu_prof_cycles(void) {
 #if defined(_EE)
 	#define PPU_MEM_BASE ((uintptr_t)0x70000000u)
 #else
-static SNES_ALIGN16 uint8_t s_ppu_host_mem[0x4000];
+static SNES_ALIGN16 uint8_t s_ppu_host_mem[0x2E00];
 	#define PPU_MEM_BASE ((uintptr_t)s_ppu_host_mem)
 #endif
 
@@ -93,8 +93,7 @@ static SNES_ALIGN16 uint8_t s_ppu_host_mem[0x4000];
 #define PPU_LAY_DATA 16
 
 static uint16_t (*s_lay)[PPU_LAY_STRIDE]; /* 0x0000: per-layer tokens (0-3 = BG1-4, 4 = OBJ) */
-static SNES_ALIGN16 uint16_t s_mlay_buf[5][PPU_LAY_STRIDE]; /* masked copies (cold path) */
-static uint16_t (*s_mlay)[PPU_LAY_STRIDE];
+static uint16_t (*s_mlay)[PPU_LAY_STRIDE]; /* 0x0B40: masked copy (one-screen windows)        */
 static uint8_t* s_w1; /* 0x1680: window 1 inside flags                           */
 static uint8_t* s_w2; /* 0x1780: window 2 inside flags                           */
 static uint8_t* s_wc; /* 0x1880: colour-math window test                         */
@@ -104,24 +103,205 @@ static uint16_t* s_sub_blend; /* 0x1B80: subscreen + backdrop additive blend    
 static uint64_t* s_spread_msb; /* 0x1D80: bit-spread of a byte (pixel 0 = bit 7)   */
 static uint64_t* s_spread_lsb; /* 0x2580: bit-spread of a byte (pixel 0 = bit 0)   */
 static uint16_t* s_best; /* 0x2D80: 16-byte scratch for the MMI compositor         */
-/* BG token-row cache: 256 entries (tags in freed 0x0B40 area, 16-byte token
- * rows at 0x2D90, zero-chunk flags at 0x3D90). */
-static uint8_t* s_bg_cache_tags;
-static uint8_t* s_bg_cache_tokens;
-static uint8_t* s_bg_cache_flags;
-static uint32_t s_vram_gen = 1u;
 
 static uint32_t s_win_sig0 = 0xFFFFFFFFu, s_win_sig1 = 0xFFFFFFFFu, s_win_sig2 = 0xFFFFFFFFu;
 static uint32_t s_cgram_gen = 1u;
 static uint32_t s_sub_gen = 0u;
 static uint32_t s_sub_cg0 = 0u;
 
+/* ---------------------------------------------------------------------- */
+/* Per-line PPU register snapshots for deferred line rendering             */
+/*                                                                         */
+/* During the visible part of a frame the PPU state is captured once per  */
+/* line, but the expensive line renderers run together at VBlank.  This    */
+/* keeps the CPU/SPC/DSP working set and the PPU working set from evicting */
+/* each other out of the EE's tiny instruction/data caches on every line.  */
+/* Mid-frame VRAM/OAM/CGRAM writes flush pending lines before the write and */
+/* fall back to immediate rendering for the rest of the frame.             */
+/* ---------------------------------------------------------------------- */
+
+typedef struct
+{
+	uint16_t bg_hofs[4];
+	uint16_t bg_vofs[4];
+	uint16_t m7sel, m7a, m7b, m7c, m7d, m7x, m7y;
+	uint16_t m7_hofs, m7_vofs;
+	uint8_t inidisp, obsel, bgmode, mosaic;
+	uint8_t bg_sc[4];
+	uint8_t bg_nba[2];
+	uint8_t tm, ts, tmw, tsw;
+	uint8_t w12sel, w34sel, wobjsel;
+	uint8_t wh0, wh1, wh2, wh3;
+	uint8_t wbglog, wobjlog;
+	uint8_t cgwsel, cgadsub, setini;
+	uint8_t bg3_priority, obj_first;
+	uint8_t fix_r, fix_g, fix_b;
+} PpuLineSnap;
+
+static PpuLineSnap s_line_snap[SNES_VISIBLE_H];
+static int s_defer_pending;
+static int s_defer_immediate;
+static int s_defer_active;
+
+static void ppu_snap_save(PpuLineSnap* s) {
+	const SnesPpu* p = &g_snes.ppu;
+
+	s->bg_hofs[0] = p->bg_hofs[0];
+	s->bg_hofs[1] = p->bg_hofs[1];
+	s->bg_hofs[2] = p->bg_hofs[2];
+	s->bg_hofs[3] = p->bg_hofs[3];
+	s->bg_vofs[0] = p->bg_vofs[0];
+	s->bg_vofs[1] = p->bg_vofs[1];
+	s->bg_vofs[2] = p->bg_vofs[2];
+	s->bg_vofs[3] = p->bg_vofs[3];
+	s->m7sel = p->m7sel;
+	s->m7a = p->m7a;
+	s->m7b = p->m7b;
+	s->m7c = p->m7c;
+	s->m7d = p->m7d;
+	s->m7x = p->m7x;
+	s->m7y = p->m7y;
+	s->m7_hofs = s_m7_hofs;
+	s->m7_vofs = s_m7_vofs;
+	s->inidisp = p->inidisp;
+	s->obsel = p->obsel;
+	s->bgmode = p->bgmode;
+	s->mosaic = p->mosaic;
+	s->bg_sc[0] = p->bg_sc[0];
+	s->bg_sc[1] = p->bg_sc[1];
+	s->bg_sc[2] = p->bg_sc[2];
+	s->bg_sc[3] = p->bg_sc[3];
+	s->bg_nba[0] = p->bg_nba[0];
+	s->bg_nba[1] = p->bg_nba[1];
+	s->tm = p->tm;
+	s->ts = p->ts;
+	s->tmw = p->tmw;
+	s->tsw = p->tsw;
+	s->w12sel = p->w12sel;
+	s->w34sel = p->w34sel;
+	s->wobjsel = p->wobjsel;
+	s->wh0 = p->wh0;
+	s->wh1 = p->wh1;
+	s->wh2 = p->wh2;
+	s->wh3 = p->wh3;
+	s->wbglog = p->wbglog;
+	s->wobjlog = p->wobjlog;
+	s->cgwsel = p->cgwsel;
+	s->cgadsub = p->cgadsub;
+	s->setini = p->setini;
+	s->bg3_priority = p->bg3_priority;
+	s->obj_first = p->obj_first;
+	s->fix_r = s_fix_r;
+	s->fix_g = s_fix_g;
+	s->fix_b = s_fix_b;
+}
+
+static void ppu_snap_restore(const PpuLineSnap* s) {
+	SnesPpu* p = &g_snes.ppu;
+
+	p->bg_hofs[0] = s->bg_hofs[0];
+	p->bg_hofs[1] = s->bg_hofs[1];
+	p->bg_hofs[2] = s->bg_hofs[2];
+	p->bg_hofs[3] = s->bg_hofs[3];
+	p->bg_vofs[0] = s->bg_vofs[0];
+	p->bg_vofs[1] = s->bg_vofs[1];
+	p->bg_vofs[2] = s->bg_vofs[2];
+	p->bg_vofs[3] = s->bg_vofs[3];
+	p->m7sel = s->m7sel;
+	p->m7a = s->m7a;
+	p->m7b = s->m7b;
+	p->m7c = s->m7c;
+	p->m7d = s->m7d;
+	p->m7x = s->m7x;
+	p->m7y = s->m7y;
+	s_m7_hofs = s->m7_hofs;
+	s_m7_vofs = s->m7_vofs;
+	p->inidisp = s->inidisp;
+	p->obsel = s->obsel;
+	p->bgmode = s->bgmode;
+	p->mosaic = s->mosaic;
+	p->bg_sc[0] = s->bg_sc[0];
+	p->bg_sc[1] = s->bg_sc[1];
+	p->bg_sc[2] = s->bg_sc[2];
+	p->bg_sc[3] = s->bg_sc[3];
+	p->bg_nba[0] = s->bg_nba[0];
+	p->bg_nba[1] = s->bg_nba[1];
+	p->tm = s->tm;
+	p->ts = s->ts;
+	p->tmw = s->tmw;
+	p->tsw = s->tsw;
+	p->w12sel = s->w12sel;
+	p->w34sel = s->w34sel;
+	p->wobjsel = s->wobjsel;
+	p->wh0 = s->wh0;
+	p->wh1 = s->wh1;
+	p->wh2 = s->wh2;
+	p->wh3 = s->wh3;
+	p->wbglog = s->wbglog;
+	p->wobjlog = s->wobjlog;
+	p->cgwsel = s->cgwsel;
+	p->cgadsub = s->cgadsub;
+	p->setini = s->setini;
+	p->bg3_priority = s->bg3_priority;
+	p->obj_first = s->obj_first;
+	s_fix_r = s->fix_r;
+	s_fix_g = s->fix_g;
+	s_fix_b = s->fix_b;
+}
+
+static void ppu_flush_deferred(void) {
+	PpuLineSnap saved;
+	int i;
+
+	if (s_defer_pending <= 0) {
+		s_defer_pending = 0;
+		return;
+	}
+	ppu_snap_save(&saved);
+	for (i = 0; i < s_defer_pending; i++) {
+		ppu_snap_restore(&s_line_snap[i]);
+		ppu_render_line(i);
+	}
+	ppu_snap_restore(&saved);
+	s_defer_pending = 0;
+}
+
+void ppu_defer_begin_frame(void) {
+	s_defer_active = 1;
+	s_defer_immediate = 0;
+	s_defer_pending = 0;
+}
+
+void ppu_line_begin(int line) {
+	if (line < 0 || line >= SNES_VISIBLE_H) {
+		return;
+	}
+	if (s_defer_active && !s_defer_immediate) {
+		ppu_snap_save(&s_line_snap[line]);
+		s_defer_pending = line + 1;
+		return;
+	}
+	ppu_render_line(line);
+}
+
+void ppu_defer_vblank(void) {
+	if (s_defer_active && !s_defer_immediate) {
+		ppu_flush_deferred();
+	}
+}
+
+static void ppu_memory_write_begin(void) {
+	if (s_defer_active && !s_defer_immediate && s_defer_pending > 0 && g_snes.line >= 1 && g_snes.line <= SNES_VISIBLE_H) {
+		ppu_flush_deferred();
+		s_defer_immediate = 1;
+	}
+}
+
 #if defined(_EE)
 typedef struct
 {
 	uint32_t out, vram, map_row, char_base, hstart, wrap_mask, chunks, row2_norm;
 	uint32_t prio0, prio1, pal_base, tab_msb, bpp;
-	uint32_t cache_tags, cache_tokens, cache_flags, cache_gen;
 } PpuBgParamsEe;
 
 typedef struct
@@ -139,7 +319,7 @@ static void build_spread(void);
 
 static void ppu_mem_init(void) {
 	s_lay = (uint16_t(*)[PPU_LAY_STRIDE])(PPU_MEM_BASE + 0x0000u);
-	s_mlay = s_mlay_buf;
+	s_mlay = (uint16_t(*)[PPU_LAY_STRIDE])(PPU_MEM_BASE + 0x0B40u);
 	s_w1 = (uint8_t*)(PPU_MEM_BASE + 0x1680u);
 	s_w2 = (uint8_t*)(PPU_MEM_BASE + 0x1780u);
 	s_wc = (uint8_t*)(PPU_MEM_BASE + 0x1880u);
@@ -148,9 +328,6 @@ static void ppu_mem_init(void) {
 	s_spread_msb = (uint64_t*)(PPU_MEM_BASE + 0x1D80u);
 	s_spread_lsb = (uint64_t*)(PPU_MEM_BASE + 0x2580u);
 	s_best = (uint16_t*)(PPU_MEM_BASE + 0x2D80u);
-	s_bg_cache_tags = (uint8_t*)(PPU_MEM_BASE + 0x0B40u);
-	s_bg_cache_tokens = (uint8_t*)(PPU_MEM_BASE + 0x2D90u);
-	s_bg_cache_flags = (uint8_t*)(PPU_MEM_BASE + 0x3D90u);
 }
 
 /* ---------------------------------------------------------------------- */
@@ -328,8 +505,6 @@ void ppu_reset(void) {
 	build_spread();
 	s_win_sig0 = s_win_sig1 = s_win_sig2 = 0xFFFFFFFFu;
 	s_cgram_gen++;
-	s_vram_gen = 1u;
-	memset(s_bg_cache_tags, 0, 2048);
 	for (unsigned ci = 0; ci < 256; ci++) {
 		s_cgram_out[ci] = 0x8000u;
 	}
@@ -371,6 +546,7 @@ void ppu_write(uint8_t reg, uint8_t value) {
 		case 0x04: { /* OAMDATA: write-twice through OAM */
 			unsigned b = s_oam_addr;
 
+			ppu_memory_write_begin();
 			if (b >= 0x200u) {
 				oam_write_byte(b, value);
 			} else if (!(b & 1u)) {
@@ -458,12 +634,8 @@ void ppu_write(uint8_t reg, uint8_t value) {
 		case 0x18: { /* VMDATAL */
 			unsigned a = vram_xlate(p->vmadd);
 
+			ppu_memory_write_begin();
 			p->vram[(a << 1) & 0xFFFFu] = value;
-			s_vram_gen++;
-			if ((s_vram_gen & 0xFFFFu) == 0u) {
-				s_vram_gen = 1u;
-				memset(s_bg_cache_tags, 0, 2048);
-			}
 			if (!(p->vmain & 0x80u)) {
 				p->vmadd = (uint16_t)(p->vmadd + vmain_inc());
 			}
@@ -473,12 +645,8 @@ void ppu_write(uint8_t reg, uint8_t value) {
 		case 0x19: { /* VMDATAH */
 			unsigned a = vram_xlate(p->vmadd);
 
+			ppu_memory_write_begin();
 			p->vram[((a << 1) | 1u) & 0xFFFFu] = value;
-			s_vram_gen++;
-			if ((s_vram_gen & 0xFFFFu) == 0u) {
-				s_vram_gen = 1u;
-				memset(s_bg_cache_tags, 0, 2048);
-			}
 			if (p->vmain & 0x80u) {
 				p->vmadd = (uint16_t)(p->vmadd + vmain_inc());
 			}
@@ -544,6 +712,7 @@ void ppu_write(uint8_t reg, uint8_t value) {
 			}
 			p->cg_flip = 0;
 			idx = p->cgadd;
+			ppu_memory_write_begin();
 			p->cgram[idx] = (uint16_t)(((value & 0x7Fu) << 8) | s_cg_lsb);
 			s_cgram_out[idx] = (uint16_t)(p->cgram[idx] | 0x8000u);
 			s_cgram_gen++;
@@ -845,7 +1014,7 @@ static const uint16_t s_zero_line[256];
 /* Background layer renderer                                               */
 /* ---------------------------------------------------------------------- */
 
-static SNES_NOINLINE void render_bg_generic(int l, int line, int mode, int bpp, int hires, int offset_mode, const uint8_t* prio_tab) {
+static void render_bg_generic(int l, int line, int mode, int bpp, int hires, int offset_mode, const uint8_t* prio_tab) {
 	SnesPpu* p = &g_snes.ppu;
 	uint16_t* out = s_lay[l] + PPU_LAY_DATA;
 	int tile_size = (p->bgmode >> (4 + l)) & 1;
@@ -1075,10 +1244,6 @@ static void render_bg(int l, int line, int mode, int bpp, int hires, int offset_
 		pr.pal_base = (mode == 0) ? (uint32_t)(l << 5) : 0u;
 		pr.tab_msb = (uint32_t)(uintptr_t)s_spread_msb;
 		pr.bpp = (uint32_t)bpp;
-		pr.cache_tags = (uint32_t)(uintptr_t)s_bg_cache_tags;
-		pr.cache_tokens = (uint32_t)(uintptr_t)s_bg_cache_tokens;
-		pr.cache_flags = (uint32_t)(uintptr_t)s_bg_cache_flags;
-		pr.cache_gen = s_vram_gen & 0xFFFFu;
 		ppu_render_bg_ee(&pr);
 		return;
 	}

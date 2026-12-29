@@ -399,6 +399,12 @@ void ppu_reset(void);
 /* Refreshes the scratchpad tables at the start of every frame. */
 void ppu_frame_begin(void);
 
+/* Defers visible line rendering to VBlank so CPU/SPU and PPU working sets
+ * do not thrash each other's caches across scanlines. */
+void ppu_defer_begin_frame(void);
+void ppu_line_begin(int line);
+void ppu_defer_vblank(void);
+
 /* reg: 0x00-0x3F maps to $2100-$213F. */
 void ppu_write(uint8_t reg, uint8_t value);
 uint8_t ppu_read(uint8_t reg);

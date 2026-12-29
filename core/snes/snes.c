@@ -958,15 +958,28 @@ static void snes_run_scanline(uint32_t line) {
 	g_snes.line = line;
 
 	/* The PPU renders scanline N from the register state left by scanline
-	 * N-1, so a visible line is drawn as soon as it begins. */
+	 * N-1, so a visible line captures its register state as soon as it
+	 * begins; with no mid-frame VRAM/OAM/CGRAM writes the actual rendering
+	 * is batched at the start of VBlank (ppu_defer_vblank) so the CPU/APU
+	 * and PPU caches are not thrashed on every scanline. */
 	if (line >= 1 && line <= SNES_VISIBLE_H && g_snes.fb) {
 		if (snes_prof_on) {
 			uint32_t t0 = snes_core_cycles();
 
-			ppu_render_line((int)(line - 1));
+			ppu_line_begin((int)(line - 1));
 			snes_prof_ppu += snes_core_cycles() - t0;
 		} else {
-			ppu_render_line((int)(line - 1));
+			ppu_line_begin((int)(line - 1));
+		}
+	}
+	if (line == SNES_VBLANK_LINE && g_snes.fb) {
+		if (snes_prof_on) {
+			uint32_t t0 = snes_core_cycles();
+
+			ppu_defer_vblank();
+			snes_prof_ppu += snes_core_cycles() - t0;
+		} else {
+			ppu_defer_vblank();
 		}
 	}
 
@@ -1026,6 +1039,7 @@ void snes_run_frame(uint16_t* framebuffer, int stride) {
 	g_snes.fb = framebuffer;
 	g_snes.fb_stride = stride;
 	ppu_frame_begin();
+	ppu_defer_begin_frame();
 
 	for (line = 0; line < SNES_LINES_PER_FRAME; line++) {
 		snes_run_scanline(line);
