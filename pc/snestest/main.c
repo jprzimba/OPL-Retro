@@ -145,6 +145,7 @@ static void print_state(int frame) {
 	printf("f=%4d pc=%02X:%04X p=%02X sp=%04X dp=%04X | inidisp=%02X bgmode=%02X tm=%02X ts=%02X "
 	       "nmitimen=%02X hdma=%02X vmadd=%04X cgadd=%02X oamadd=%04X line=%u joy=%04X ring=%u/%u spc=%04X\n",
 	       frame, g_snes.cpu.pbr, g_snes.cpu.pc, g_snes.cpu.p, g_snes.cpu.s, g_snes.cpu.dp, g_snes.ppu.inidisp, g_snes.ppu.bgmode, g_snes.ppu.tm, g_snes.ppu.ts, g_snes.nmitimen, g_snes.hdma_enable, g_snes.ppu.vmadd, g_snes.ppu.cgadd, g_snes.ppu.oamadd, g_snes.line, g_snes.joy[0], g_snes.apu.ring_r, g_snes.apu.ring_w, g_snes.apu.pc);
+	printf("   cfg tm=%02X ts=%02X tmw=%02X tsw=%02X bgsc=%02X,%02X,%02X,%02X nba=%02X,%02X w12=%02X w34=%02X wob=%02X wh=%02X,%02X,%02X,%02X wlog=%02X,%02X cgw=%02X cgad=%02X setini=%02X inidisp=%02X obsel=%02X bg3p=%d mos=%02X hdmad=%02X,%02X,%02X,%02X,%02X,%02X,%02X,%02X\n", g_snes.ppu.tm, g_snes.ppu.ts, g_snes.ppu.tmw, g_snes.ppu.tsw, g_snes.ppu.bg_sc[0], g_snes.ppu.bg_sc[1], g_snes.ppu.bg_sc[2], g_snes.ppu.bg_sc[3], g_snes.ppu.bg_nba[0], g_snes.ppu.bg_nba[1], g_snes.ppu.w12sel, g_snes.ppu.w34sel, g_snes.ppu.wobjsel, g_snes.ppu.wh0, g_snes.ppu.wh1, g_snes.ppu.wh2, g_snes.ppu.wh3, g_snes.ppu.wbglog, g_snes.ppu.wobjlog, g_snes.ppu.cgwsel, g_snes.ppu.cgadsub, g_snes.ppu.setini, g_snes.ppu.inidisp, g_snes.ppu.obsel, (int)g_snes.ppu.bg3_priority, g_snes.ppu.mosaic, g_snes.dmap[0], g_snes.dmap[1], g_snes.dmap[2], g_snes.dmap[3], g_snes.dmap[4], g_snes.dmap[5], g_snes.dmap[6], g_snes.dmap[7]);
 }
 
 static void wav_open(const char* path) {
@@ -162,11 +163,18 @@ static void wav_open(const char* path) {
 	hdr[16] = 16; /* fmt chunk size */
 	hdr[20] = 1; /* PCM */
 	hdr[22] = 2; /* stereo */
-	hdr[24] = 0x00; /* byte rate 192000 */
-	hdr[25] = 0xEE;
-	hdr[26] = 0x02;
-	hdr[28] = 4; /* block align */
-	hdr[30] = 16; /* bits per sample */
+	hdr[24] = 0x80; /* sample rate 48000 = 0x0000BB80 */
+	hdr[25] = 0xBB;
+	hdr[26] = 0x00;
+	hdr[27] = 0x00;
+	hdr[28] = 0x00; /* byte rate 192000 = 0x0002EE00 */
+	hdr[29] = 0xEE;
+	hdr[30] = 0x02;
+	hdr[31] = 0x00;
+	hdr[32] = 4; /* block align */
+	hdr[33] = 0x00;
+	hdr[34] = 16; /* bits per sample */
+	hdr[35] = 0x00;
 	memcpy(hdr + 36, "data", 4);
 	fwrite(hdr, 1, 44, s_wav);
 }

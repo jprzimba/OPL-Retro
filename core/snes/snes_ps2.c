@@ -580,7 +580,7 @@ static void snes_update_input(void) {
 	if (getKeyPressed(KEY_START)) {
 		pad |= SNES_PAD_START;
 	}
-	if (getKeyPressed(KEY_R2)) {
+	if (getKeyPressed(KEY_SELECT)) {
 		pad |= SNES_PAD_SELECT;
 	}
 
@@ -760,7 +760,7 @@ static SNES_PS2_NOINLINE void snes_draw_diagnostics(uint16_t* fb, int fb_width, 
 	snes_fb_text(fb, fb_width, 4, y, max_x, line, fg);
 	y += line_height;
 
-	snes_fb_text(fb, fb_width, 4, y, max_x, "SELECT:diag START+SELECT:exit", fg);
+	snes_fb_text(fb, fb_width, 4, y, max_x, "R2:diag START+SELECT:exit", fg);
 }
 
 /* Playback-stage gain so SNES output sits in the same loudness range as
@@ -903,7 +903,7 @@ int snes_run(const char* rom_path) {
 			break;
 		}
 
-		if (getKeyOn(KEY_SELECT)) {
+		if (getKeyOn(KEY_R2)) {
 			diag_visible = !diag_visible;
 		}
 

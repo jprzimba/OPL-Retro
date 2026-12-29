@@ -54,13 +54,17 @@ static unsigned s_oam_addr;
 static uint8_t s_bright[16][32];
 static int s_bright_ready;
 
-/* per-line renderer state */
-static uint16_t s_lay_color[5][256]; /* 0-3 = BG1-4, 4 = OBJ           */
-static uint8_t s_lay_idx[5][256]; /* palette index, 0 = transparent  */
-static uint8_t s_lay_prio[5][256]; /* priority level, 0 = none        */
-static uint8_t s_lay_grp[5][256]; /* palette group (direct colour)   */
-static uint8_t s_w1[256], s_w2[256]; /* window 1/2 inside flags         */
+/* per-line renderer state (tokens: see the Background layer renderer) */
+static SNES_ALIGN16 uint16_t s_lay[5][256]; /* 0-3 = BG1-4, 4 = OBJ           */
+static uint8_t s_w1[256], s_w2[256]; /* window 1/2 inside flags         *//* cached window signature: windows only need rebuilding when WH0-WH3 or
+ * the window/math selection registers change */
+static uint32_t s_win_sig0 = 0xFFFFFFFFu, s_win_sig1 = 0xFFFFFFFFu, s_win_sig2 = 0xFFFFFFFFu;
+
 static uint8_t s_wc[256]; /* colour-math window test         */
+/* CGRAM values with the BGR555 output bit already set */
+static SNES_ALIGN16 uint16_t s_cgram_out[256];
+/* masked copy of a layer windowed on only one of the two screens */
+static uint16_t s_mlay[5][256];
 
 /* ---------------------------------------------------------------------- */
 /* Small helpers                                                           */
@@ -79,10 +83,10 @@ static void build_bright(void) {
 }
 
 /* VRAM is 64 KB = 0x8000 words; little-endian words. */
-static uint16_t vram_word(unsigned w) {
-	unsigned b = (w & 0x7FFFu) << 1;
+static SNES_ALWAYSINLINE uint16_t vram_word(unsigned w) {
+	const uint8_t* p = g_snes.ppu.vram + ((w & 0x7FFFu) << 1);
 
-	return (uint16_t)(g_snes.ppu.vram[b] | (g_snes.ppu.vram[b + 1] << 8));
+	return (uint16_t)(p[0] | ((uint16_t)p[1] << 8));
 }
 
 /* VMAIN bits 3-2: word address translation for bitmap formats. */
@@ -142,12 +146,12 @@ static int m7_clip(int n) {
 }
 
 /* Direct colour for 256-colour BGs (bsnes Screen::directColor). */
-static uint16_t direct_colour(unsigned palette, unsigned grp) {
+static SNES_ALWAYSINLINE uint16_t direct_colour(unsigned palette, unsigned grp) {
 	return (uint16_t)(((palette << 7) & 0x6000u) + ((grp << 10) & 0x1000u) + ((palette << 4) & 0x0380u) + ((grp << 5) & 0x0040u) + ((palette << 2) & 0x001Cu) + ((grp << 1) & 0x0002u));
 }
 
 /* Saturating colour-math blend (bsnes Screen::blend). */
-static uint16_t blend_c(uint32_t x, uint32_t y, int subtract, int halve) {
+static SNES_ALWAYSINLINE uint16_t blend_c(uint32_t x, uint32_t y, int subtract, int halve) {
 	uint32_t r;
 
 	if (!subtract) {
@@ -169,29 +173,6 @@ static uint16_t blend_c(uint32_t x, uint32_t y, int subtract, int halve) {
 		}
 	}
 	return (uint16_t)(r & 0x7FFFu);
-}
-
-/* Window logic (bsnes Window::test). one/two are the raw inside flags. */
-static int win_test(int one_en, int one_inv, int two_en, int two_inv, int mask, int one, int two) {
-	int a = one ^ one_inv;
-	int b = two ^ two_inv;
-
-	if (!one_en) {
-		return two_en ? b : 0;
-	}
-	if (!two_en) {
-		return a;
-	}
-	if (mask == 0) {
-		return a | b;
-	}
-	if (mask == 1) {
-		return a & b;
-	}
-	if (mask == 2) {
-		return a ^ b;
-	}
-	return (a ^ b) ^ 1; /* mask 3: XNOR */
 }
 
 /* CGWSEL clip masks: {never clip, clip inside, clip outside, always}. */
@@ -219,6 +200,9 @@ void ppu_reset(void) {
 	s_fix_b = 0;
 	s_oam_addr = 0;
 	build_bright();
+	for (unsigned ci = 0; ci < 256; ci++) {
+		s_cgram_out[ci] = 0x8000u;
+	}
 	/* g_snes.fb is intentionally left untouched */
 }
 
@@ -411,6 +395,7 @@ void ppu_write(uint8_t reg, uint8_t value) {
 			}
 			p->cg_flip = 0;
 			p->cgram[p->cgadd] = (uint16_t)(((value & 0x7Fu) << 8) | s_cg_lsb);
+			s_cgram_out[p->cgadd] = (uint16_t)(p->cgram[p->cgadd] | 0x8000u);
 			p->cgadd++;
 			return;
 
@@ -655,24 +640,50 @@ static const uint8_t s_obj_h[2][8] = {
 };
 
 /* ---------------------------------------------------------------------- */
+/* Nibble expansion tables used by the tile decoders                       */
+/* ---------------------------------------------------------------------- */
+
+/* s_nib_lsb[b]: 8 four-bit slots, slot j = bit j of b.
+ * s_nib_msb[b]: 8 four-bit slots, slot j = bit (7 - j) of b. */
+static uint32_t s_nib_lsb[256];
+static uint32_t s_nib_msb[256];
+static uint8_t s_nib_ready;
+
+static void build_nibbles(void) {
+	int b, j;
+
+	for (b = 0; b < 256; b++) {
+		uint32_t lsb = 0, msb = 0;
+
+		for (j = 0; j < 8; j++) {
+			lsb |= (uint32_t)((b >> j) & 1) << (j * 4);
+			msb |= (uint32_t)((b >> (7 - j)) & 1) << (j * 4);
+		}
+		s_nib_lsb[b] = lsb;
+		s_nib_msb[b] = msb;
+	}
+	s_nib_ready = 1;
+}
+
+/* Zero lines used to pad the unrolled compositor's layer pointer lists. */
+static const uint16_t s_zero_line[256];
+
+/* ---------------------------------------------------------------------- */
 /* Background layer renderer                                               */
 /* ---------------------------------------------------------------------- */
 
 static void render_bg(int l, int line, int mode, int bpp, int hires, int offset_mode, const uint8_t* prio_tab) {
 	SnesPpu* p = &g_snes.ppu;
-	uint16_t* color = s_lay_color[l];
-	uint8_t* idx = s_lay_idx[l];
-	uint8_t* prio_a = s_lay_prio[l];
-	uint8_t* grp_a = s_lay_grp[l];
+	uint16_t* out = s_lay[l];
 	int tile_size = (p->bgmode >> (4 + l)) & 1;
 	int map_size = p->bg_sc[l] & 3;
 	unsigned map_base = (unsigned)(p->bg_sc[l] >> 2) << 10;
 	unsigned char_base = (unsigned)((l & 1) ? (p->bg_nba[l >> 1] >> 4)
 	                                        : (p->bg_nba[l >> 1] & 0x0F))
 		<< 12;
-	int hofs = p->bg_hofs[l];
-	int vofs = p->bg_vofs[l];
-	unsigned hsize = (unsigned)(hires ? 512 : 256) << tile_size << (map_size & 1);
+	unsigned hofs = p->bg_hofs[l];
+	unsigned vofs = p->bg_vofs[l];
+	unsigned hsize = 256u << tile_size << (map_size & 1);
 	unsigned vsize = 256u << tile_size << ((map_size >> 1) & 1);
 	unsigned hmask = hsize - 1u;
 	unsigned vmask = vsize - 1u;
@@ -683,167 +694,315 @@ static void render_bg(int l, int line, int mode, int bpp, int hires, int offset_
 	int k = 3 + (bpp == 2 ? 0 : (bpp == 4 ? 1 : 2));
 	int grp_shift = (bpp == 2) ? 2 : 4;
 	int pal_base = (mode == 0) ? (l << 5) : 0;
-	int mosaic = (p->mosaic >> l) & 1;
 	int msize = ((p->mosaic >> 4) & 15) + 1;
-	int hofs_eff = hires ? (hofs << 1) : hofs;
+	int mosaic = ((p->mosaic >> l) & 1) && (msize > 1);
+	int hofs_eff = hires ? (int)(hofs << 1) : (int)hofs;
 	int vline = line + 1; /* SNES visible line = vcounter - 1 */
 	int x;
 
-	/* per-tile cache: voff is constant per line unless offset-per-tile */
-	unsigned last_ckey = 0xFFFFFFFFu, last_voff = 0xFFFFFFFFu;
-	unsigned c_char = 0;
-	int c_hflip = 0;
-	uint8_t c_prio = 0, c_grp = 0;
-	uint16_t c_p01 = 0, c_p23 = 0, c_p45 = 0, c_p67 = 0;
+	/* Fast path: plain 256-pixel line without mosaic or offset-per-tile.
+	 * Walks 8-pixel tile spans; tilemap/char lookups happen once per tile
+	 * and the pixel decode uses nibble expansion tables. */
+	if (!hires && !offset_mode && !mosaic) {
+		unsigned voff = ((unsigned)vofs + (unsigned)vline) & vmask;
+		int voff8 = (int)(voff & 8u);
+		int vrow = (int)(voff & 7u);
+		int vtile = (int)(voff >> vtiles);
+		int vt_hi = (vtile & 0x20) ? (int)vscreen : 0;
+		int vt_low = (vtile & 31) << 5;
+		const uint32_t* tab_msb = s_nib_msb;
+		const uint32_t* tab_lsb = s_nib_lsb;
 
-	/* BG3 offset-per-tile (modes 2/4/6) */
-	int off3_hofs = 0, off3_vofs = 0;
-	unsigned off3_base = 0, off3_hmask = 0, off3_vmask = 0;
-	unsigned off3_hscreen = 0, off3_vscreen = 0;
-	int off3_htiles = 3, off3_vtiles = 3;
-	int off_last_key = -1;
-	uint16_t off_he = 0, off_ve = 0;
-
-	if (mosaic) {
-		vline = (line / msize) * msize + 1;
-	}
-
-	if (offset_mode) {
-		int m3 = p->bg_sc[2] & 3;
-
-		off3_hofs = p->bg_hofs[2];
-		off3_vofs = p->bg_vofs[2];
-		off3_base = (unsigned)(p->bg_sc[2] >> 2) << 10;
-		/* the BG3 offset fetch runs in 256-pixel space even in hires */
-		off3_hmask = (256u << ((p->bgmode >> 6) & 1) << (m3 & 1)) - 1u;
-		off3_vmask = (256u << ((p->bgmode >> 6) & 1) << ((m3 >> 1) & 1)) - 1u;
-		off3_hscreen = (m3 & 1) ? (32u << 5) : 0u;
-		off3_vscreen = ((m3 >> 1) & 1) ? (32u << (5 + (m3 & 1))) : 0u;
-		off3_htiles = hires ? 3 : 3 + ((p->bgmode >> 6) & 1);
-		off3_vtiles = 3 + ((p->bgmode >> 6) & 1);
-	}
-
-	for (x = 0; x < 256; x++) {
-		int sx = mosaic ? x - (x % msize) : x;
-		int px_h = hires ? (sx << 1) : sx;
-		int lx = hofs_eff + px_h;
-		int ly = vofs + vline;
-		unsigned hoff, voff, ckey;
-
-		if (offset_mode) {
-			int key = sx + (off3_hofs & ~7);
-
-			if (key != off_last_key) {
-				unsigned hh = (unsigned)key & off3_hmask;
-				unsigned vh = (unsigned)off3_vofs & off3_vmask;
-				unsigned vv = (unsigned)(8 + off3_vofs) & off3_vmask;
-				int ht = (int)(hh >> off3_htiles);
-				int vth = (int)(vh >> off3_vtiles);
-				int vtv = (int)(vv >> off3_vtiles);
-				unsigned eh = (unsigned)((ht & 31) | ((vth & 31) << 5));
-				unsigned ev = (unsigned)((ht & 31) | ((vtv & 31) << 5));
-
-				if (ht & 0x20) {
-					eh += off3_hscreen;
-					ev += off3_hscreen;
-				}
-				if (vth & 0x20) {
-					eh += off3_vscreen;
-				}
-				if (vtv & 0x20) {
-					ev += off3_vscreen;
-				}
-				off_he = vram_word(off3_base + eh);
-				off_ve = (mode != 4) ? vram_word(off3_base + ev) : 0;
-				off_last_key = key;
-			}
-
-			if (mode == 4) {
-				/* one entry carries both H and V (bit15 selects) */
-				if (off_he & (1u << (13 + l))) {
-					if (off_he & 0x8000u) {
-						ly = vline + (int)off_he;
-					} else {
-						lx = px_h + (int)(off_he & ~7u) + (hofs_eff & 7);
-					}
-				}
-			} else {
-				if (off_he & (1u << (13 + l))) {
-					lx = px_h + (int)(off_he & ~7u) + (hofs_eff & 7);
-				}
-				if (off_ve & (1u << (13 + l))) {
-					ly = vline + (int)off_ve;
-				}
-			}
-		}
-
-		hoff = (unsigned)lx & hmask;
-		voff = (unsigned)ly & vmask;
-		ckey = hoff >> 3;
-
-		if (ckey != last_ckey || voff != last_voff) {
-			int htile = (int)(hoff >> htiles);
-			int vtile = (int)(voff >> vtiles);
-			unsigned ent = (unsigned)((htile & 31) | ((vtile & 31) << 5));
-			unsigned attr;
-			int vflip, row;
-			unsigned wa;
-
-			if (htile & 0x20) {
-				ent += hscreen;
-			}
-			if (vtile & 0x20) {
-				ent += vscreen;
-			}
-			attr = vram_word(map_base + ent);
-			c_char = attr & 0x03FFu;
-			c_prio = prio_tab[(attr >> 13) & 1u];
-			c_hflip = (int)((attr >> 14) & 1u);
-			vflip = (int)((attr >> 15) & 1u);
-			c_grp = (uint8_t)((attr >> 10) & 7u);
-
-			/* sub-tile selection inside 16x16 cells / 16-hires blocks */
-			if (htiles == 4 && ((((hoff & 8u) != 0u) ? 1 : 0) != c_hflip)) {
-				c_char++;
-			}
-			if (vtiles == 4 && ((((voff & 8u) != 0u) ? 1 : 0) != vflip)) {
-				c_char += 16;
-			}
-
-			row = (int)(voff & 7u);
-			if (vflip) {
-				row ^= 7;
-			}
-			wa = (char_base + (c_char << k) + (unsigned)row) & 0x7FFFu;
-			c_p01 = vram_word(wa);
-			c_p23 = (bpp >= 4) ? vram_word(wa + 8u) : 0u;
-			c_p45 = (bpp >= 8) ? vram_word(wa + 16u) : 0u;
-			c_p67 = (bpp >= 8) ? vram_word(wa + 24u) : 0u;
-			last_ckey = ckey;
-			last_voff = voff;
+		if (!s_nib_ready) {
+			build_nibbles();
 		}
 
 		{
-			int sh = c_hflip ? (int)(hoff & 7u) : 7 - (int)(hoff & 7u);
-			unsigned cv = ((c_p01 >> sh) & 1u) | (((c_p01 >> (sh + 8)) & 1u) << 1);
-			unsigned ci;
+			unsigned hoff = hofs & hmask;
+			int vhalf = (voff8 != 0);
+			int hwrap = hscreen ? 1024 : 0;
 
-			if (bpp >= 4) {
-				cv |= (((c_p23 >> sh) & 1u) << 2) | (((c_p23 >> (sh + 8)) & 1u) << 3);
+			x = 0;
+			while (x < 256) {
+				int bit0 = (int)(hoff & 7u);
+				int n = 8 - bit0;
+				int htile = (int)(hoff >> htiles);
+				unsigned ent, attr, c_char, pal, wa;
+				int c_prio, c_hflip, vflip, row, j;
+				unsigned grp;
+				uint16_t p01, p23, p45, p67, tbase;
+				const uint32_t* tab;
+				uint16_t* dst = out + x;
+
+				if (n > 256 - x) {
+					n = 256 - x;
+				}
+
+				ent = (unsigned)((htile & 31) | vt_low);
+				if (hwrap) {
+					ent += (unsigned)((htile & 0x20) << 5);
+				}
+				ent += (unsigned)vt_hi;
+				attr = vram_word(map_base + ent);
+				c_char = attr & 0x03FFu;
+				c_prio = prio_tab[(attr >> 13) & 1u];
+				c_hflip = (int)((attr >> 14) & 1u);
+				vflip = (int)((attr >> 15) & 1u);
+				grp = (attr >> 10) & 7u;
+
+				if (tile_size) {
+					c_char += (unsigned)(c_hflip != (int)((hoff >> 3) & 1u));
+					c_char += (unsigned)(vflip != vhalf) << 4;
+				}
+				row = vrow ^ (vflip * 7);
+				wa = (char_base + (c_char << k) + (unsigned)row) & 0x7FFFu;
+				p01 = vram_word(wa);
+				p23 = (bpp >= 4) ? vram_word(wa + 8u) : 0u;
+				p45 = (bpp >= 8) ? vram_word(wa + 16u) : 0u;
+				p67 = (bpp >= 8) ? vram_word(wa + 24u) : 0u;
+
+				if (bit0) {
+					/* only the first or last chunk of a line can be
+					 * misaligned with the tile grid */
+					if (!c_hflip) {
+						int lo = ((p01 & 0xFF) << bit0) & 0xFF;
+						int hi = ((p01 >> 8) << bit0) & 0xFF;
+
+						p01 = (uint16_t)(lo | (hi << 8));
+						if (bpp >= 4) {
+							lo = ((p23 & 0xFF) << bit0) & 0xFF;
+							hi = ((p23 >> 8) << bit0) & 0xFF;
+							p23 = (uint16_t)(lo | (hi << 8));
+						}
+						if (bpp >= 8) {
+							lo = ((p45 & 0xFF) << bit0) & 0xFF;
+							hi = ((p45 >> 8) << bit0) & 0xFF;
+							p45 = (uint16_t)(lo | (hi << 8));
+							lo = ((p67 & 0xFF) << bit0) & 0xFF;
+							hi = ((p67 >> 8) << bit0) & 0xFF;
+							p67 = (uint16_t)(lo | (hi << 8));
+						}
+					} else {
+						p01 = (uint16_t)(((p01 & 0xFF) >> bit0) | (((p01 >> 8) >> bit0) << 8));
+						if (bpp >= 4) {
+							p23 = (uint16_t)(((p23 & 0xFF) >> bit0) | (((p23 >> 8) >> bit0) << 8));
+						}
+						if (bpp >= 8) {
+							p45 = (uint16_t)(((p45 & 0xFF) >> bit0) | (((p45 >> 8) >> bit0) << 8));
+							p67 = (uint16_t)(((p67 & 0xFF) >> bit0) | (((p67 >> 8) >> bit0) << 8));
+						}
+					}
+				}
+				tab = c_hflip ? tab_lsb : tab_msb;
+
+				if (bpp == 8) {
+					tbase = (uint16_t)((c_prio << 12) | ((unsigned)grp << 8) | 0x800u);
+					{
+						uint32_t nib = tab[p01 & 255] | (tab[p01 >> 8] << 1) | (tab[p23 & 255] << 2) | (tab[p23 >> 8] << 3);
+						uint32_t nib2 = tab[p45 & 255] | (tab[p45 >> 8] << 1) | (tab[p67 & 255] << 2) | (tab[p67 >> 8] << 3);
+
+						for (j = 0; j < n; j++) {
+							unsigned cv = (nib & 15u) | ((nib2 & 15u) << 4);
+
+							nib >>= 4;
+							nib2 >>= 4;
+							dst[j] = (uint16_t)((tbase | cv) & (0u - (uint32_t)(cv != 0)));
+						}
+					}
+				} else {
+					uint32_t nib;
+
+					pal = (unsigned)pal_base + (grp << grp_shift);
+					tbase = (uint16_t)((c_prio << 12) | pal);
+					if (bpp == 4) {
+						nib = tab[p01 & 255] | (tab[p01 >> 8] << 1) | (tab[p23 & 255] << 2) | (tab[p23 >> 8] << 3);
+					} else {
+						nib = tab[p01 & 255] | (tab[p01 >> 8] << 1);
+					}
+					j = 0;
+					if ((x & 1) && n > 0) {
+						unsigned cv = nib & 15u;
+
+						dst[0] = (uint16_t)((tbase + cv) & (0u - (uint32_t)(cv != 0)));
+						j = 1;
+					}
+					for (; j + 1 < n; j += 2) {
+						unsigned b = (nib >> (j * 4)) & 0xFFu;
+						unsigned c0 = b & 15u;
+						unsigned c1 = b >> 4;
+						uint32_t w0 = (tbase + c0) & (0u - (uint32_t)(c0 != 0));
+						uint32_t w1 = (tbase + c1) & (0u - (uint32_t)(c1 != 0));
+
+						*((uint32_t*)(void*)(dst + j)) = w0 | (w1 << 16);
+					}
+					if (j < n) {
+						unsigned cv = (nib >> (j * 4)) & 15u;
+
+						dst[j] = (uint16_t)((tbase + cv) & (0u - (uint32_t)(cv != 0)));
+					}
+				}
+				x += n;
+				hoff = (hoff + (unsigned)n) & hmask;
 			}
-			if (bpp >= 8) {
-				cv |= (((c_p45 >> sh) & 1u) << 4) | (((c_p45 >> (sh + 8)) & 1u) << 5) | (((c_p67 >> sh) & 1u) << 6) | (((c_p67 >> (sh + 8)) & 1u) << 7);
+		}
+		return;
+	}
+
+	/* Generic path: hires, offset-per-tile or mosaic. */
+	{
+		/* per-tile cache: voff is constant per line unless offset-per-tile */
+		unsigned last_ckey = 0xFFFFFFFFu, last_voff = 0xFFFFFFFFu;
+		unsigned c_char = 0;
+		int c_hflip = 0;
+		uint8_t c_prio = 0, c_grp = 0;
+		uint16_t c_p01 = 0, c_p23 = 0, c_p45 = 0, c_p67 = 0;
+
+		/* BG3 offset-per-tile (modes 2/4/6) */
+		int off3_hofs = 0, off3_vofs = 0;
+		unsigned off3_base = 0, off3_hmask = 0, off3_vmask = 0;
+		unsigned off3_hscreen = 0, off3_vscreen = 0;
+		int off3_htiles = 3, off3_vtiles = 3;
+		int off_last_key = -1;
+		uint16_t off_he = 0, off_ve = 0;
+
+		if (mosaic) {
+			vline = (line / msize) * msize + 1;
+		}
+
+		if (offset_mode) {
+			int m3 = p->bg_sc[2] & 3;
+
+			off3_hofs = p->bg_hofs[2];
+			off3_vofs = p->bg_vofs[2];
+			off3_base = (unsigned)(p->bg_sc[2] >> 2) << 10;
+			/* the BG3 offset fetch runs in 256-pixel space even in hires */
+			off3_hmask = (256u << ((p->bgmode >> 6) & 1) << (m3 & 1)) - 1u;
+			off3_vmask = (256u << ((p->bgmode >> 6) & 1) << ((m3 >> 1) & 1)) - 1u;
+			off3_hscreen = (m3 & 1) ? (32u << 5) : 0u;
+			off3_vscreen = ((m3 >> 1) & 1) ? (32u << (5 + (m3 & 1))) : 0u;
+			off3_htiles = hires ? 3 : 3 + ((p->bgmode >> 6) & 1);
+			off3_vtiles = 3 + ((p->bgmode >> 6) & 1);
+		}
+
+		for (x = 0; x < 256; x++) {
+			int sx = mosaic ? x - (x % msize) : x;
+			int px_h = hires ? (sx << 1) : sx;
+			int lx = hofs_eff + px_h;
+			int ly = (int)vofs + vline;
+			unsigned hoff, voff, ckey;
+
+			if (offset_mode) {
+				int key = sx + (off3_hofs & ~7);
+
+				if (key != off_last_key) {
+					unsigned hh = (unsigned)key & off3_hmask;
+					unsigned vh = (unsigned)off3_vofs & off3_vmask;
+					unsigned vv = (unsigned)(8 + off3_vofs) & off3_vmask;
+					int ht = (int)(hh >> off3_htiles);
+					int vth = (int)(vh >> off3_vtiles);
+					int vtv = (int)(vv >> off3_vtiles);
+					unsigned eh = (unsigned)((ht & 31) | ((vth & 31) << 5));
+					unsigned ev = (unsigned)((ht & 31) | ((vtv & 31) << 5));
+
+					if (ht & 0x20) {
+						eh += off3_hscreen;
+						ev += off3_hscreen;
+					}
+					if (vth & 0x20) {
+						eh += off3_vscreen;
+					}
+					if (vtv & 0x20) {
+						ev += off3_vscreen;
+					}
+					off_he = vram_word(off3_base + eh);
+					off_ve = (mode != 4) ? vram_word(off3_base + ev) : 0;
+					off_last_key = key;
+				}
+
+				if (mode == 4) {
+					/* one entry carries both H and V (bit15 selects) */
+					if (off_he & (1u << (13 + l))) {
+						if (off_he & 0x8000u) {
+							ly = vline + (int)off_he;
+						} else {
+							lx = px_h + (int)(off_he & ~7u) + (hofs_eff & 7);
+						}
+					}
+				} else {
+					if (off_he & (1u << (13 + l))) {
+						lx = px_h + (int)(off_he & ~7u) + (hofs_eff & 7);
+					}
+					if (off_ve & (1u << (13 + l))) {
+						ly = vline + (int)off_ve;
+					}
+				}
 			}
-			if (!cv) {
-				idx[x] = 0;
-				continue;
+
+			hoff = (unsigned)lx & hmask;
+			voff = (unsigned)ly & vmask;
+			ckey = hoff >> 3;
+
+			if (ckey != last_ckey || voff != last_voff) {
+				int htile = (int)(hoff >> htiles);
+				int vtile = (int)(voff >> vtiles);
+				unsigned ent = (unsigned)((htile & 31) | ((vtile & 31) << 5));
+				unsigned attr;
+				int vflip, row;
+				unsigned wa;
+
+				if (htile & 0x20) {
+					ent += hscreen;
+				}
+				if (vtile & 0x20) {
+					ent += vscreen;
+				}
+				attr = vram_word(map_base + ent);
+				c_char = attr & 0x03FFu;
+				c_prio = prio_tab[(attr >> 13) & 1u];
+				c_hflip = (int)((attr >> 14) & 1u);
+				vflip = (int)((attr >> 15) & 1u);
+				c_grp = (uint8_t)((attr >> 10) & 7u);
+
+				/* sub-tile selection inside 16x16 cells / 16-hires blocks */
+				if (htiles == 4 && ((((hoff & 8u) != 0u) ? 1 : 0) != c_hflip)) {
+					c_char++;
+				}
+				if (vtiles == 4 && ((((voff & 8u) != 0u) ? 1 : 0) != vflip)) {
+					c_char += 16;
+				}
+
+				row = (int)(voff & 7u);
+				if (vflip) {
+					row ^= 7;
+				}
+				wa = (char_base + (c_char << k) + (unsigned)row) & 0x7FFFu;
+				c_p01 = vram_word(wa);
+				c_p23 = (bpp >= 4) ? vram_word(wa + 8u) : 0u;
+				c_p45 = (bpp >= 8) ? vram_word(wa + 16u) : 0u;
+				c_p67 = (bpp >= 8) ? vram_word(wa + 24u) : 0u;
+				last_ckey = ckey;
+				last_voff = voff;
 			}
-			/* 256-colour BGs ignore the palette group */
-			ci = (unsigned)pal_base + (bpp == 8 ? 0u : ((unsigned)c_grp << grp_shift)) + cv;
-			idx[x] = (uint8_t)ci;
-			color[x] = p->cgram[ci & 0xFFu];
-			prio_a[x] = c_prio;
-			grp_a[x] = c_grp;
+
+			{
+				int sh = c_hflip ? (int)(hoff & 7u) : 7 - (int)(hoff & 7u);
+				unsigned cv = ((c_p01 >> sh) & 1u) | (((c_p01 >> (sh + 8)) & 1u) << 1);
+				unsigned ci;
+
+				if (bpp >= 4) {
+					cv |= (((c_p23 >> sh) & 1u) << 2) | (((c_p23 >> (sh + 8)) & 1u) << 3);
+				}
+				if (bpp >= 8) {
+					cv |= (((c_p45 >> sh) & 1u) << 4) | (((c_p45 >> (sh + 8)) & 1u) << 5) | (((c_p67 >> sh) & 1u) << 6) | (((c_p67 >> (sh + 8)) & 1u) << 7);
+				}
+				if (!cv) {
+					out[x] = 0;
+					continue;
+				}
+				/* 256-colour BGs ignore the palette group for the index */
+				ci = (unsigned)pal_base + (bpp == 8 ? 0u : ((unsigned)c_grp << grp_shift)) + cv;
+				out[x] = (uint16_t)((c_prio << 12) | (bpp == 8 ? (((unsigned)c_grp << 8) | 0x800u) : 0u) | (ci & 0xFFu));
+			}
 		}
 	}
 }
@@ -854,10 +1013,7 @@ static void render_bg(int l, int line, int mode, int bpp, int hires, int offset_
 
 static void render_mode7(int line, int which, uint8_t prio_bg1) {
 	SnesPpu* p = &g_snes.ppu;
-	uint16_t* color = s_lay_color[which];
-	uint8_t* idx = s_lay_idx[which];
-	uint8_t* prio_a = s_lay_prio[which];
-	uint8_t* grp_a = s_lay_grp[which];
+	uint16_t* out = s_lay[which];
 	int a = (int)(int16_t)p->m7a;
 	int b = (int)(int16_t)p->m7b;
 	int c = (int)(int16_t)p->m7c;
@@ -909,21 +1065,17 @@ static void render_mode7(int line, int which, uint8_t prio_bg1) {
 		if (which == 1) {
 			/* BG2 (EXTBG): bit7 of the colour selects the priority */
 			if (!(colour & 0x7F)) {
-				idx[x] = 0;
+				out[x] = 0;
 				continue;
 			}
-			prio_a[x] = (colour & 0x80) ? 5 : 1;
-			colour &= 0x7F;
+			out[x] = (uint16_t)(((colour & 0x80) ? (5 << 12) : (1 << 12)) | (colour & 0x7Fu));
 		} else {
 			if (!colour) {
-				idx[x] = 0;
+				out[x] = 0;
 				continue;
 			}
-			prio_a[x] = prio_bg1;
+			out[x] = (uint16_t)((prio_bg1 << 12) | 0x800u | (unsigned)(colour & 0xFF));
 		}
-		idx[x] = (uint8_t)colour;
-		color[x] = p->cgram[colour & 0xFFu];
-		grp_a[x] = 0;
 	}
 }
 
@@ -933,7 +1085,7 @@ static void render_mode7(int line, int which, uint8_t prio_bg1) {
 
 static void render_obj(int line, const uint8_t* prio_tab) {
 	SnesPpu* p = &g_snes.ppu;
-	uint8_t* idx = s_lay_idx[4];
+	uint16_t* out = s_lay[4];
 	int base_size = (p->obsel >> 5) & 7;
 	int gap = (p->obsel >> 3) & 3;
 	int tile_base = (p->obsel & 7) << 13;
@@ -942,9 +1094,7 @@ static void render_obj(int line, const uint8_t* prio_tab) {
 	int tiles = 0;
 	int n, i;
 
-	/* the "first opaque sprite wins" pass below must start from a clean
-	 * line, otherwise pixels left by a previous render block updates */
-	memset(idx, 0, 256);
+	memset(out, 0, 256 * sizeof(uint16_t));
 
 	/* evaluation: priority order from the rotation sprite, max 32 */
 	for (n = 0; n < 128 && n_items < 32; n++) {
@@ -984,6 +1134,8 @@ static void render_obj(int line, const uint8_t* prio_tab) {
 		int base = tile_base;
 		int row_blk, tw, tx;
 		int sx0 = x9 & 511;
+		uint16_t tbase = (uint16_t)(prio_tab[(b3 >> 4) & 3] << 12);
+		unsigned pal = 128u + ((unsigned)((b3 >> 1) & 7) << 4);
 
 		if (vflip) {
 			if (w == h) {
@@ -1012,35 +1164,172 @@ static void render_obj(int line, const uint8_t* prio_tab) {
 			int dx = (sx >= 256) ? sx - 512 : sx;
 			int c;
 
-			for (c = 0; c < 8; c++) {
-				int px = dx + c;
-				int sh;
-				unsigned cv, ci;
+			if (!s_nib_ready) {
+				build_nibbles();
+			}
+			{
+				const uint32_t* tab = hflip ? s_nib_lsb : s_nib_msb;
+				uint32_t nib = tab[p01 & 255] | (tab[p01 >> 8] << 1) | (tab[p23 & 255] << 2) | (tab[p23 >> 8] << 3);
 
-				if (px < 0 || px > 255) {
-					continue;
+				if (sx >= 512) {
+					sx = 0;
 				}
-				if (idx[px]) {
-					continue;
+				if (dx >= 0 && dx + 7 < 256) {
+					uint16_t* d2 = out + dx;
+
+					for (c = 0; c < 8; c++) {
+						unsigned cv = nib & 15u;
+
+						nib >>= 4;
+						if (cv && !d2[c]) {
+							d2[c] = (uint16_t)(tbase | (pal + cv));
+						}
+					}
+				} else {
+					for (c = 0; c < 8; c++) {
+						int px = dx + c;
+						unsigned cv = nib & 15u;
+
+						nib >>= 4;
+						if (px >= 0 && px < 256 && cv && !out[px]) {
+							out[px] = (uint16_t)(tbase | (pal + cv));
+						}
+					}
 				}
-				sh = hflip ? c : 7 - c;
-				cv = ((p01 >> sh) & 1u) | (((p01 >> (sh + 8)) & 1u) << 1) | (((p23 >> sh) & 1u) << 2) | (((p23 >> (sh + 8)) & 1u) << 3);
-				if (!cv) {
-					continue;
-				}
-				ci = 128u + ((unsigned)((b3 >> 1) & 7) << 4) + cv;
-				idx[px] = (uint8_t)ci;
-				s_lay_color[4][px] = p->cgram[ci & 0xFFu];
-				s_lay_prio[4][px] = prio_tab[(b3 >> 4) & 3];
-				s_lay_grp[4][px] = 0;
 			}
 		}
 	}
 }
 
 /* ---------------------------------------------------------------------- */
+/* Windows                                                                 */
+/* ---------------------------------------------------------------------- */
+
+static void build_windows(const SnesPpu* p) {
+	int c1en = (p->wobjsel >> 5) & 1, c1iv = (p->wobjsel >> 4) & 1;
+	int c2en = (p->wobjsel >> 7) & 1, c2iv = (p->wobjsel >> 6) & 1;
+	int cmask = (p->wobjlog >> 2) & 3;
+	int x;
+
+	memset(s_w1, 0, 256);
+	if (p->wh0 <= p->wh1) {
+		memset(s_w1 + p->wh0, 1, (size_t)(p->wh1 - p->wh0 + 1));
+	}
+	memset(s_w2, 0, 256);
+	if (p->wh2 <= p->wh3) {
+		memset(s_w2 + p->wh2, 1, (size_t)(p->wh3 - p->wh2 + 1));
+	}
+
+	if (!(c1en | c2en)) {
+		memset(s_wc, 0, 256);
+	} else if (c1en && !c2en) {
+		for (x = 0; x < 256; x++) {
+			s_wc[x] = (uint8_t)(s_w1[x] ^ c1iv);
+		}
+	} else if (!c1en && c2en) {
+		for (x = 0; x < 256; x++) {
+			s_wc[x] = (uint8_t)(s_w2[x] ^ c2iv);
+		}
+	} else {
+		for (x = 0; x < 256; x++) {
+			int a = s_w1[x] ^ c1iv;
+			int b = s_w2[x] ^ c2iv;
+			int v;
+
+			if (cmask == 0) {
+				v = a | b;
+			} else if (cmask == 1) {
+				v = a & b;
+			} else if (cmask == 2) {
+				v = a ^ b;
+			} else {
+				v = (a ^ b) ^ 1;
+			}
+			s_wc[x] = (uint8_t)v;
+		}
+	}
+}
+
+/* Single-window mask (en1 ^ en2): hidden region is a contiguous range.
+ * SNES windows exclude the inside area unless the invert bit is set. */
+static void mask_tokens_single(uint16_t* out, int wh_a, int wh_b, int inv) {
+	int lo, hi;
+
+	if (wh_a > wh_b) {
+		/* empty window: s_w[] is 0 everywhere, hidden = inv */
+		if (inv) {
+			memset(out, 0, 256 * sizeof(uint16_t));
+		}
+		return;
+	}
+	lo = wh_a;
+	hi = wh_b;
+	if (!inv) {
+		/* hidden inside [lo..hi] */
+		memset(out + lo, 0, (size_t)(hi - lo + 1) * sizeof(uint16_t));
+	} else {
+		/* hidden outside [lo..hi] */
+		if (lo > 0) {
+			memset(out, 0, (size_t)lo * sizeof(uint16_t));
+		}
+		if (hi < 255) {
+			memset(out + hi + 1, 0, (size_t)(255 - hi) * sizeof(uint16_t));
+		}
+	}
+}
+
+static void mask_tokens(uint16_t* out, uint8_t sel, uint8_t logic) {
+	int en1 = (sel >> 1) & 1;
+	int iv1 = sel & 1;
+	int en2 = (sel >> 3) & 1;
+	int iv2 = (sel >> 2) & 1;
+	int x;
+
+	if (!en1 && !en2) {
+		return;
+	}
+	if (!en1 && en2) {
+		mask_tokens_single(out, g_snes.ppu.wh2, g_snes.ppu.wh3, iv2);
+		return;
+	}
+	if (en1 && !en2) {
+		mask_tokens_single(out, g_snes.ppu.wh0, g_snes.ppu.wh1, iv1);
+		return;
+	}
+	switch (logic & 3) {
+		case 0:
+			for (x = 0; x < 256; x++) {
+				out[x] &= (uint16_t)(-(int)(!((s_w1[x] ^ iv1) | (s_w2[x] ^ iv2))));
+			}
+			break;
+		case 1:
+			for (x = 0; x < 256; x++) {
+				out[x] &= (uint16_t)(-(int)(!((s_w1[x] ^ iv1) & (s_w2[x] ^ iv2))));
+			}
+			break;
+		case 2:
+			for (x = 0; x < 256; x++) {
+				out[x] &= (uint16_t)(-(int)(!((s_w1[x] ^ iv1) ^ (s_w2[x] ^ iv2))));
+			}
+			break;
+		default:
+			for (x = 0; x < 256; x++) {
+				out[x] &= (uint16_t)(-(int)(((s_w1[x] ^ iv1) ^ (s_w2[x] ^ iv2)) ^ 1));
+			}
+			break;
+	}
+}
+
+/* ---------------------------------------------------------------------- */
 /* Line compositor                                                         */
 /* ---------------------------------------------------------------------- */
+
+static SNES_ALWAYSINLINE uint16_t mix_bright(const uint8_t* bright, uint16_t c) {
+	if (bright == NULL) {
+		return c; /* level 15 */
+	}
+	return (uint16_t)(((uint16_t)bright[(c >> 10) & 31] << 10) | ((uint16_t)bright[(c >> 5) & 31] << 5) | bright[c & 31]);
+}
 
 void ppu_render_line(int line) {
 	SnesPpu* p = &g_snes.ppu;
@@ -1049,7 +1338,13 @@ void ppu_render_line(int line) {
 	uint8_t ok, tm_ok, ts_ok, act;
 	const uint8_t(*bp)[2];
 	const uint8_t* op;
-	int hires;
+	int hires, level;
+	const uint8_t* bright;
+	uint8_t sel_all[5], logic_all[5];
+	int mlayer[4];
+	const uint16_t* mptr[4];
+	const uint16_t* sptr[4];
+	int mn = 0, sn = 0;
 
 	if (line < 0 || line >= SNES_VISIBLE_H || g_snes.fb == NULL) {
 		return;
@@ -1059,14 +1354,15 @@ void ppu_render_line(int line) {
 	}
 
 	dst = g_snes.fb + line * g_snes.fb_stride;
-
-	/* forced blank: black; brightness 0 also yields black via the table */
-	if (p->inidisp & 0x80u) {
+	level = p->inidisp & 15;
+	if ((p->inidisp & 0x80u) || level == 0) {
+		/* forced blank, or brightness 0 which makes every colour black */
 		for (x = 0; x < 256; x++) {
 			dst[x] = 0x8000u;
 		}
 		return;
 	}
+	bright = (level == 15) ? NULL : s_bright[level];
 
 	mode = p->bgmode & 7;
 	extbg = (p->setini >> 6) & 1;
@@ -1082,181 +1378,260 @@ void ppu_render_line(int line) {
 		op = s_obj_prio_m7e;
 	}
 
-	/* ---- window ranges (edge-matched like bsnes Window::run) ---- */
+	/* Need the window flags before rendering: a layer's window can be baked
+	 * into its tokens directly. */
+	for (l = 0; l < 5; l++) {
+		uint8_t sel;
+		int sh;
+
+		if (l < 4) {
+			sel = (l < 2) ? p->w12sel : p->w34sel;
+			sh = (l & 3) << 2;
+		} else {
+			sel = p->wobjsel;
+			sh = 0;
+		}
+		sel_all[l] = (uint8_t)(sel >> sh);
+		logic_all[l] = (l < 4) ? (uint8_t)((p->wbglog >> (l << 1)) & 3) : (uint8_t)(p->wobjlog & 3);
+	}
+	tm_ok = (uint8_t)(p->tm & ok);
+	ts_ok = (uint8_t)(p->ts & ok);
 	{
-		int a1 = 0, st1 = 0, a2 = 0, st2 = 0;
-		int c1en = (p->wobjsel >> 5) & 1, c1iv = (p->wobjsel >> 4) & 1;
-		int c2en = (p->wobjsel >> 7) & 1, c2iv = (p->wobjsel >> 6) & 1;
-		int cmask = (p->wobjlog >> 2) & 3;
+		uint32_t ws0 = (uint32_t)p->wh0 | ((uint32_t)p->wh1 << 8) | ((uint32_t)p->wh2 << 16) | ((uint32_t)p->wh3 << 24);
+		uint32_t ws1 = (uint32_t)p->w12sel | ((uint32_t)p->w34sel << 8) | ((uint32_t)p->wobjsel << 16) | ((uint32_t)p->wbglog << 24);
+		uint32_t ws2 = (uint32_t)p->wobjlog;
 
-		for (x = 0; x < 256; x++) {
-			int one, two;
-
-			if (x == p->wh0) {
-				a1 = 1;
-			}
-			if (x == p->wh2) {
-				a2 = 1;
-			}
-			one = a1 && !st1;
-			two = a2 && !st2;
-			if (x == p->wh1) {
-				st1 = 1;
-			}
-			if (x == p->wh3) {
-				st2 = 1;
-			}
-			s_w1[x] = (uint8_t)one;
-			s_w2[x] = (uint8_t)two;
-			if (c1en | c2en) {
-				s_wc[x] = (uint8_t)win_test(c1en, c1iv, c2en, c2iv, cmask, one, two);
+		if (ws0 != s_win_sig0 || ws1 != s_win_sig1 || ws2 != s_win_sig2) {
+			s_win_sig0 = ws0;
+			s_win_sig1 = ws1;
+			s_win_sig2 = ws2;
+			if (((p->tmw | p->tsw) & act) || (p->wobjsel & 0xF0)) {
+				build_windows(p);
 			} else {
-				s_wc[x] = 0;
+				memset(s_wc, 0, 256);
 			}
 		}
 	}
 
-	/* ---- render layers ---- */
-	if (mode == 7) {
-		if (act & 0x01u) {
-			render_mode7(line, 0, extbg ? 3 : 2);
-		}
-		if (extbg && (act & 0x02u)) {
-			render_mode7(line, 1, 0);
-		}
-	} else {
-		for (l = 0; l < 4; l++) {
-			int bpp = s_bg_bpp[mode][l];
-
-			if (!bpp || !((act >> l) & 1)) {
-				continue;
+	/* ---- render layers into tokens ---- */
+	if (act & 0x0Fu) {
+		if (mode == 7) {
+			if (act & 0x01u) {
+				render_mode7(line, 0, extbg ? 3 : 2);
 			}
-			render_bg(l, line, mode, bpp, hires, (mode == 2 || mode == 4 || mode == 6), bp[l]);
+			if (extbg && (act & 0x02u)) {
+				render_mode7(line, 1, 0);
+			}
+		} else {
+			for (l = 0; l < 4; l++) {
+				int bpp = s_bg_bpp[mode][l];
+
+				if (!bpp || !((act >> l) & 1)) {
+					continue;
+				}
+				render_bg(l, line, mode, bpp, hires, (mode == 2 || mode == 4 || mode == 6), bp[l]);
+			}
 		}
 	}
 	if (act & 0x10u) {
 		render_obj(line, op);
 	}
 
-	/* ---- composite main/sub screen + colour math ---- */
-	tm_ok = (uint8_t)(p->tm & ok);
-	ts_ok = (uint8_t)(p->ts & ok);
-	{
-		int level = p->inidisp & 15;
-		int need_sub = ((p->cgwsel & 2u) != 0) && ((p->cgadsub & 0x3Fu) != 0);
-		uint16_t fixed = (uint16_t)(((unsigned)s_fix_b << 10) | ((unsigned)s_fix_g << 5) | s_fix_r);
-		int subtract = (p->cgadsub >> 7) & 1;
-		int direct_ok = ((p->cgwsel & 1u) != 0) && (mode == 3 || mode == 4 || mode == 7);
-		uint8_t tmw = p->tmw, tsw = p->tsw;
-		uint8_t cgwsel = p->cgwsel, cgadsub = p->cgadsub;
-		uint8_t w_en1[5], w_iv1[5], w_en2[5], w_iv2[5], w_msk[5], w_cfg[5];
+	/* ---- per-layer window masks + layer lists ---- */
+	for (l = 0; l < 5; l++) {
+		uint8_t bit = (uint8_t)(1u << l);
+		int use_m, use_s, m_eff, s_eff;
+		const uint16_t* mrow = s_lay[l];
+		const uint16_t* srow = s_lay[l];
 
-		/* per-layer window parameters */
-		for (l = 0; l < 5; l++) {
-			uint8_t sel;
-			int sh;
-
-			if (l < 4) {
-				sel = (l < 2) ? p->w12sel : p->w34sel;
-				sh = (l & 3) << 2;
-			} else {
-				sel = p->wobjsel;
-				sh = 0;
-			}
-			w_iv1[l] = (uint8_t)((sel >> sh) & 1);
-			w_en1[l] = (uint8_t)((sel >> (sh + 1)) & 1);
-			w_iv2[l] = (uint8_t)((sel >> (sh + 2)) & 1);
-			w_en2[l] = (uint8_t)((sel >> (sh + 3)) & 1);
-			w_msk[l] = (l < 4) ? (uint8_t)((p->wbglog >> (l << 1)) & 3)
-							   : (uint8_t)(p->wobjlog & 3);
-			w_cfg[l] = (uint8_t)((w_en1[l] | w_en2[l]) != 0);
+		if (!(act & bit)) {
+			continue;
 		}
+		use_m = (tm_ok & bit) != 0;
+		use_s = (ts_ok & bit) != 0;
+		m_eff = use_m && (sel_all[l] & 0x0A) && ((p->tmw >> l) & 1);
+		s_eff = use_s && (sel_all[l] & 0x0A) && ((p->tsw >> l) & 1);
+		if (m_eff == s_eff) {
+			if (m_eff) {
+				mask_tokens(s_lay[l], sel_all[l], logic_all[l]);
+			}
+		} else if (!use_s) {
+			if (m_eff) {
+				mask_tokens(s_lay[l], sel_all[l], logic_all[l]);
+			}
+		} else if (!use_m) {
+			if (s_eff) {
+				mask_tokens(s_lay[l], sel_all[l], logic_all[l]);
+			}
+		} else if (m_eff) {
+			/* layer shown on both screens, windowed on main only (rare) */
+			memcpy(s_mlay[l], s_lay[l], 256 * sizeof(uint16_t));
+			mask_tokens(s_mlay[l], sel_all[l], logic_all[l]);
+			mrow = s_mlay[l];
+		} else {
+			/* layer shown on both screens, windowed on sub only (rare) */
+			memcpy(s_mlay[l], s_lay[l], 256 * sizeof(uint16_t));
+			mask_tokens(s_mlay[l], sel_all[l], logic_all[l]);
+			srow = s_mlay[l];
+		}
+		if (use_m) {
+			mlayer[mn] = l;
+			mptr[mn] = mrow;
+			mn++;
+		}
+		if (use_s) {
+			sptr[sn] = srow;
+			sn++;
+		}
+	}
+	(void)bp;
+
+	/* ---- composite ---- */
+	{
+		const uint16_t* cgram = p->cgram;
+		uint8_t cgadsub = p->cgadsub;
+		int need_sub = ((p->cgwsel & 2u) != 0) && ((cgadsub & 0x3Fu) != 0);
+		int subtract = (cgadsub >> 7) & 1;
+		int halfbit = (cgadsub & 0x40) != 0;
+		uint16_t fixed = (uint16_t)(((unsigned)s_fix_b << 10) | ((unsigned)s_fix_g << 5) | s_fix_r);
+		int bmode = (p->cgwsel & 2u) != 0;
+		int direct_ok = ((p->cgwsel & 1u) != 0) && (mode == 3 || mode == 4 || mode == 7);
+		const uint8_t* cw_force = s_cw[(p->cgwsel >> 6) & 3];
+		const uint8_t* cw_math = s_cw[(p->cgwsel >> 4) & 3];
+		int has_force = ((p->cgwsel >> 6) & 3) != 0;
+		const uint16_t* m0 = (mn > 0) ? mptr[0] : s_zero_line;
+		const uint16_t* m1 = (mn > 1) ? mptr[1] : s_zero_line;
+		const uint16_t* m2 = (mn > 2) ? mptr[2] : s_zero_line;
+		const uint16_t* m3 = (mn > 3) ? mptr[3] : s_zero_line;
+		int l0 = (mn > 0) ? mlayer[0] : -1;
+		int l1 = (mn > 1) ? mlayer[1] : -1;
+		int l2 = (mn > 2) ? mlayer[2] : -1;
+		int l3 = (mn > 3) ? mlayer[3] : -1;
+		const uint16_t* s0 = (sn > 0) ? sptr[0] : s_zero_line;
+		const uint16_t* s1 = (sn > 1) ? sptr[1] : s_zero_line;
+		const uint16_t* s2 = (sn > 2) ? sptr[2] : s_zero_line;
+		const uint16_t* s3 = (sn > 3) ? sptr[3] : s_zero_line;
+
+		int fast_layers = !has_force && ((cgadsub & 0x1Fu) == 0);
+		int backdrop_math = (cgadsub >> 5) & 1;
+		uint16_t backdrop_plain = (bright == NULL) ? s_cgram_out[0] : (uint16_t)(0x8000u | mix_bright(bright, cgram[0]));
 
 		for (x = 0; x < 256; x++) {
-			int ml = -1, mp = 0, sp = 0;
-			int m_idx = 0, m_grp = 0, sub_tr = 1;
-			uint16_t mc = 0, sc = 0, out;
-			int math_en, force_black, math_win, blend_en;
+			uint16_t best = m0[x];
+			int bl = l0;
+			uint16_t t, mc, out;
+			int math_en;
 
-			/* main screen: highest priority layer in TM */
-			for (l = 0; l < 5; l++) {
-				uint8_t id;
-
-				if (!((tm_ok >> l) & 1)) {
-					continue;
-				}
-				id = s_lay_idx[l][x];
-				if (!id) {
-					continue;
-				}
-				if (w_cfg[l] && ((tmw >> l) & 1) && win_test(w_en1[l], w_iv1[l], w_en2[l], w_iv2[l], w_msk[l], s_w1[x], s_w2[x])) {
-					continue;
-				}
-				if (s_lay_prio[l][x] > mp) {
-					mp = s_lay_prio[l][x];
-					ml = l;
-					m_idx = id;
-					m_grp = s_lay_grp[l][x];
-				}
+			t = m1[x];
+			if (t > best) {
+				best = t;
+				bl = l1;
+			}
+			t = m2[x];
+			if (t > best) {
+				best = t;
+				bl = l2;
+			}
+			t = m3[x];
+			if (t > best) {
+				best = t;
+				bl = l3;
 			}
 
-			/* subscreen: highest priority layer in TS */
-			if (need_sub) {
-				for (l = 0; l < 5; l++) {
-					if (!((ts_ok >> l) & 1)) {
-						continue;
-					}
-					if (!s_lay_idx[l][x]) {
-						continue;
-					}
-					if (w_cfg[l] && ((tsw >> l) & 1) && win_test(w_en1[l], w_iv1[l], w_en2[l], w_iv2[l], w_msk[l], s_w1[x], s_w2[x])) {
-						continue;
-					}
-					if (s_lay_prio[l][x] > sp) {
-						sp = s_lay_prio[l][x];
-						sc = s_lay_color[l][x];
-					}
+			if (best == 0) {
+				if (fast_layers && !backdrop_math) {
+					dst[x] = backdrop_plain;
+					continue;
 				}
-				sub_tr = (sp == 0);
-			}
-
-			if (ml < 0) {
-				mc = p->cgram[0]; /* backdrop */
-				math_en = (cgadsub >> 5) & 1;
+				mc = cgram[0]; /* backdrop */
+				math_en = backdrop_math;
 			} else {
-				mc = s_lay_color[ml][x];
-				math_en = (cgadsub >> ml) & 1;
+				unsigned idx = best & 0xFFu;
+
+				if (fast_layers && !(direct_ok && (best & 0x800u))) {
+					/* no colour math can touch this pixel */
+					if (bright == NULL) {
+						dst[x] = s_cgram_out[idx];
+					} else {
+						dst[x] = (uint16_t)(0x8000u | mix_bright(bright, cgram[idx]));
+					}
+					continue;
+				}
+				if (direct_ok && (best & 0x800u)) {
+					mc = direct_colour(idx, (best >> 8) & 7u);
+				} else {
+					mc = cgram[idx];
+				}
+				math_en = (cgadsub >> bl) & 1;
 				/* OBJ participates only through palettes 4-7 */
-				if (ml == 4 && m_idx < 192) {
+				if (bl == 4 && idx < 192) {
 					math_en = 0;
 				}
-				if (direct_ok && ml == 0) {
-					mc = direct_colour(m_idx, m_grp);
-				}
 			}
 
-			force_black = !s_cw[(cgwsel >> 6) & 3][s_wc[x]];
-			math_win = s_cw[(cgwsel >> 4) & 3][s_wc[x]];
-			blend_en = math_en && math_win;
+			{
+				uint8_t wc = s_wc[x];
+				int force_black = has_force ? !cw_force[wc] : 0;
+				int math_win = cw_math[wc];
 
-			if (!blend_en) {
-				out = force_black ? 0u : mc;
+				if (!(math_en && math_win)) {
+					out = (uint16_t)(mc & (uint16_t)-(int)(!force_black));
+					if (!has_force) {
+						/* nothing can change the pixel any more */
+						if (bright == NULL) {
+				dst[x] = (uint16_t)(0x8000u | out);
 			} else {
-				int halve = ((cgadsub & 0x40u) != 0) && !force_black;
-				int bmode = (cgwsel & 2u) != 0;
-				uint32_t second;
+				dst[x] = (uint16_t)(0x8000u | ((uint16_t)bright[(out >> 10) & 31] << 10) | ((uint16_t)bright[(out >> 5) & 31] << 5) | bright[out & 31]);
+			}
+						continue;
+					}
+				} else {
+					int halve = halfbit && !force_black;
+					int bm = bmode;
+					uint32_t second;
 
-				/* transparent subscreen falls back to the fixed
-				 * colour without halving (fullsnes $2131 note) */
-				if (bmode && sub_tr) {
-					bmode = 0;
-					halve = 0;
+					if (bm) {
+						uint16_t sb;
+
+						if (need_sub) {
+							if (sn == 1) {
+								sb = s0[x];
+							} else {
+								uint16_t ts2;
+
+								sb = s0[x];
+								ts2 = s1[x];
+								if (ts2 > sb) {
+									sb = ts2;
+								}
+								ts2 = s2[x];
+								if (ts2 > sb) {
+									sb = ts2;
+								}
+								ts2 = s3[x];
+								if (ts2 > sb) {
+									sb = ts2;
+								}
+							}
+						} else {
+							sb = 0;
+						}
+						if (sb) {
+							second = cgram[sb & 0xFFu];
+						} else {
+							/* transparent subscreen: fixed colour, no halving */
+							bm = 0;
+							halve = 0;
+							second = fixed;
+						}
+					} else {
+						second = fixed;
+					}
+					out = blend_c((uint32_t)(force_black ? 0u : mc), second, subtract, halve);
 				}
-				second = bmode ? sc : fixed;
-				out = blend_c((uint32_t)(force_black ? 0u : mc), second, subtract, halve);
 			}
 
-			dst[x] = (uint16_t)(0x8000u | ((unsigned)s_bright[level][(out >> 10) & 31u] << 10) | ((unsigned)s_bright[level][(out >> 5) & 31u] << 5) | (unsigned)s_bright[level][out & 31u]);
+			dst[x] = (uint16_t)(0x8000u | mix_bright(bright, out));
 		}
 	}
 }

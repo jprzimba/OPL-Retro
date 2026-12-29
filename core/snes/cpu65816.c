@@ -170,7 +170,7 @@ static const uint8_t s_cond_mask[8] = {
 /* Flag helpers                                                            */
 /* ---------------------------------------------------------------------- */
 
-static inline void set_nz8(uint8_t v) {
+static SNES_ALWAYSINLINE void set_nz8(uint8_t v) {
 	uint8_t p = (uint8_t)(g_snes.cpu.p & ~(F65816_N | F65816_Z));
 
 	if (v & 0x80u) {
@@ -182,7 +182,7 @@ static inline void set_nz8(uint8_t v) {
 	g_snes.cpu.p = p;
 }
 
-static inline void set_nz16(uint16_t v) {
+static SNES_ALWAYSINLINE void set_nz16(uint16_t v) {
 	uint8_t p = (uint8_t)(g_snes.cpu.p & ~(F65816_N | F65816_Z));
 
 	if (v & 0x8000u) {
@@ -195,7 +195,7 @@ static inline void set_nz16(uint16_t v) {
 }
 
 /* While the X flag is set the high bytes of X and Y read as zero. */
-static inline void fix_index(void) {
+static SNES_FORCEINLINE void fix_index(void) {
 	if (g_snes.cpu.p & F65816_X) {
 		g_snes.cpu.x &= 0xFFu;
 		g_snes.cpu.y &= 0xFFu;
@@ -203,7 +203,7 @@ static inline void fix_index(void) {
 }
 
 /* M and X always read as 1 in emulation mode. */
-static inline void fix_emu_p(void) {
+static SNES_FORCEINLINE void fix_emu_p(void) {
 	if (s_emulation) {
 		g_snes.cpu.p |= (F65816_M | F65816_X);
 	}
@@ -213,33 +213,117 @@ static inline void fix_emu_p(void) {
 /* Bus and program fetch                                                   */
 /* ---------------------------------------------------------------------- */
 
-static inline uint8_t rd8(uint32_t a) {
+/* Inline fast paths for the memory map: WRAM (banks 7E/7F and the low
+ * mirror), SRAM and cart ROM are handled here; the slow path (I/O, joypad,
+ * CPU/DMA registers, open bus) calls snes_bus_read()/snes_bus_write(). */
+static SNES_FORCEINLINE uint8_t cpu_rom_rd(uint32_t bank, uint32_t off) {
+	uint32_t a = g_snes.lorom ? (((bank & 0x7Fu) << 15) | (off & 0x7FFFu)) : (((bank & 0x3Fu) << 16) | off);
+	uint32_t mask = g_snes.rom_mask;
+
+	if (mask) {
+		a &= mask;
+	} else if (a >= g_snes.rom_size) {
+		a %= g_snes.rom_size;
+	}
+	return g_snes.rom[a];
+}
+
+/* Slow path: SRAM, I/O ports, joypad, CPU/DMA registers and open bus. */
+static uint8_t cpu_rd8_slow(uint32_t a) {
+	uint32_t bank = a >> 16;
+	uint32_t off = a & 0xFFFFu;
+
+	if (off >= 0x6000u && off < 0x8000u && g_snes.has_sram) {
+		if (g_snes.lorom || (bank >= 0x20u && bank < 0x40u) || (bank >= 0xA0u && bank < 0xC0u)) {
+			return g_snes.sram[off & (g_snes.sram_size - 1)];
+		}
+	}
+	if (g_snes.has_sram && g_snes.lorom && off < 0x8000u && ((bank >= 0x70u && bank <= 0x7Du) || bank >= 0xF0u)) {
+		return g_snes.sram[off & (g_snes.sram_size - 1)];
+	}
 	return snes_bus_read(a);
 }
 
-static inline void wr8(uint32_t a, uint8_t v) {
+static void cpu_wr8_slow(uint32_t a, uint8_t v) {
+	uint32_t bank = a >> 16;
+	uint32_t off = a & 0xFFFFu;
+
+	if (off >= 0x6000u && off < 0x8000u && g_snes.has_sram) {
+		if (g_snes.lorom || (bank >= 0x20u && bank < 0x40u) || (bank >= 0xA0u && bank < 0xC0u)) {
+			g_snes.sram[off & (g_snes.sram_size - 1)] = v;
+			return;
+		}
+	}
+	if (g_snes.has_sram && g_snes.lorom && off < 0x8000u && ((bank >= 0x70u && bank <= 0x7Du) || bank >= 0xF0u)) {
+		g_snes.sram[off & (g_snes.sram_size - 1)] = v;
+		return;
+	}
 	snes_bus_write(a, v);
 }
 
+/* Inline fast paths: WRAM (banks 7E/7F and the low mirror) and cart ROM
+ * cover virtually every access of a running game. */
+static SNES_FORCEINLINE uint8_t cpu_rd8(uint32_t a) {
+	uint32_t bank = a >> 16;
+	uint32_t off = a & 0xFFFFu;
+
+	if (bank == 0x7Eu || bank == 0x7Fu) {
+		return g_snes.wram[((bank & 1u) << 16) | off];
+	}
+	if (off >= 0x8000u) {
+		return cpu_rom_rd(bank, off);
+	}
+	if (off < 0x2000u && (bank < 0x40u || (bank >= 0x80u && bank < 0xC0u))) {
+		return g_snes.wram[off];
+	}
+	return cpu_rd8_slow(a);
+}
+
+static SNES_FORCEINLINE void cpu_wr8(uint32_t a, uint8_t v) {
+	uint32_t bank = a >> 16;
+	uint32_t off = a & 0xFFFFu;
+
+	if (bank == 0x7Eu || bank == 0x7Fu) {
+		g_snes.wram[((bank & 1u) << 16) | off] = v;
+		return;
+	}
+	if (off >= 0x8000u) {
+		return; /* ROM writes are ignored */
+	}
+	if (off < 0x2000u && (bank < 0x40u || (bank >= 0x80u && bank < 0xC0u))) {
+		g_snes.wram[off] = v;
+		return;
+	}
+	cpu_wr8_slow(a, v);
+}
+
+static SNES_FORCEINLINE uint8_t rd8(uint32_t a) {
+	return cpu_rd8(a);
+}
+
+static SNES_FORCEINLINE void wr8(uint32_t a, uint8_t v) {
+	cpu_wr8(a, v);
+}
+
 /* Little-endian 16-bit access; the high byte wraps inside the bank. */
-static inline uint16_t rd16(uint32_t a) {
+static SNES_FORCEINLINE uint16_t rd16(uint32_t a) {
 	uint32_t bank = a & 0xFF0000u;
-	uint16_t lo = snes_bus_read(a);
-	uint16_t hi = snes_bus_read(bank | ((a + 1u) & 0xFFFFu));
+	uint16_t lo = rd8(a);
+	uint16_t hi = rd8(bank | ((a + 1u) & 0xFFFFu));
 
 	return (uint16_t)(lo | (hi << 8));
 }
 
-static inline void wr16(uint32_t a, uint16_t v) {
+static SNES_FORCEINLINE void wr16(uint32_t a, uint16_t v) {
 	uint32_t bank = a & 0xFF0000u;
 
-	snes_bus_write(a, (uint8_t)v);
-	snes_bus_write(bank | ((a + 1u) & 0xFFFFu), (uint8_t)(v >> 8));
+	wr8(a, (uint8_t)v);
+	wr8(bank | ((a + 1u) & 0xFFFFu), (uint8_t)(v >> 8));
 }
 
 /* 16-bit pointer fetch: page wrap (emulation, DL = 0) or bank wrap. */
-static inline uint16_t rd16_ptr(uint32_t a, int page_wrap) {
-	uint16_t lo = snes_bus_read(a);
+static SNES_FORCEINLINE uint16_t rd16_ptr(uint32_t a, int page_wrap) {
+	uint16_t lo = rd8(a);
 	uint32_t hi_a;
 
 	if (page_wrap) {
@@ -247,33 +331,33 @@ static inline uint16_t rd16_ptr(uint32_t a, int page_wrap) {
 	} else {
 		hi_a = (a & 0xFF0000u) | ((a + 1u) & 0xFFFFu);
 	}
-	return (uint16_t)(lo | (snes_bus_read(hi_a) << 8));
+	return (uint16_t)(lo | (rd8(hi_a) << 8));
 }
 
 /* 24-bit read (long indirect pointers); wraps inside the bank. */
-static inline uint32_t rd24(uint32_t a) {
+static SNES_FORCEINLINE uint32_t rd24(uint32_t a) {
 	uint32_t bank = a & 0xFF0000u;
 	uint16_t off = (uint16_t)a;
 	uint16_t w = rd16(a);
 
-	return (uint32_t)w | ((uint32_t)snes_bus_read(bank | ((off + 2u) & 0xFFFFu)) << 16);
+	return (uint32_t)w | ((uint32_t)rd8(bank | ((off + 2u) & 0xFFFFu)) << 16);
 }
 
-static inline uint8_t fetch8(void) {
+static SNES_FORCEINLINE uint8_t fetch8(void) {
 	uint32_t a = ((uint32_t)g_snes.cpu.pbr << 16) | g_snes.cpu.pc;
 
 	g_snes.cpu.pc++;
-	return snes_bus_read(a);
+	return cpu_rd8(a);
 }
 
-static inline uint16_t fetch16(void) {
+static SNES_FORCEINLINE uint16_t fetch16(void) {
 	uint16_t lo = fetch8();
 	uint16_t hi = fetch8();
 
 	return (uint16_t)(lo | (hi << 8));
 }
 
-static inline uint32_t fetch24(void) {
+static SNES_FORCEINLINE uint32_t fetch24(void) {
 	uint32_t lo = fetch8();
 	uint32_t mid = fetch8();
 	uint32_t hi = fetch8();
@@ -281,23 +365,22 @@ static inline uint32_t fetch24(void) {
 	return lo | (mid << 8) | (hi << 16);
 }
 
-/* ---------------------------------------------------------------------- */
 /* Stack (always bank 0; emulation mode keeps S in page 1)                 */
 /* ---------------------------------------------------------------------- */
 
-static void push8(uint8_t v) {
+static SNES_FORCEINLINE void push8(uint8_t v) {
 	Cpu65816* c = &g_snes.cpu;
 
 	if (s_emulation) {
-		snes_bus_write(0x0100u | (c->s & 0xFFu), v);
+		cpu_wr8(0x0100u | (c->s & 0xFFu), v);
 		c->s = (uint16_t)(0x0100u | ((c->s - 1u) & 0xFFu));
 	} else {
-		snes_bus_write(c->s, v);
+		cpu_wr8(c->s, v);
 		c->s--;
 	}
 }
 
-static uint8_t pull8(void) {
+static SNES_FORCEINLINE uint8_t pull8(void) {
 	Cpu65816* c = &g_snes.cpu;
 
 	if (s_emulation) {
@@ -305,7 +388,7 @@ static uint8_t pull8(void) {
 	} else {
 		c->s++;
 	}
-	return snes_bus_read(c->s);
+	return cpu_rd8(c->s);
 }
 
 /* Pushes the high byte first (it lands at the higher address). */
@@ -1737,8 +1820,8 @@ void cpu65816_run(void) {
 				uint8_t v;
 
 				c->db = dst;
-				v = snes_bus_read(((uint32_t)src << 16) | c->x);
-				snes_bus_write(((uint32_t)dst << 16) | c->y, v);
+				v = rd8(((uint32_t)src << 16) | c->x);
+				wr8(((uint32_t)dst << 16) | c->y, v);
 				/* cf = 1: MVN (opcode 54) advances X/Y; cf = 0: MVP (44) */
 				if (c->p & F65816_X) {
 					if (cf) {

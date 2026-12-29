@@ -100,52 +100,64 @@ static const uint8_t spc_ipl_rom[64] = {
 /* Cycle accounting and timers                                             */
 /* ---------------------------------------------------------------------- */
 
-static void apu_timers_cycle(void) {
+static inline void apu_timer_step(int n) {
 	SnesApu* apu = &g_snes.apu;
-	int n;
+	uint8_t cnt;
 
-	for (n = 0; n < 3; n++) {
-		uint8_t limit = (n == 2) ? 16u : 128u; /* stage1 prescaler */
-		uint8_t stage1 = (uint8_t)(apu->timer_pre[n] + 1u);
-
-		if (stage1 < limit) {
-			apu->timer_pre[n] = stage1;
-			continue;
-		}
-		apu->timer_pre[n] = 0;
-		if ((apu->control & (1u << n)) == 0) {
-			continue; /* timer disabled: prescaler still runs */
-		}
-		/* stage2: counts up to the TnDIV target (wraps at 256) */
-		stage1 = (uint8_t)(apu->timer_cnt[n] + 1u);
-		apu->timer_cnt[n] = stage1;
-		if (stage1 != apu->timer_div[n]) {
-			continue;
-		}
-		/* stage3: 4-bit output counter ($FD/$FE/$FF) */
-		apu->timer_cnt[n] = 0;
-		if (n == 0) {
-			apu->control = (uint8_t)((apu->control & 0x87u) | ((((apu->control >> 3) + 1u) & 0x0Fu) << 3));
-		} else if (n == 1) {
-			apu->aux_port = (uint8_t)((apu->aux_port & 0xF0u) | ((apu->aux_port + 1u) & 0x0Fu));
-		} else {
-			apu->aux_port = (uint8_t)((apu->aux_port & 0x0Fu) | ((apu->aux_port + 0x10u) & 0xF0u));
-		}
+	if ((apu->control & (uint8_t)(1u << n)) == 0) {
+		return; /* timer disabled: prescaler still runs */
+	}
+	/* stage2: counts up to the TnDIV target (wraps at 256) */
+	cnt = (uint8_t)(apu->timer_cnt[n] + 1u);
+	apu->timer_cnt[n] = cnt;
+	if (cnt != apu->timer_div[n]) {
+		return;
+	}
+	/* stage3: 4-bit output counter ($FD/$FE/$FF) */
+	apu->timer_cnt[n] = 0;
+	if (n == 0) {
+		apu->control = (uint8_t)((apu->control & 0x87u) | ((((apu->control >> 3) + 1u) & 0x0Fu) << 3));
+	} else if (n == 1) {
+		apu->aux_port = (uint8_t)((apu->aux_port & 0xF0u) | ((apu->aux_port + 1u) & 0x0Fu));
+	} else {
+		apu->aux_port = (uint8_t)((apu->aux_port & 0x0Fu) | ((apu->aux_port + 0x10u) & 0xF0u));
 	}
 }
 
 /* Consumes one SPC cycle from the pending-master-cycle accumulator and
- * advances the DSP and the timers. Does nothing when less than one full
- * SPC cycle is pending (fractional time stays in spc_acc). */
-static void apu_tick_cycle(void) {
+ * advances the timers. Does nothing when less than one full SPC cycle is
+ * pending (fractional time stays in spc_acc). The DSP is advanced in one
+ * batch per apu_sync() call through dsp_pending. */
+static inline void apu_tick_cycle(void) {
 	SnesApu* apu = &g_snes.apu;
+	uint8_t p;
 
 	if (apu->spc_acc < (uint64_t)SNES_MASTER_CLOCK) {
 		return;
 	}
 	apu->spc_acc -= (uint64_t)SNES_MASTER_CLOCK;
-	apu_timers_cycle();
-	dsp_run(1);
+	apu->dsp_pending++;
+	p = (uint8_t)(apu->timer_pre[0] + 1u);
+	if (p < 128u) {
+		apu->timer_pre[0] = p;
+	} else {
+		apu->timer_pre[0] = 0;
+		apu_timer_step(0);
+	}
+	p = (uint8_t)(apu->timer_pre[1] + 1u);
+	if (p < 128u) {
+		apu->timer_pre[1] = p;
+	} else {
+		apu->timer_pre[1] = 0;
+		apu_timer_step(1);
+	}
+	p = (uint8_t)(apu->timer_pre[2] + 1u);
+	if (p < 16u) {
+		apu->timer_pre[2] = p;
+	} else {
+		apu->timer_pre[2] = 0;
+		apu_timer_step(2);
+	}
 }
 
 /* ---------------------------------------------------------------------- */
@@ -262,7 +274,7 @@ static void spc_io_write(uint16_t addr, uint8_t value) {
 	}
 }
 
-static uint8_t spc_read(uint16_t addr) {
+static SNES_FORCEINLINE uint8_t spc_read(uint16_t addr) {
 	SnesApu* apu = &g_snes.apu;
 
 	apu_tick_cycle(); /* one SPC cycle per access */
@@ -275,7 +287,7 @@ static uint8_t spc_read(uint16_t addr) {
 	return apu->ram[addr];
 }
 
-static void spc_write(uint16_t addr, uint8_t value) {
+static SNES_FORCEINLINE void spc_write(uint16_t addr, uint8_t value) {
 	SnesApu* apu = &g_snes.apu;
 
 	apu_tick_cycle(); /* one SPC cycle per access */
@@ -285,7 +297,7 @@ static void spc_write(uint16_t addr, uint8_t value) {
 	apu->ram[addr] = value; /* all writes go to RAM, even I/O writes */
 }
 
-static void spc_idle(void) {
+static SNES_FORCEINLINE void spc_idle(void) {
 	apu_tick_cycle(); /* internal cycle */
 }
 
@@ -293,7 +305,7 @@ static void spc_idle(void) {
 /* Register helpers                                                        */
 /* ---------------------------------------------------------------------- */
 
-static void spc_setzn(uint8_t value) {
+static SNES_FORCEINLINE void spc_setzn(uint8_t value) {
 	SnesApu* apu = &g_snes.apu;
 
 	apu->psw &= (uint8_t) ~(SPC_Z | SPC_N);
@@ -305,7 +317,7 @@ static void spc_setzn(uint8_t value) {
 	}
 }
 
-static void spc_branch(uint8_t offset, int taken) {
+static SNES_FORCEINLINE void spc_branch(uint8_t offset, int taken) {
 	SnesApu* apu = &g_snes.apu;
 
 	/* the caller read the offset byte at pc without consuming it; the SPC
@@ -319,21 +331,21 @@ static void spc_branch(uint8_t offset, int taken) {
 	}
 }
 
-static void spc_push(uint8_t value) {
+static SNES_FORCEINLINE void spc_push(uint8_t value) {
 	SnesApu* apu = &g_snes.apu;
 
 	spc_write((uint16_t)(0x0100u | apu->sp), value);
 	apu->sp--;
 }
 
-static uint8_t spc_pop(void) {
+static SNES_FORCEINLINE uint8_t spc_pop(void) {
 	SnesApu* apu = &g_snes.apu;
 
 	apu->sp++;
 	return spc_read((uint16_t)(0x0100u | apu->sp));
 }
 
-static uint16_t spc_read2(uint16_t low_addr, uint16_t high_addr) {
+static SNES_FORCEINLINE uint16_t spc_read2(uint16_t low_addr, uint16_t high_addr) {
 	uint16_t low = spc_read(low_addr);
 
 	return (uint16_t)(low | ((uint16_t)spc_read(high_addr) << 8));
@@ -343,28 +355,28 @@ static uint16_t spc_read2(uint16_t low_addr, uint16_t high_addr) {
 /* Addressing modes (operand fetches are included in the cycle count)      */
 /* ---------------------------------------------------------------------- */
 
-static uint16_t adr_dp(void) {
+static SNES_FORCEINLINE uint16_t adr_dp(void) {
 	SnesApu* apu = &g_snes.apu;
 	uint8_t offset = spc_read(apu->pc++);
 
 	return (uint16_t)(offset | ((apu->psw & SPC_P) ? 0x100u : 0x000u));
 }
 
-static uint16_t adr_abs(void) {
+static SNES_FORCEINLINE uint16_t adr_abs(void) {
 	SnesApu* apu = &g_snes.apu;
 	uint16_t low = spc_read(apu->pc++);
 
 	return (uint16_t)(low | ((uint16_t)spc_read(apu->pc++) << 8));
 }
 
-static uint16_t adr_ind(void) {
+static SNES_FORCEINLINE uint16_t adr_ind(void) {
 	SnesApu* apu = &g_snes.apu;
 
 	spc_read(apu->pc); /* dummy read */
 	return (uint16_t)(apu->x | ((apu->psw & SPC_P) ? 0x100u : 0x000u));
 }
 
-static uint16_t adr_idx(void) {
+static SNES_FORCEINLINE uint16_t adr_idx(void) {
 	SnesApu* apu = &g_snes.apu;
 	uint8_t pointer = spc_read(apu->pc++);
 	uint16_t base = (uint16_t)(apu->psw & SPC_P ? 0x100u : 0x000u);
@@ -374,7 +386,7 @@ static uint16_t adr_idx(void) {
 	return spc_read2((uint16_t)(lo | base), (uint16_t)(((uint8_t)(lo + 1u)) | base));
 }
 
-static uint16_t adr_dpx(void) {
+static SNES_FORCEINLINE uint16_t adr_dpx(void) {
 	SnesApu* apu = &g_snes.apu;
 	uint8_t offset = spc_read(apu->pc++);
 
@@ -382,7 +394,7 @@ static uint16_t adr_dpx(void) {
 	return (uint16_t)(((uint8_t)(offset + apu->x)) | ((apu->psw & SPC_P) ? 0x100u : 0x000u));
 }
 
-static uint16_t adr_dpy(void) {
+static SNES_FORCEINLINE uint16_t adr_dpy(void) {
 	SnesApu* apu = &g_snes.apu;
 	uint8_t offset = spc_read(apu->pc++);
 
@@ -390,7 +402,7 @@ static uint16_t adr_dpy(void) {
 	return (uint16_t)(((uint8_t)(offset + apu->y)) | ((apu->psw & SPC_P) ? 0x100u : 0x000u));
 }
 
-static uint16_t adr_abx(void) {
+static SNES_FORCEINLINE uint16_t adr_abx(void) {
 	SnesApu* apu = &g_snes.apu;
 	uint16_t base = adr_abs();
 
@@ -398,7 +410,7 @@ static uint16_t adr_abx(void) {
 	return (uint16_t)(base + apu->x);
 }
 
-static uint16_t adr_aby(void) {
+static SNES_FORCEINLINE uint16_t adr_aby(void) {
 	SnesApu* apu = &g_snes.apu;
 	uint16_t base = adr_abs();
 
@@ -406,7 +418,7 @@ static uint16_t adr_aby(void) {
 	return (uint16_t)(base + apu->y);
 }
 
-static uint16_t adr_idy(void) {
+static SNES_FORCEINLINE uint16_t adr_idy(void) {
 	SnesApu* apu = &g_snes.apu;
 	uint8_t pointer = spc_read(apu->pc++);
 	uint16_t base = (uint16_t)(apu->psw & SPC_P ? 0x100u : 0x000u);
@@ -418,7 +430,7 @@ static uint16_t adr_idy(void) {
 
 /* dp,dp / dp,#imm / (X),(Y): reads the source value, returns the
  * destination address. */
-static uint16_t adr_dpdp(uint8_t* src) {
+static SNES_FORCEINLINE uint16_t adr_dpdp(uint8_t* src) {
 	SnesApu* apu = &g_snes.apu;
 	uint8_t offset = spc_read(apu->pc++);
 
@@ -427,7 +439,7 @@ static uint16_t adr_dpdp(uint8_t* src) {
 	return (uint16_t)(offset | ((apu->psw & SPC_P) ? 0x100u : 0x000u));
 }
 
-static uint16_t adr_dpimm(uint8_t* src) {
+static SNES_FORCEINLINE uint16_t adr_dpimm(uint8_t* src) {
 	SnesApu* apu = &g_snes.apu;
 
 	*src = spc_read(apu->pc++);
@@ -437,7 +449,7 @@ static uint16_t adr_dpimm(uint8_t* src) {
 	}
 }
 
-static uint16_t adr_indind(uint8_t* src) {
+static SNES_FORCEINLINE uint16_t adr_indind(uint8_t* src) {
 	SnesApu* apu = &g_snes.apu;
 
 	spc_read(apu->pc); /* dummy read */
@@ -446,7 +458,7 @@ static uint16_t adr_indind(uint8_t* src) {
 }
 
 /* abs.bit operations: returns the bit number, *adr the 13-bit address. */
-static uint8_t adr_bit(uint16_t* adr) {
+static SNES_FORCEINLINE uint8_t adr_bit(uint16_t* adr) {
 	SnesApu* apu = &g_snes.apu;
 	uint16_t lo = spc_read(apu->pc++);
 	uint16_t hi = spc_read(apu->pc++);
@@ -457,7 +469,7 @@ static uint8_t adr_bit(uint16_t* adr) {
 }
 
 /* Word operand in the direct page: returns the high address, *low the low. */
-static uint16_t adr_dpword(uint16_t* low) {
+static SNES_FORCEINLINE uint16_t adr_dpword(uint16_t* low) {
 	SnesApu* apu = &g_snes.apu;
 	uint8_t offset = spc_read(apu->pc++);
 	uint16_t base = (uint16_t)(apu->psw & SPC_P ? 0x100u : 0x000u);
@@ -466,7 +478,7 @@ static uint16_t adr_dpword(uint16_t* low) {
 	return (uint16_t)(((uint8_t)(offset + 1u)) | base);
 }
 
-static uint16_t adr_indp(void) {
+static SNES_FORCEINLINE uint16_t adr_indp(void) {
 	SnesApu* apu = &g_snes.apu;
 	uint16_t addr = (uint16_t)(apu->x | ((apu->psw & SPC_P) ? 0x100u : 0x000u));
 
@@ -2049,6 +2061,7 @@ void spc_reset(void) {
 
 	apu->apu_time = 0;
 	apu->spc_acc = 0;
+	apu->dsp_pending = 0;
 	/* dsp_reset() and ARAM contents are owned by snes.c */
 }
 
@@ -2079,6 +2092,12 @@ void apu_sync(void) {
 	 * audio continues to flow while the CPU is halted. */
 	while (apu->spc_acc >= (uint64_t)SNES_MASTER_CLOCK) {
 		apu_tick_cycle();
+	}
+	if (apu->dsp_pending) {
+		int pending = apu->dsp_pending;
+
+		apu->dsp_pending = 0;
+		dsp_run(pending);
 	}
 }
 

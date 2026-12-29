@@ -98,16 +98,11 @@ static const uint16_t dsp_rate_offsets[32] = {
 };
 
 /* Clamps to [-32768, 32767] (blargg's CLAMP16). */
-static int dsp_clamp16(int v) {
+static inline int dsp_clamp16(int v) {
 	if ((int16_t)v != v) {
 		v = (v >> 31) ^ 0x7FFF;
 	}
 	return v;
-}
-
-/* Non-zero when the rate counter hits the given rate this sample. */
-static int dsp_rate_hit(uint32_t counter, int rate) {
-	return (((counter + dsp_rate_offsets[rate]) % dsp_rate_values[rate]) == 0u);
 }
 
 /* ---------------------------------------------------------------------- */
@@ -138,7 +133,7 @@ static void dsp_key_on(SnesApu* apu, int v) {
 /* BRR block decode (four samples per call)                                */
 /* ---------------------------------------------------------------------- */
 
-static void dsp_decode_brr(SnesApu* apu, int v) {
+static inline void dsp_decode_brr(SnesApu* apu, int v) {
 	uint8_t* regs = apu->dsp_regs;
 	uint8_t* r = &regs[v << 4];
 	uint8_t* ram = apu->ram;
@@ -223,7 +218,7 @@ static void dsp_decode_brr(SnesApu* apu, int v) {
 /* Gaussian interpolation over the four samples around the cursor          */
 /* ---------------------------------------------------------------------- */
 
-static int dsp_interpolate(SnesApu* apu, int v, int pos) {
+static inline int dsp_interpolate(SnesApu* apu, int v, int pos) {
 	int offset = (pos >> 4) & 0xFF;
 	int g = (pos >> 12) - 1; /* pool index of window[0] */
 	int16_t window[4];
@@ -260,7 +255,7 @@ static int dsp_interpolate(SnesApu* apu, int v, int pos) {
 /* Envelope (ADSR / GAIN), runs once per sample for the next output       */
 /* ---------------------------------------------------------------------- */
 
-static void dsp_envelope(SnesApu* apu, int v) {
+static inline void dsp_envelope(SnesApu* apu, int v) {
 	uint8_t* r = &apu->dsp_regs[v << 4];
 	int state = apu->dsp_env_state[v] & 3;
 	int env = apu->dsp_env_value[v];
@@ -327,8 +322,24 @@ static void dsp_envelope(SnesApu* apu, int v) {
 	}
 	apu->dsp_env_state[v] = (uint8_t)((apu->dsp_env_state[v] & ~3) | (state & 3));
 	apu->dsp_env_timer[v] = (uint16_t)hidden;
-	if (dsp_rate_hit(apu->dsp_sample_num, rate)) {
-		apu->dsp_env_value[v] = (int16_t)env;
+	{
+		uint16_t period = dsp_rate_values[rate];
+		uint8_t last_rate = apu->dsp_env_rate[v];
+
+		if (last_rate != (uint8_t)rate) {
+			apu->dsp_env_rate[v] = (uint8_t)rate;
+			if (rate != 0) {
+				apu->dsp_env_wait[v] = (uint16_t)((apu->dsp_sample_num + dsp_rate_offsets[rate]) % period);
+			}
+		}
+		if (rate != 0) {
+			if (apu->dsp_env_wait[v] == 0) {
+				apu->dsp_env_value[v] = (int16_t)env;
+				apu->dsp_env_wait[v] = (uint16_t)(period - 1u);
+			} else {
+				apu->dsp_env_wait[v]--;
+			}
+		}
 	}
 }
 
@@ -336,7 +347,7 @@ static void dsp_envelope(SnesApu* apu, int v) {
 /* One voice, one sample: returns the post-envelope output                */
 /* ---------------------------------------------------------------------- */
 
-static int dsp_voice_sample(SnesApu* apu, int v, int prev_out, int* main_out, int* echo_out) {
+static inline int dsp_voice_sample(SnesApu* apu, int v, int prev_out, int* main_out, int* echo_out) {
 	uint8_t* regs = apu->dsp_regs;
 	uint8_t* r = &regs[v << 4];
 	uint8_t* ram = apu->ram;
@@ -345,6 +356,13 @@ static int dsp_voice_sample(SnesApu* apu, int v, int prev_out, int* main_out, in
 	int state = state_byte & 3;
 	int delay = (state_byte >> 2) & 7;
 	int was_delay = delay;
+	/* A released voice whose envelope has reached zero is silent and stays
+	 * silent until the next key-on (which resets its state completely). */
+	if (state == 3 && apu->dsp_env_value[v] == 0) {
+		r[8] = 0;
+		r[9] = 0;
+		return 0;
+	}
 	uint8_t header = ram[apu->dsp_brr_addr[v]]; /* block header before decode */
 	int pitch;
 	int output;
@@ -458,11 +476,28 @@ static void dsp_sample(void) {
 	}
 
 	/* noise LFSR clock (FLG bits 0-4; rate 0 never advances) */
-	if (dsp_rate_hit(apu->dsp_sample_num, regs[0x6C] & 0x1F)) {
-		uint32_t noise = apu->dsp_noise;
-		uint32_t feedback = ((noise << 13) ^ (noise << 14)) & 0x4000u;
+	{
+		int nrate = regs[0x6C] & 0x1F;
 
-		apu->dsp_noise = (noise >> 1) ^ feedback;
+		if (apu->dsp_noise_rate != (uint8_t)nrate) {
+			apu->dsp_noise_rate = (uint8_t)nrate;
+			if (nrate != 0) {
+				uint16_t period = dsp_rate_values[nrate];
+
+				apu->dsp_noise_wait = (uint16_t)((apu->dsp_sample_num + dsp_rate_offsets[nrate]) % period);
+			}
+		}
+		if (nrate != 0) {
+			if (apu->dsp_noise_wait == 0) {
+				uint32_t noise = apu->dsp_noise;
+				uint32_t feedback = ((noise << 13) ^ (noise << 14)) & 0x4000u;
+
+				apu->dsp_noise = (noise >> 1) ^ feedback;
+				apu->dsp_noise_wait = (uint16_t)(dsp_rate_values[nrate] - 1u);
+			} else {
+				apu->dsp_noise_wait--;
+			}
+		}
 	}
 
 	/* eight voices */
@@ -616,7 +651,12 @@ void dsp_reset(void) {
 		apu->dsp_env_state[v] = 0;
 		apu->dsp_env_value[v] = 0;
 		apu->dsp_env_timer[v] = 0;
+		apu->dsp_env_rate[v] = 0xFFu;
+		apu->dsp_env_wait[v] = 0;
 	}
+	apu->dsp_noise_rate = 0xFFu;
+	apu->dsp_noise_wait = 0;
+	apu->dsp_pending = 0;
 	for (i = 0; i < 8; i++) {
 		apu->dsp_echo_hist[i][0] = 0;
 		apu->dsp_echo_hist[i][1] = 0;

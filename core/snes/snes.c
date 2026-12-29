@@ -64,9 +64,10 @@ enum {
 
 static int snes_rom_hit(uint32_t bank, uint32_t off) {
 	/* LoROM: 00-3F,80-BF upper half; 40-7D,C0-FF full bank.
-	 * HiROM: 00-3F,80-BF upper half; 40-7D,C0-FF full bank. */
+	 * HiROM: 00-3F,80-BF upper half; 40-7D,C0-FF full bank.
+	 * Banks 7E/7F are WRAM and never reach this test. */
 	if (bank & 0x40) {
-		return bank < 0x7E;
+		return 1;
 	}
 	return off >= 0x8000;
 }
@@ -948,7 +949,6 @@ static void snes_run_scanline(uint32_t line) {
 		cpu65816_run();
 
 		g_snes.master_time += (uint64_t)seg;
-		apu_sync();
 
 		/* auto-joypad result latch */
 		if (g_snes.joy_busy_until && g_snes.master_time >= g_snes.joy_busy_until) {
@@ -973,6 +973,10 @@ void snes_run_frame(uint16_t* framebuffer, int stride) {
 	for (line = 0; line < SNES_LINES_PER_FRAME; line++) {
 		snes_run_scanline(line);
 	}
+	/* The APU only needs to keep up at port accesses (apu_port_read/write
+	 * sync) and for audio output; syncing once per frame keeps the SPC700
+	 * and S-DSP code out of the per-scanline instruction working set. */
+	apu_sync();
 }
 
 void snes_set_pad(uint16_t buttons) {

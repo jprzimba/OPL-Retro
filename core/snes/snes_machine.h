@@ -4,6 +4,21 @@
 #include <stdint.h>
 #include <stddef.h>
 
+/* Force inlining of the small hot helpers in the emulation core. */
+#if defined(_MSC_VER)
+#define SNES_FORCEINLINE __forceinline
+#define SNES_ALWAYSINLINE __forceinline
+#define SNES_ALIGN16 __declspec(align(16))
+#elif defined(__GNUC__)
+#define SNES_FORCEINLINE inline
+#define SNES_ALWAYSINLINE inline __attribute__((always_inline))
+#define SNES_ALIGN16 __attribute__((aligned(16)))
+#else
+#define SNES_FORCEINLINE inline
+#define SNES_ALWAYSINLINE inline
+#define SNES_ALIGN16
+#endif
+
 /*
  * Internal contract of the SNES core.
  *
@@ -200,6 +215,13 @@ typedef struct
 	uint16_t dsp_echo_wpos; /* echo write position (word offset)      */
 	uint16_t dsp_echo_len; /* echo region length (words)             */
 	uint16_t dsp_echo_timer; /* samples until the next echo block      */
+	/* incremental rate counters (avoid the per-sample modulo) and the
+	 * deferred DSP cycle budget flushed once per apu_sync() */
+	uint16_t dsp_env_wait[8];
+	uint16_t dsp_noise_wait;
+	uint16_t dsp_pending;
+	uint8_t dsp_env_rate[8];
+	uint8_t dsp_noise_rate;
 	int16_t dsp_last_out[2]; /* last mixed output (for echo/feedback)  */
 
 	/* 32 kHz stereo output ring (pairs of int16: L, R) */

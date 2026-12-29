@@ -70,6 +70,37 @@ wall-clock time.
 complement, reset vector, printable title), reads the SRAM size byte and
 then resets the machine. The ROM buffer stays owned by the caller.
 
+
+## Performance notes (PS2)
+
+The EE runs at 295 MHz with a 16 KB instruction cache and an 8 KB data
+cache, so both instruction count and code/data footprint matter:
+
+* **PPU**: layers render 8-pixel tile spans into 16-bit tokens
+  (priority | group | palette index) instead of per-pixel colour arrays;
+  pixel decode uses nibble expansion tables; windows are baked into the
+  tokens once per line with a single-window range fast path and rebuilt
+  only when the window registers change; the compositor unrolls the layer
+  priority selection, specialises the common one-subscreen-layer case and
+  short-circuits pixels that colour math cannot touch (brightness 15 goes
+  straight through a | 0x8000 CGRAM shadow table).
+* **APU**: pu_sync() runs once per frame plus before every CPU access
+  to $2140- (port helpers sync), so SPC700/S-DSP code stays out of
+  the per-scanline working set while port timing stays exact. SPC bus
+  cycles are batched into one dsp_run() per sync, timers use a cheap
+  prescaler branch and the DSP rate counters avoid per-sample modulo.
+  Released voices with a zero envelope are skipped.
+* **CPU**: inline WRAM/ROM fast paths for the 65816 bus (I/O, SRAM and
+  open bus fall back to the full bus), with the small helpers inlined.
+* **Build**: the emulation cores are compiled with -Os (the 65816
+  interpreter is ~6 KB and the PPU ~8 KB, so the CPU+PPU working set fits
+  the 16 KB instruction cache); snes_ps2.c stays at -O3.
+
+Host profiling (pc/snestest, frames 600-900 of Super Mario World):
+`10.5 M -> ~4.1 M` TSC ticks per frame (≈2.5x faster), with the PPU
+at ~58% and the CPU+APU at ~40%.  Results on real hardware depend on the
+I-cache effect of the -Os core builds.
+
 ## Known limitations (v1)
 
 * NTSC only, 224 visible lines (no overscan/interlace output).
