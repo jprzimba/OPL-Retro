@@ -129,6 +129,8 @@ static void dsp_key_on(SnesApu* apu, int v) {
 	apu->dsp_env_state[v] = (uint8_t)(5 << 2); /* key-on delay 5, attack */
 	apu->dsp_env_value[v] = 0;
 	apu->dsp_env_timer[v] = 0;
+	apu->dsp_env_rate[v] = 0xFFu;
+	apu->dsp_env_wait[v] = 0;
 	apu->dsp_silent_mask = (uint8_t)(apu->dsp_silent_mask & ~(1u << v));
 	regs[0x7C] = (uint8_t)(regs[0x7C] & ~(1u << v)); /* clear ENDX bit */
 }
@@ -145,7 +147,7 @@ static SNES_ALWAYSINLINE void dsp_decode_brr(SnesApu* apu, int v) {
 	uint8_t off = apu->dsp_brr_off[v];
 	uint8_t header = ram[addr];
 	int shift = header >> 4;
-	int filter = (header >> 2) & 3;
+	int filter = header & 0x0Cu;
 	int b0 = ram[(addr + off) & 0xFFFFu];
 	int b1 = ram[(addr + (uint8_t)(off + 1u)) & 0xFFFFu];
 	int16_t* pool = apu->dsp_pool[v];
@@ -224,7 +226,7 @@ static SNES_ALWAYSINLINE void dsp_decode_brr(SnesApu* apu, int v) {
 
 static SNES_ALWAYSINLINE int dsp_interpolate(SnesApu* apu, int v, int pos) {
 	int offset = (pos >> 4) & 0xFF;
-	int g = (pos >> 12) - 1; /* pool index; always 0..4 (cursor clamped) */
+	int g = (pos >> 12) - 1; /* pool index; always 0..3 (cursor clamped) */
 	const int16_t* pool = apu->dsp_pool[v];
 	const int16_t* fwd;
 	const int16_t* rev;
@@ -311,8 +313,8 @@ static SNES_ALWAYSINLINE void dsp_envelope(SnesApu* apu, int v, uint16_t sample_
 		state = 2;
 	}
 	hidden = env;
-	if ((unsigned)env > 0x7FFFu) {
-		env = (env < 0) ? 0 : 0x7FFF;
+	if ((unsigned)env > 0x7FF0u) {
+		env = (env < 0) ? 0 : 0x7FF0;
 		if (state == 0) {
 			state = 1; /* attack -> decay at full level */
 		}
@@ -382,10 +384,12 @@ static SNES_ALWAYSINLINE int dsp_voice_sample(SnesApu* apu, int v, int prev_out,
 		}
 	}
 
-	/* decode a new BRR group when the cursor reaches the pool ceiling */
+	/* Cursor q is the reference interp_pos + 0x1000.  Decode when the
+	 * window reaches the next 4-sample group (q >= 0x5000), then rebase
+	 * to q - 0x4000 so interpolate() always sees g = 0..3. */
 	brr_end = apu->dsp_brr_end[v];
 	q = apu->dsp_pitch_cnt[v];
-	if (q >= 0x6000u) {
+	if (q >= 0x5000u) {
 		dsp_decode_brr(apu, v);
 		q -= 0x4000u;
 	}
@@ -421,13 +425,14 @@ static SNES_ALWAYSINLINE int dsp_voice_sample(SnesApu* apu, int v, int prev_out,
 	}
 	apu->dsp_env_state[v] = (uint8_t)((state & 3) | ((delay & 7) << 2));
 	apu->dsp_env_value[v] = (int16_t)env;
-	if (!was_delay) {
+	if (!delay) {
 		dsp_envelope(apu, v, sample_num);
-
+	}
+	if (!was_delay) {
 		/* advance the cursor (never during the key-on delay) */
 		q += (uint32_t)pitch;
-		if (q > 0x9FFFu) {
-			q = 0x9FFFu; /* the decoder can only supply four samples/step */
+		if (q > 0x8FFFu) {
+			q = 0x8FFFu; /* interp_pos <= 0x7fff, plus 0x1000 bias */
 		}
 		apu->dsp_pitch_cnt[v] = q;
 	}
@@ -645,6 +650,7 @@ uint8_t dsp_read(uint8_t reg) {
 static void dsp_update_voice_cfg(SnesApu* apu, int v) {
 	uint8_t* r = &apu->dsp_regs[v << 4];
 	uint8_t r5 = r[5];
+	uint8_t r6 = r[6];
 	uint8_t r7 = r[7];
 
 	apu->dsp_vol_l[v] = (int8_t)r[0];
@@ -657,13 +663,13 @@ static void dsp_update_voice_cfg(SnesApu* apu, int v) {
 		apu->dsp_cfg_attack_rate[v] = ar;
 		apu->dsp_cfg_attack_step[v] = (int16_t)((ar < 31u) ? 0x200 : 0x4000);
 	}
-	apu->dsp_cfg_sustain_rate[v] = (uint8_t)(r5 & 0x1Fu);
+	apu->dsp_cfg_sustain_rate[v] = (uint8_t)(r6 & 0x1Fu);
 	apu->dsp_cfg_decay_rate[v] = (uint8_t)((((r5 >> 3) & 0x0Eu) + 0x10u));
 	apu->dsp_cfg_gain_mode[v] = (uint8_t)(r7 >> 5);
 	apu->dsp_cfg_gain_rate[v] = (uint8_t)(r7 & 0x1Fu);
 	apu->dsp_cfg_gain_level[v] = (int16_t)((r7 & 0x7Fu) << 8);
 	if (apu->dsp_cfg_adsr[v]) {
-		apu->dsp_cfg_sustain_level[v] = (uint8_t)(r5 >> 5);
+		apu->dsp_cfg_sustain_level[v] = (uint8_t)(r6 >> 5);
 		apu->dsp_env_direct[v] = 0;
 	} else {
 		apu->dsp_cfg_sustain_level[v] = (uint8_t)(r7 >> 5);

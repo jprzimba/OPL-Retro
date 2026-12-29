@@ -1141,15 +1141,21 @@ uint32_t snes_sound_generate(int16_t* out, uint32_t max_pairs) {
 				n--;
 				g_snes.rs_state = 3;
 				break;
-			default:
-				out[0] = snes_mix3(g_snes.rs_next[0], g_snes.rs_in[0]);
-				out[1] = snes_mix3(g_snes.rs_next[1], g_snes.rs_in[1]);
+			default: {
+				/* Third output of the 3:2 group: one third of the way from
+				 * the previous lookahead pair (rs_next) to the next input
+				 * pair, which becomes the next rs_in. */
+				if (!snes_ring_pop(g_snes.rs_in)) {
+					dry = 1;
+					break;
+				}
+				out[0] = snes_mix3(g_snes.rs_in[0], g_snes.rs_next[0]);
+				out[1] = snes_mix3(g_snes.rs_in[1], g_snes.rs_next[1]);
 				out += 2;
 				n--;
-				g_snes.rs_in[0] = g_snes.rs_next[0];
-				g_snes.rs_in[1] = g_snes.rs_next[1];
 				g_snes.rs_state = 1;
 				break;
+			}
 		}
 	}
 

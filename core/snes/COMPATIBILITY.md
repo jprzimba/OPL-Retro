@@ -52,3 +52,12 @@ known limitations and status.
    active segment boundaries at dot 0 and dot 274 were sampled, and both
    read as H-Blank. Removing the dot-0 condition lets the count clear at
    the start of the active display.
+5. **Audio compared against Snes9x 1.63** exposed several core sound bugs
+   that host bit-identical WAV checks had preserved: the BRR filter decoded
+   with a 2-bit shifted selector, ADSR2 sustain level/rate were taken from
+   ADSR1, the voice interpolation cursor was biased/decoded at the wrong
+   threshold, and the 3:2 output resampler consumed three outputs per input
+   pair (dropping half the DSP ring). Fixing these, plus removing the PS2 3x
+   playback gain (which clipped the now-correct level), restored the missing
+   sustain and high-frequency content and roughly matched Snes9x loudness
+   and spectral balance.

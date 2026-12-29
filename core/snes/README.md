@@ -59,15 +59,15 @@ The frame is 262 scanlines x 341 dots x 4 master cycles (21477272 Hz).
 The S-DSP pushes 32 kHz stereo pairs into a 4096-pair ring. Each frame
 `snes_sound_generate()` drains it and resamples 3:2 to 48 kHz using an
 integer accumulator, returning the exact pair count for the frame
-(798/799 at 60.0988 Hz). On the PS2 the frontend applies a playback-only 3x
-gain and linearly time-stretches that frame's pairs in one pass before
-handing them to `audsrv` (configured for 48 kHz stereo S16). The stretch
-target follows a slow 1/128 frame-period tracker rather than the raw frame
-delta, so a single missed VSync does not momentarily halve the pitch; at the
-nominal 60 Hz it is a ~0.2% stretch (about 801 pairs/frame), and when the
-core runs slower the audio follows the slower video instead of leaving
-underrun gaps between frames. The core output (and the host WAV) stays
-unchanged.
+(798/799 at 60.0988 Hz). The 3:2 48 kHz output is at unity gain and matches
+the S-DSP full-scale level. On the PS2 the frontend is only a playback stage
+(`audsrv` is configured for 48 kHz stereo S16): it linearly time-stretches
+the frame's pairs to a slow 1/128 frame-period tracker. At the nominal 60 Hz
+this is a ~0.2% stretch (about 801 pairs/frame); when the core runs slower
+the audio follows the slower video instead of leaving underrun gaps between
+frames. A single missed VSync cannot halve the pitch because the tracker
+uses the smoothed period, not the raw frame delta. The core output (and the
+host WAV) is unchanged by the playback stage.
 
 ## ROM loading
 
@@ -130,31 +130,36 @@ cache, so both instruction count and code/data footprint matter:
   256-opcode switch is forced to `-Os` (~9 KB), keeping the hot path smaller
   and faster than the all-`-Os` build.
 * **S-DSP**: per-voice volume, pitch, ADSR/GAIN derived rates and direct
-  gain levels are cached when DSP registers are written; BRR block end
-  flags and Gaussian pool indices are cached; silent released voices set a
-  per-voice mask and are skipped before touching the pool; the hot register
-  flags are hoisted out of the voice loop.  DSP sample batches are deferred
-  across the frequent CPU APU-port `apu_sync()` calls and flushed only
-  before a DSP register read/write or at end of frame, so port polling does
-  not switch into the DSP for a couple of samples at a time.  Master-time
-  to SPC-cycle conversion uses an exact 32-bit chunked remainder (no 64-bit
-  software divide per port sync).
+  gain levels are cached when DSP registers are written; sustain level/rate
+  come from ADSR2 and the BRR filter selector is the 2-bit field at bits
+  2-3 of the block header (0 = none, 4/8/12); the playback cursor is kept
+  as `interp_pos + 0x1000`, decodes at `0x5000` and clamps at `0x8fff` to
+  match the reference 4-sample window. BRR block end flags and Gaussian
+  pool indices are cached; silent released voices set a per-voice mask and
+  are skipped before touching the pool; the hot register flags are hoisted
+  out of the voice loop. DSP sample batches are deferred across the frequent
+  CPU APU-port `apu_sync()` calls and flushed only before a DSP register
+  read/write or at end of frame, so port polling does not switch into the
+  DSP for a couple of samples at a time. Master-time to SPC-cycle conversion
+  uses an exact 32-bit chunked remainder (no 64-bit software divide per port
+  sync).
 * **CPU**: a 256-entry per-bank ROM/WRAM mapping (1 KB total) plus inline
   WRAM-mirror/7E/7F checks keeps CPU data access inside the EE's 8 KB data
   cache; program fetch uses a cached PBR bank pointer/mask. The interpreter
-  keeps the hottest addressing/ALU/branch/transfer/stack opcodes in a compact
-  inline fast path and moves the rest of the 256-opcode decoder into a
-  separate cold function, with the same timing modifiers. The FastROM flag
-  for the current PBR is cached and only refreshed on PBR/MEMSEL changes,
-  NZ/CMP flag updates are branchless, and the idle-loop detector first checks
-  the target opcode through the cached bank pointer so taken branches do not
-  call into the out-of-line peek helper unless the target begins with one of
-  the three single-read opcodes. Host validation confirms bit-identical
-  frames and audio.
-* **Build**: `snes.c` and `snes_ppu.c` use `-O2`; `cpu65816.c` and
-  `spc700.c` use `-Os` with the hot lookup/dispatch paths kept compact;
-  `s_dsp.c` and `snes_ps2.c` use `-O3`; `snes_mmi.S` supplies the R5900
-  MMI and full-line kernels.
+  keeps the hottest addressing/ALU/branch opcodes in a compact inline fast
+  path (~8 KB) and moves the rest of the 256-opcode decoder into a separate
+  cold function, with the same timing modifiers. The FastROM cycle
+  multiplier for the current PBR is cached and only refreshed on
+  PBR/MEMSEL changes, NZ/CMP flag updates are branchless, and the idle-loop
+  detector first checks the target opcode through the cached bank pointer
+  so taken branches do not call into the out-of-line peek helper unless the
+  target begins with one of the three single-read opcodes. Host validation
+  confirms bit-identical frames and audio against the corrected reference.
+* **Build**: `snes.c` and `snes_ppu.c` use `-O2`; `cpu65816.c` uses `-Os`
+  with a compact hot path (~8 KB); `spc700.c` uses `-O2` for the hot
+  interpreter (~11.4 KB) with the cold 256-opcode switch forced to `-Os`
+  (~9 KB); `s_dsp.c` and `snes_ps2.c` use `-O3`; `snes_mmi.S` supplies the
+  R5900 MMI and full-line kernels.
 
 Host validation (`pc/snestest`, Super Mario World frames 600/1200): output
 is pixel-identical to the reference frames and the 48 kHz WAV is

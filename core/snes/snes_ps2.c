@@ -38,7 +38,6 @@
  * frame's pairs to match real elapsed time (keeping audio continuous and in
  * sync with the slowed video/game) into this buffer. */
 #define SNES_AUDIO_OUT_MAX_SAMPLES 2048
-#define SNES_AUDIO_CYCLES_PER_MS 294912ull
 
 static uint16_t snes_framebuffer[SNES_FB_TEX_WIDTH * SNES_FB_TEX_HEIGHT] __attribute__((aligned(64)));
 static int16_t snes_audio_buffer[SNES_AUDIO_MAX_SAMPLES * 2] __attribute__((aligned(64)));
@@ -830,20 +829,16 @@ static SNES_PS2_NOINLINE void snes_draw_diagnostics(uint16_t* fb, int fb_width, 
 	snes_fb_text(fb, fb_width, 4, y, max_x, line, fg);
 	y += line_height;
 
-	snes_fb_text(fb, fb_width, 4, y, max_x, "R2:diag v12 START+SELECT:exit", fg);
+	snes_fb_text(fb, fb_width, 4, y, max_x, "R2:diag v13 START+SELECT:exit", fg);
 }
 
-/* Playback-stage gain so SNES output sits in the same loudness range as
- * OPL menu audio and TV sources. Kept outside snes_sound_generate() so host WAV
- * regression checks remain bit-identical. The SMW reference peaks around
- * -10 dBFS, so 3x (+9.5 dB) stays below full scale there while making the
- * console output clearly audible; rare peaks are saturated.
- *
- * Linear time-stretch plus gain in one pass for the PS2 playback stage.
- * Endpoints are anchored so consecutive frames join without a phase jump.
- * The pair count comes from a smoothed frame period (never a single missed
- * VSync), so at ~60 Hz this is a ~0.2% stretch and at lower rates it keeps
- * the 48 kHz stream fed instead of dropping audio between frames. */
+/* Linear time-stretch (unity gain) for the PS2 playback stage.  The core
+ * output already matches the S-DSP full-scale level, so no extra gain is
+ * applied here.  Endpoints are anchored so consecutive frames join without a
+ * phase jump.  The pair count comes from a smoothed frame period (never a
+ * single missed VSync), so at ~60 Hz this is a ~0.2% stretch and at lower
+ * rates it keeps the 48 kHz stream fed instead of dropping audio between
+ * frames. */
 static SNES_PS2_NOINLINE uint32_t snes_audio_output(const int16_t* in, uint32_t in_pairs, int16_t* out, uint32_t out_pairs) {
 	uint32_t j;
 
@@ -851,63 +846,38 @@ static SNES_PS2_NOINLINE uint32_t snes_audio_output(const int16_t* in, uint32_t 
 		return 0;
 	}
 	if (in_pairs == 1) {
-		int32_t l = (int32_t)in[0] * 3;
-		int32_t r = (int32_t)in[1] * 3;
-
-		if (l > 32767) {
-			l = 32767;
-		} else if (l < -32768) {
-			l = -32768;
-		}
-		if (r > 32767) {
-			r = 32767;
-		} else if (r < -32768) {
-			r = -32768;
-		}
 		for (j = 0; j < out_pairs; j++) {
-			out[j * 2] = (int16_t)l;
-			out[j * 2 + 1] = (int16_t)r;
+			out[j * 2] = in[0];
+			out[j * 2 + 1] = in[1];
 		}
 		return out_pairs;
 	}
+	if (out_pairs == in_pairs) {
+		memcpy(out, in, (size_t)in_pairs * 4u);
+		return out_pairs;
+	}
+	if (out_pairs == 1) {
+		out[0] = in[0];
+		out[1] = in[1];
+		return 1;
+	}
 	{
-		uint32_t step = (out_pairs == in_pairs) ? 65536u : (uint32_t)(((uint64_t)(in_pairs - 1u) << 16) / (uint64_t)(out_pairs - 1u));
+		uint32_t step = (uint32_t)(((uint64_t)(in_pairs - 1u) << 16) / (uint64_t)(out_pairs - 1u));
 		uint32_t pos = 0;
 
 		for (j = 0; j < out_pairs; j++) {
-			int32_t l, r;
-
-			if (out_pairs != in_pairs && j + 1u == out_pairs) {
-				l = in[(in_pairs - 1u) * 2];
-				r = in[(in_pairs - 1u) * 2 + 1];
-			} else if (out_pairs == in_pairs) {
-				const int16_t* a = in + j * 2u;
-
-				l = a[0];
-				r = a[1];
+			if (j + 1u == out_pairs) {
+				out[j * 2] = in[(in_pairs - 1u) * 2];
+				out[j * 2 + 1] = in[(in_pairs - 1u) * 2 + 1];
 			} else {
 				uint32_t idx = pos >> 16;
 				int32_t frac = (int32_t)((pos >> 4) & 0xFFFu);
-				const int16_t* a = in + idx * 2u;
-				const int16_t* b = a + 2;
+				const int16_t* ia = in + idx * 2u;
+				const int16_t* ib = ia + 2;
 
-				l = a[0] + (((int32_t)b[0] - (int32_t)a[0]) * frac >> 12);
-				r = a[1] + (((int32_t)b[1] - (int32_t)a[1]) * frac >> 12);
+				out[j * 2] = (int16_t)(ia[0] + ((((int32_t)ib[0] - (int32_t)ia[0]) * frac) >> 12));
+				out[j * 2 + 1] = (int16_t)(ia[1] + ((((int32_t)ib[1] - (int32_t)ia[1]) * frac) >> 12));
 			}
-			l *= 3;
-			r *= 3;
-			if (l > 32767) {
-				l = 32767;
-			} else if (l < -32768) {
-				l = -32768;
-			}
-			if (r > 32767) {
-				r = 32767;
-			} else if (r < -32768) {
-				r = -32768;
-			}
-			out[j * 2] = (int16_t)l;
-			out[j * 2 + 1] = (int16_t)r;
 			pos += step;
 		}
 	}
