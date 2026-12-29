@@ -46,3 +46,9 @@ known limitations and status.
    offset was missing), so `7E:xxxx` and `7F:xxxx` collided and corrupted the
    game's code table - the crash showed up as a `BRK` through the `$FFFF`
    vector.
+4. **`HVBJOY.$4212` bit 6 was stuck high at dot 0** (dot 0 was treated as
+   H-Blank), so `LDY #$20 / BIT $4212 / BVS` wait loops never exited.
+   Starting a game in Super Mario World hung on a black screen; only the
+   active segment boundaries at dot 0 and dot 274 were sampled, and both
+   read as H-Blank. Removing the dot-0 condition lets the count clear at
+   the start of the active display.

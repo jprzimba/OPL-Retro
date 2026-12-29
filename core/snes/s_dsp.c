@@ -360,6 +360,7 @@ static SNES_ALWAYSINLINE int dsp_voice_sample(SnesApu* apu, int v, int prev_out,
 	if ((state == 3) && (apu->dsp_env_value[v] == 0)) {
 		r[8] = 0;
 		r[9] = 0;
+		apu->dsp_silent_mask |= (uint8_t)vbit;
 		return 0;
 	}
 
@@ -508,6 +509,10 @@ static void dsp_sample(void) {
 
 	/* eight voices */
 	for (v = 0; v < 8; v++) {
+		if (apu->dsp_silent_mask & (uint8_t)(1u << v)) {
+			prev_out = 0;
+			continue;
+		}
 		prev_out = dsp_voice_sample(apu, v, prev_out, main_out, echo_out, flg, koff, pmon, non, eon, sample_num);
 	}
 

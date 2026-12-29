@@ -321,19 +321,10 @@ void ppu_reset(void) {
 	/* g_snes.fb is intentionally left untouched */
 }
 
-/* Called once per frame from snes_run_frame: refreshes the parts of the
- * scratchpad that are not rewritten by the line renderers. */
+/* Called once per frame from snes_run_frame.  The scratchpad tables are
+ * rebuilt by ppu_reset() and kept in sync at their write sites (CGRAM,
+ * VRAM/OAM/LBG registers), so there is no per-frame scratchpad refresh. */
 void ppu_frame_begin(void) {
-	SnesPpu* p = &g_snes.ppu;
-	unsigned i;
-
-	ppu_mem_init();
-	build_spread();
-	for (i = 0; i < 256; i++) {
-		s_cgram_out[i] = (uint16_t)(p->cgram[i] | 0x8000u);
-	}
-	s_win_sig0 = s_win_sig1 = s_win_sig2 = 0xFFFFFFFFu;
-	s_cgram_gen++;
 }
 
 void ppu_write(uint8_t reg, uint8_t value) {
@@ -1684,7 +1675,7 @@ void ppu_render_line(int line) {
 		int backdrop_math = (cgadsub >> 5) & 1;
 		uint16_t backdrop_plain = (bright == NULL) ? s_cgram_out[0] : (uint16_t)(0x8000u | mix_bright(bright, (uint16_t)(s_cgram_out[0] & 0x7FFFu)));
 
-		if (bright == NULL && !has_force && ((cgadsub & 0x1Fu) == 0) && !direct_ok && ((cgadsub >> 5) & 1) && bmode && need_sub && !subtract && !halfbit && s_wc_const == 2 && mn == 3 && sn == 1) {
+		if (bright == NULL && !has_force && ((cgadsub & 0x1Fu) == 0) && !direct_ok && ((cgadsub >> 5) & 1) && bmode && need_sub && !subtract && !halfbit && (s_wc_const != 0u) && cw_math[s_wc_const - 1u] && mn == 3 && sn == 1) {
 			/* Common case (e.g. Super Mario World): three opaque-capable main
 			 * layers, one subscreen layer, only the backdrop uses add-type
 			 * colour math with brightness 15. */

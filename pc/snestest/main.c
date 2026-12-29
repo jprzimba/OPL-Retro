@@ -15,6 +15,7 @@
  *   -t   trace CPU instructions starting at frame `start` (needs SNES_CPU_TRACE)
  *   -m   hex-dump `len` bytes at `addr` after frame `frame`
  *   -wr  trace writes to [addr, addr+len) from frame `frame` (SNES_BUS_TRACE)
+ *   -i   hold SNES pad `mask` (hex) for `duration` frames starting at `frame`
  */
 
 #include "../../core/snes/snes_machine.h"
@@ -48,6 +49,26 @@ void snes_bus_trace_write(uint32_t address, uint8_t value) {
 static int s_dump_addr = -1;
 static unsigned int s_dump_len = 64;
 static int s_dump_frame = -1;
+
+#define MAX_PAD_EVENTS 16
+typedef struct {
+	int frame;
+	int duration;
+	uint16_t mask;
+} PadEvent;
+static PadEvent s_pad_events[MAX_PAD_EVENTS];
+static int s_pad_event_count;
+
+static uint16_t pad_state_for_frame(int frame) {
+	uint16_t mask = 0;
+
+	for (int i = 0; i < s_pad_event_count; i++) {
+		if (frame >= s_pad_events[i].frame && frame < s_pad_events[i].frame + s_pad_events[i].duration) {
+			mask |= s_pad_events[i].mask;
+		}
+	}
+	return mask;
+}
 
 /* Raw memory peek for the -m dump option (no I/O side effects). */
 static uint8_t mem_peek(uint32_t addr) {
@@ -296,6 +317,16 @@ int main(int argc, char** argv) {
 			prefix = argv[++i];
 		} else if (!strcmp(argv[i], "-w") && i + 1 < argc) {
 			wav_path = argv[++i];
+		} else if (!strcmp(argv[i], "-i") && i + 1 < argc) {
+			int fr = 0, dur = 1;
+			unsigned int mask = 0;
+
+			if ((sscanf(argv[++i], "%d:%x:%d", &fr, &mask, &dur) >= 2) && (s_pad_event_count < MAX_PAD_EVENTS)) {
+				s_pad_events[s_pad_event_count].frame = fr;
+				s_pad_events[s_pad_event_count].mask = (uint16_t)mask;
+				s_pad_events[s_pad_event_count].duration = (dur > 0) ? dur : 1;
+				s_pad_event_count++;
+			}
 		} else if (!strcmp(argv[i], "-v")) {
 			s_verbose = 1;
 		} else if (!strcmp(argv[i], "-m") && i + 1 < argc) {
@@ -368,6 +399,7 @@ int main(int argc, char** argv) {
 			g_snes_trace_on = 1;
 		}
 #endif
+		snes_set_pad(pad_state_for_frame(f));
 		snes_run_frame(s_fb, SNES_SCREEN_W);
 
 		if (s_verbose) {

@@ -78,11 +78,9 @@ cache, so both instruction count and code/data footprint matter:
 
 * **PPU scratchpad**: the hot per-line tables (token rows, window masks,
   CGRAM shadow, subscreen blend table, bit-spread tables) live in the 16 KB
-  EE scratchpad at `0x70000000`, outside the data cache, and are refreshed
-  at the start of every frame (`ppu_frame_begin()`). Rows are 288 tokens
-  with 16 tokens of left padding so the BG renderer can write screen-aligned
-  chunks shifted by `-(hofs & 7)` and the compositor always reads aligned
-  16-byte token groups.
+  EE scratchpad at `0x70000000`, outside the data cache, and are built once
+  by `ppu_reset()`; their write sites keep CGRAM/window state in sync, so
+  there is no per-frame scratchpad rebuild.
 * **PPU background renderer**: `ppu_render_bg_ee` in `snes_mmi.S` renders a
   full scanline for 2/4/8 bpp, tile_size 0, no mosaic/hires/offset-per-tile
   in hand-written R5900 assembly. It fetches map entries and bitplanes,
@@ -92,12 +90,15 @@ cache, so both instruction count and code/data footprint matter:
   them with unaligned `SDL`/`SDR` pairs. Host builds keep the scalar C fast
   path (same output layout).
 * **PPU compositor**: the common 3-main/1-sub, brightness 15, backdrop
-  add-math case runs in `ppu_composite_fast_ee` (R5900 assembly): 128-bit
-  loads of the layer tokens, biased `PMAXH` max of the three main layers,
-  transparent-lane subscreen selection, parallel 8-pixel gather, and direct GPR lane extraction (no scratch store-load stall) plus one gather from the combined
-  512-entry table (CGRAM shadow followed by the subscreen additive blend
-  table, rebuilt with MMI `PADDH`/`PSUBH` only when CGRAM changed). Other
-  modes use the C compositor with the same token rows.
+  add-math case (with a uniform-enabled colour-math window, including the
+  gameplay window configuration used by Super Mario World) runs in
+  `ppu_composite_fast_ee` (R5900 assembly): 128-bit loads of the layer
+  tokens, biased `PMAXH` max of the three main layers, transparent-lane
+  subscreen selection, parallel 8-pixel gather, and direct GPR lane
+  extraction (no scratch store-load stall) plus one gather from the
+  combined 512-entry table (CGRAM shadow followed by the subscreen additive
+  blend table, rebuilt with MMI `PADDH`/`PSUBH` only when CGRAM changed).
+  Other modes use the C compositor with the same token rows.
 * **DMA**: GP-DMA writes to PPU/APU B-bus registers bypass snes_bus_write classification and A-bus reads use a direct WRAM/ROM fast path.
 * **PPU OBJ**: OAM is evaluated once per frame per scanline list and cached
   per sprite; each scanline clears its token row with 32 `SQ` zero stores
@@ -106,24 +107,26 @@ cache, so both instruction count and code/data footprint matter:
   to `$2140-$2143`. Master time is converted once per sync into a 32-bit
   SPC cycle budget, so the per-access tick is a simple decrement; timers are
   advanced lazily from `spc_total` only on timer register accesses; the DSP
-  receives `spc_total - dsp_done_total` cycles per sync. SPC700 memory
-  helpers are slimmed and always-inlined, and dummy cycle reads are plain
-  idle ticks.
+  receives `spc_total - dsp_done_total` cycles per sync. The SPC700 keeps a
+  small hot opcode path for the frequent branch/load/store/shift opcodes
+  and leaves the cold 256-case interpreter out of line with non-inlined
+  accessors, so both paths fit their hot instruction footprints on the EE.
 * **S-DSP**: per-voice volume, pitch, ADSR/GAIN derived rates and direct
   gain levels are cached when DSP registers are written; BRR block end
-  flags and Gaussian pool indices are cached; silent released voices are
-  skipped before touching the pool; the hot register flags are hoisted out
-  of the voice loop.
-* **CPU**: a 2048-entry 8 KB page map (built at reset) maps WRAM/ROM/SRAM pages to direct host pointers, so every hot memory access is a table load + byte load (I/O and non-power-of-two ROMs stay NULL and use the full bus). fetch8/operand_read/cpu_rd8/cpu_wr8 are always-inlined at -Os (14.5 KB total, cpu65816_run 10.9 KB) to fit the 16 KB I-cache while removing all per-instruction calls; generic idle wait-loop fast-forward is unchanged.
-  back to the full bus), always-inline small helpers, and generic
-  fast-forward of idle wait loops (a taken backward branch whose body is
-  a single side-effect-free read of WRAM or HVBJOY, e.g. `LDA $10 / BEQ -4`
-  or `BIT $4212 / BPL -5`): the rest of the CPU segment is consumed at once
-  because the condition cannot change before the next segment boundary.
-* **Build**: `snes.c`, `cpu65816.c`, `snes_ppu.c`, `s_dsp.c` use `-O2`;
-  `snes_ps2.c` uses `-O3`; `spc700.c` uses `-Os` with the bus helpers
-  always-inlined to keep the interpreter inside the 16 KB I-cache;
-  `snes_mmi.S` supplies the R5900 MMI and full-line kernels.
+  flags and Gaussian pool indices are cached; silent released voices set a
+  per-voice mask and are skipped before touching the pool; the hot register
+  flags are hoisted out of the voice loop.
+* **CPU**: a 256-entry per-bank ROM/WRAM mapping (1 KB total) plus inline
+  WRAM-mirror/7E/7F checks keeps CPU data access inside the EE's 8 KB data
+  cache; program fetch uses a cached PBR bank pointer/mask. The interpreter
+  keeps the frequent 2/4/8-bit addressing/ALU/branch opcodes in a compact
+  inline fast path and moves the full 256-opcode decoder into a separate
+  cold function, with the same timing modifiers and generic idle-loop
+  fast-forward. Host validation confirms bit-identical frames and audio.
+* **Build**: `snes.c` and `snes_ppu.c` use `-O2`; `cpu65816.c` and
+  `spc700.c` use `-Os` with the hot lookup/dispatch paths kept compact;
+  `s_dsp.c` and `snes_ps2.c` use `-O3`; `snes_mmi.S` supplies the R5900
+  MMI and full-line kernels.
 
 Host validation (`pc/snestest`, Super Mario World frames 600/1200): output
 is pixel-identical to the reference frames and the 48 kHz WAV is
@@ -161,7 +164,10 @@ Useful debug switches (see the header of `pc/snestest/main.c`):
 * `-v` - machine state after every frame (PC, P, S, PPU registers, ring).
 * `-t start:count` - instruction trace from frame `start` (trace build only).
 * `-m addr:len@frame` - hex dump of memory after a frame (e.g. `-m 7f8000:96@261`).
-* `-wr addr:len@frame` - log every write into a range (trace build only).
+* `-wr addr:len@frame` - log every write into a range (trace build only)
+* `-i frame:mask:duration` - hold pad buttons `mask` (hex) for N frames
+  (e.g. `-i 900:1000:5` presses START; used to validate title -> file
+  select -> gameplay transitions).
 
 `cpu65816.c` and `snes.c` contain the hooks for these, guarded by
 `SNES_CPU_TRACE` / `SNES_BUS_TRACE`; normal builds (and the PS2 Makefile)

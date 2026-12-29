@@ -283,7 +283,7 @@ static uint8_t snes_cpu_io_read(uint32_t off) {
 			if (g_snes.joy_busy_until && g_snes.master_time < g_snes.joy_busy_until) {
 				v |= 0x01;
 			}
-			if (g_snes.hdot >= SNES_HBLANK_DOT || g_snes.hdot == 0) {
+			if (g_snes.hdot >= SNES_HBLANK_DOT) {
 				v |= 0x40;
 			}
 			if (g_snes.line >= SNES_VBLANK_LINE) {

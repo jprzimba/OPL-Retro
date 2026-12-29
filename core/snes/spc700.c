@@ -329,6 +329,31 @@ static SNES_ALWAYSINLINE void spc_idle(void) {
 	apu_tick_cycle(); /* internal cycle */
 }
 
+/* Out-of-line accessors used by the cold opcode interpreter so its code
+ * stays compact; the hot opcode path keeps the always-inlined versions. */
+static SNES_NOINLINE uint8_t spc_read_slow(uint16_t addr) {
+	SnesApu* apu = &g_snes.apu;
+
+	apu_tick_cycle();
+	if ((addr & 0xFFF0u) == 0x00F0u) {
+		return spc_io_read(addr);
+	}
+	if (addr >= 0xFFC0u && apu->ipl_enable) {
+		return spc_ipl_rom[addr - 0xFFC0u];
+	}
+	return apu->ram[addr];
+}
+
+static SNES_NOINLINE void spc_write_slow(uint16_t addr, uint8_t value) {
+	SnesApu* apu = &g_snes.apu;
+
+	apu_tick_cycle();
+	if ((addr & 0xFFF0u) == 0x00F0u) {
+		spc_io_write(addr, value);
+	}
+	apu->ram[addr] = value;
+}
+
 /* ---------------------------------------------------------------------- */
 /* Register helpers                                                        */
 /* ---------------------------------------------------------------------- */
@@ -812,7 +837,7 @@ static void spc_dec(uint16_t adr) {
 /* Instruction dispatch                                                    */
 /* ---------------------------------------------------------------------- */
 
-static void spc_exec_opcode(uint8_t opcode) {
+static SNES_NOINLINE void spc_exec_opcode_slow(uint8_t opcode) {
 	SnesApu* apu = &g_snes.apu;
 
 	switch (opcode) {
@@ -856,7 +881,7 @@ static void spc_exec_opcode(uint8_t opcode) {
 		case 0xe2: { /* set1 dp */
 			uint16_t adr = adr_dp();
 
-			spc_write(adr, (uint8_t)(spc_read(adr) | (1u << (opcode >> 5))));
+			spc_write_slow(adr, (uint8_t)(spc_read_slow(adr) | (1u << (opcode >> 5))));
 			break;
 		}
 		case 0x12:
@@ -869,7 +894,7 @@ static void spc_exec_opcode(uint8_t opcode) {
 		case 0xf2: { /* clr1 dp */
 			uint16_t adr = adr_dp();
 
-			spc_write(adr, (uint8_t)(spc_read(adr) & ~(1u << (opcode >> 5))));
+			spc_write_slow(adr, (uint8_t)(spc_read_slow(adr) & ~(1u << (opcode >> 5))));
 			break;
 		}
 		case 0x03:
@@ -880,10 +905,10 @@ static void spc_exec_opcode(uint8_t opcode) {
 		case 0xa3:
 		case 0xc3:
 		case 0xe3: { /* bbs dp,rel */
-			uint8_t value = spc_read(adr_dp());
+			uint8_t value = spc_read_slow(adr_dp());
 
 			spc_idle();
-			spc_branch(spc_read(apu->pc), (value & (1u << (opcode >> 5))) != 0);
+			spc_branch(spc_read_slow(apu->pc), (value & (1u << (opcode >> 5))) != 0);
 			break;
 		}
 		case 0x13:
@@ -894,10 +919,10 @@ static void spc_exec_opcode(uint8_t opcode) {
 		case 0xb3:
 		case 0xd3:
 		case 0xf3: { /* bbc dp,rel */
-			uint8_t value = spc_read(adr_dp());
+			uint8_t value = spc_read_slow(adr_dp());
 
 			spc_idle();
-			spc_branch(spc_read(apu->pc), (value & (1u << (opcode >> 5))) == 0);
+			spc_branch(spc_read_slow(apu->pc), (value & (1u << (opcode >> 5))) == 0);
 			break;
 		}
 		case 0x04:
@@ -926,7 +951,7 @@ static void spc_exec_opcode(uint8_t opcode) {
 			uint16_t adr = 0;
 			uint8_t bit = adr_bit(&adr);
 
-			if ((spc_read(adr) >> bit) & 1u) {
+			if ((spc_read_slow(adr) >> bit) & 1u) {
 				apu->psw |= SPC_C;
 			}
 			spc_idle();
@@ -945,11 +970,11 @@ static void spc_exec_opcode(uint8_t opcode) {
 			break;
 		case 0x0e: { /* tset1 abs      */
 			uint16_t adr = adr_abs();
-			uint8_t value = spc_read(adr);
+			uint8_t value = spc_read_slow(adr);
 
-			spc_read(adr);
+			spc_read_slow(adr);
 			spc_setzn((uint8_t)(apu->a + (value ^ 0xFFu) + 1));
-			spc_write(adr, (uint8_t)(value | apu->a));
+			spc_write_slow(adr, (uint8_t)(value | apu->a));
 			break;
 		}
 		case 0x0f: /* brk            */
@@ -962,8 +987,7 @@ static void spc_exec_opcode(uint8_t opcode) {
 			apu->pc = spc_read2(0xFFDEu, 0xFFDFu);
 			break;
 		case 0x10:
-			spc_branch(spc_read(apu->pc), (apu->psw & SPC_N) == 0);
-			break; /* bpl */
+			break;
 		case 0x14:
 			spc_or(adr_dpx());
 			break; /* or a,dp+x      */
@@ -993,11 +1017,11 @@ static void spc_exec_opcode(uint8_t opcode) {
 		case 0x1a: { /* decw dp        */
 			uint16_t low = 0;
 			uint16_t high = adr_dpword(&low);
-			uint16_t value = (uint16_t)(spc_read(low) - 1u);
+			uint16_t value = (uint16_t)(spc_read_slow(low) - 1u);
 
-			spc_write(low, (uint8_t)value);
-			value = (uint16_t)(value + ((uint16_t)spc_read(high) << 8));
-			spc_write(high, (uint8_t)(value >> 8));
+			spc_write_slow(low, (uint8_t)value);
+			value = (uint16_t)(value + ((uint16_t)spc_read_slow(high) << 8));
+			spc_write_slow(high, (uint8_t)(value >> 8));
 			if (value == 0) {
 				apu->psw |= SPC_Z;
 			} else {
@@ -1014,19 +1038,8 @@ static void spc_exec_opcode(uint8_t opcode) {
 			spc_asl(adr_dpx());
 			break; /* asl dp+x       */
 		case 0x1c: /* asl a          */
-			spc_idle();
-			if (apu->a & 0x80u) {
-				apu->psw |= SPC_C;
-			} else {
-				apu->psw = (uint8_t)(apu->psw & ~SPC_C);
-			}
-			apu->a = (uint8_t)(apu->a << 1);
-			spc_setzn(apu->a);
 			break;
 		case 0x1d: /* dec x          */
-			spc_idle();
-			apu->x--;
-			spc_setzn(apu->x);
 			break;
 		case 0x1e:
 			spc_cmpx(adr_abs());
@@ -1068,7 +1081,7 @@ static void spc_exec_opcode(uint8_t opcode) {
 			uint16_t adr = 0;
 			uint8_t bit = adr_bit(&adr);
 
-			if (((spc_read(adr) >> bit) & 1u) == 0) {
+			if (((spc_read_slow(adr) >> bit) & 1u) == 0) {
 				apu->psw |= SPC_C;
 			}
 			spc_idle();
@@ -1086,18 +1099,16 @@ static void spc_exec_opcode(uint8_t opcode) {
 			spc_idle();
 			break;
 		case 0x2e: { /* cbne dp,rel    */
-			uint8_t value = spc_read(adr_dp());
+			uint8_t value = spc_read_slow(adr_dp());
 
 			spc_idle();
-			spc_branch(spc_read(apu->pc), (uint8_t)(apu->a + (value ^ 0xFFu) + 1) != 0);
+			spc_branch(spc_read_slow(apu->pc), (uint8_t)(apu->a + (value ^ 0xFFu) + 1) != 0);
 			break;
 		}
 		case 0x2f:
-			spc_branch(spc_read(apu->pc), 1);
-			break; /* bra        */
+			break;
 		case 0x30:
-			spc_branch(spc_read(apu->pc), (apu->psw & SPC_N) != 0);
-			break; /* bmi */
+			break;
 		case 0x34:
 			spc_and(adr_dpx());
 			break; /* and a,dp+x     */
@@ -1127,11 +1138,11 @@ static void spc_exec_opcode(uint8_t opcode) {
 		case 0x3a: { /* incw dp        */
 			uint16_t low = 0;
 			uint16_t high = adr_dpword(&low);
-			uint16_t value = (uint16_t)(spc_read(low) + 1u);
+			uint16_t value = (uint16_t)(spc_read_slow(low) + 1u);
 
-			spc_write(low, (uint8_t)value);
-			value = (uint16_t)(value + ((uint16_t)spc_read(high) << 8));
-			spc_write(high, (uint8_t)(value >> 8));
+			spc_write_slow(low, (uint8_t)value);
+			value = (uint16_t)(value + ((uint16_t)spc_read_slow(high) << 8));
+			spc_write_slow(high, (uint8_t)(value >> 8));
 			if (value == 0) {
 				apu->psw |= SPC_Z;
 			} else {
@@ -1148,39 +1159,13 @@ static void spc_exec_opcode(uint8_t opcode) {
 			spc_rol(adr_dpx());
 			break; /* rol dp+x       */
 		case 0x3c: /* rol a          */
-			spc_idle();
-			{
-				int new_c = (apu->a & 0x80u) ? 1 : 0;
-
-				apu->a = (uint8_t)((apu->a << 1) | ((apu->psw & SPC_C) ? 1u : 0u));
-				if (new_c) {
-					apu->psw |= SPC_C;
-				} else {
-					apu->psw = (uint8_t)(apu->psw & ~SPC_C);
-				}
-			}
-			spc_setzn(apu->a);
 			break;
 		case 0x3d: /* inc x          */
-			spc_idle();
-			apu->x++;
-			spc_setzn(apu->x);
 			break;
 		case 0x3e:
 			spc_cmpx(adr_dp());
 			break; /* cmp x,dp       */
 		case 0x3f: { /* call abs */
-			uint16_t lo = spc_read(apu->pc++);
-			uint16_t dst = (uint16_t)(lo | ((uint16_t)spc_read(apu->pc++) << 8));
-
-			spc_idle();
-			spc_write((uint16_t)(0x0100u | apu->sp), (uint8_t)(apu->pc >> 8));
-			apu->sp--;
-			spc_write((uint16_t)(0x0100u | apu->sp), (uint8_t)apu->pc);
-			apu->sp--;
-			spc_idle();
-			spc_idle();
-			apu->pc = dst;
 			break;
 		}
 		case 0x40: /* setp           */
@@ -1213,14 +1198,13 @@ static void spc_exec_opcode(uint8_t opcode) {
 			uint16_t adr = 0;
 			uint8_t bit = adr_bit(&adr);
 
-			if (((spc_read(adr) >> bit) & 1u) == 0) {
+			if (((spc_read_slow(adr) >> bit) & 1u) == 0) {
 				apu->psw = (uint8_t)(apu->psw & ~SPC_C);
 			}
 			break;
 		}
 		case 0x4b:
-			spc_lsr(adr_dp());
-			break; /* lsr dp         */
+			break;
 		case 0x4c:
 			spc_lsr(adr_abs());
 			break; /* lsr abs        */
@@ -1231,15 +1215,15 @@ static void spc_exec_opcode(uint8_t opcode) {
 			break;
 		case 0x4e: { /* tclr1 abs      */
 			uint16_t adr = adr_abs();
-			uint8_t value = spc_read(adr);
+			uint8_t value = spc_read_slow(adr);
 
-			spc_read(adr);
+			spc_read_slow(adr);
 			spc_setzn((uint8_t)(apu->a + (value ^ 0xFFu) + 1));
-			spc_write(adr, (uint8_t)(value & ~apu->a));
+			spc_write_slow(adr, (uint8_t)(value & ~apu->a));
 			break;
 		}
 		case 0x4f: { /* pcall dp       */
-			uint8_t dst = spc_read(apu->pc);
+			uint8_t dst = spc_read_slow(apu->pc);
 
 			spc_idle();
 			spc_push((uint8_t)(apu->pc >> 8));
@@ -1249,8 +1233,7 @@ static void spc_exec_opcode(uint8_t opcode) {
 			break;
 		}
 		case 0x50:
-			spc_branch(spc_read(apu->pc), (apu->psw & SPC_V) == 0);
-			break; /* bvc */
+			break;
 		case 0x54:
 			spc_eor(adr_dpx());
 			break; /* eor a,dp+x     */
@@ -1305,14 +1288,6 @@ static void spc_exec_opcode(uint8_t opcode) {
 			spc_lsr(adr_dpx());
 			break; /* lsr dp+x       */
 		case 0x5c: /* lsr a          */
-			spc_idle();
-			if (apu->a & 0x01u) {
-				apu->psw |= SPC_C;
-			} else {
-				apu->psw = (uint8_t)(apu->psw & ~SPC_C);
-			}
-			apu->a >>= 1;
-			spc_setzn(apu->a);
 			break;
 		case 0x5d: /* mov x,a        */
 			spc_idle();
@@ -1320,14 +1295,11 @@ static void spc_exec_opcode(uint8_t opcode) {
 			spc_setzn(apu->x);
 			break;
 		case 0x5e:
-			spc_cmpy(adr_abs());
-			break; /* cmp y,abs      */
+			break;
 		case 0x5f:
 			apu->pc = adr_abs();
 			break; /* jmp abs        */
 		case 0x60: /* clrc           */
-			spc_idle();
-			apu->psw = (uint8_t)(apu->psw & ~SPC_C);
 			break;
 		case 0x64:
 			spc_cmp(adr_dp());
@@ -1342,8 +1314,7 @@ static void spc_exec_opcode(uint8_t opcode) {
 			spc_cmp(adr_idx());
 			break; /* cmp a,(dp+x)   */
 		case 0x68:
-			spc_cmp(apu->pc++);
-			break; /* cmp a,#imm     */
+			break;
 		case 0x69: { /* cmp dp,dp      */
 			uint8_t src = 0;
 			uint16_t dst = adr_dpdp(&src);
@@ -1355,7 +1326,7 @@ static void spc_exec_opcode(uint8_t opcode) {
 			uint16_t adr = 0;
 			uint8_t bit = adr_bit(&adr);
 
-			if (((spc_read(adr) >> bit) & 1u) != 0) {
+			if (((spc_read_slow(adr) >> bit) & 1u) != 0) {
 				apu->psw = (uint8_t)(apu->psw & ~SPC_C);
 			}
 			break;
@@ -1373,27 +1344,17 @@ static void spc_exec_opcode(uint8_t opcode) {
 			break;
 		case 0x6e: { /* dbnz dp,rel    */
 			uint16_t adr = adr_dp();
-			uint8_t value = (uint8_t)(spc_read(adr) - 1u);
+			uint8_t value = (uint8_t)(spc_read_slow(adr) - 1u);
 
-			spc_write(adr, value);
-			spc_branch(spc_read(apu->pc), value != 0);
+			spc_write_slow(adr, value);
+			spc_branch(spc_read_slow(apu->pc), value != 0);
 			break;
 		}
 		case 0x6f: { /* ret */
-			uint8_t low, high;
-
-			spc_idle();
-			spc_idle();
-			apu->sp++;
-			low = spc_read((uint16_t)(0x0100u | apu->sp));
-			apu->sp++;
-			high = spc_read((uint16_t)(0x0100u | apu->sp));
-			apu->pc = (uint16_t)(low | ((uint16_t)high << 8));
 			break;
 		}
 		case 0x70:
-			spc_branch(spc_read(apu->pc), (apu->psw & SPC_V) != 0);
-			break; /* bvs */
+			break;
 		case 0x74:
 			spc_cmp(adr_dpx());
 			break; /* cmp a,dp+x     */
@@ -1423,14 +1384,14 @@ static void spc_exec_opcode(uint8_t opcode) {
 		case 0x7a: { /* addw dp        */
 			uint16_t low = 0;
 			uint16_t high = adr_dpword(&low);
-			uint8_t low_value = spc_read(low);
+			uint8_t low_value = spc_read_slow(low);
 			uint16_t value;
 			uint16_t ya;
 			int result;
 			uint8_t psw;
 
 			spc_idle();
-			value = (uint16_t)(low_value | ((uint16_t)spc_read(high) << 8));
+			value = (uint16_t)(low_value | ((uint16_t)spc_read_slow(high) << 8));
 			ya = (uint16_t)(apu->a | ((uint16_t)apu->y << 8));
 			result = ya + value;
 			psw = (uint8_t)(apu->psw & ~(SPC_V | SPC_H | SPC_C | SPC_Z | SPC_N));
@@ -1458,23 +1419,8 @@ static void spc_exec_opcode(uint8_t opcode) {
 			spc_ror(adr_dpx());
 			break; /* ror dp+x       */
 		case 0x7c: /* ror a          */
-			spc_idle();
-			{
-				int new_c = (apu->a & 0x01u) ? 1 : 0;
-
-				apu->a = (uint8_t)((apu->a >> 1) | ((apu->psw & SPC_C) ? 0x80u : 0u));
-				if (new_c) {
-					apu->psw |= SPC_C;
-				} else {
-					apu->psw = (uint8_t)(apu->psw & ~SPC_C);
-				}
-			}
-			spc_setzn(apu->a);
 			break;
 		case 0x7d: /* mov a,x        */
-			spc_idle();
-			apu->a = apu->x;
-			spc_setzn(apu->a);
 			break;
 		case 0x7e:
 			spc_cmpy(adr_dp());
@@ -1490,8 +1436,6 @@ static void spc_exec_opcode(uint8_t opcode) {
 			}
 			break;
 		case 0x80: /* setc           */
-			spc_idle();
-			apu->psw |= SPC_C;
 			break;
 		case 0x84:
 			spc_adc(adr_dp());
@@ -1519,7 +1463,7 @@ static void spc_exec_opcode(uint8_t opcode) {
 			uint16_t adr = 0;
 			uint8_t bit = adr_bit(&adr);
 
-			if ((spc_read(adr) >> bit) & 1u) {
+			if ((spc_read_slow(adr) >> bit) & 1u) {
 				apu->psw ^= SPC_C;
 			}
 			spc_idle();
@@ -1532,8 +1476,7 @@ static void spc_exec_opcode(uint8_t opcode) {
 			spc_dec(adr_abs());
 			break; /* dec abs        */
 		case 0x8d:
-			spc_movy(apu->pc++);
-			break; /* mov y,#imm     */
+			break;
 		case 0x8e: /* pop psw        */
 			spc_idle();
 			spc_idle();
@@ -1543,13 +1486,12 @@ static void spc_exec_opcode(uint8_t opcode) {
 			uint8_t src = 0;
 			uint16_t dst = adr_dpimm(&src);
 
-			spc_read(dst);
-			spc_write(dst, src);
+			spc_read_slow(dst);
+			spc_write_slow(dst, src);
 			break;
 		}
 		case 0x90:
-			spc_branch(spc_read(apu->pc), (apu->psw & SPC_C) == 0);
-			break; /* bcc */
+			break;
 		case 0x94:
 			spc_adc(adr_dpx());
 			break; /* adc a,dp+x     */
@@ -1579,14 +1521,14 @@ static void spc_exec_opcode(uint8_t opcode) {
 		case 0x9a: { /* subw dp        */
 			uint16_t low = 0;
 			uint16_t high = adr_dpword(&low);
-			uint8_t low_value = spc_read(low);
+			uint8_t low_value = spc_read_slow(low);
 			uint16_t value;
 			uint16_t ya;
 			int result;
 			uint8_t psw;
 
 			spc_idle();
-			value = (uint16_t)((low_value | ((uint16_t)spc_read(high) << 8)) ^ 0xFFFFu);
+			value = (uint16_t)((low_value | ((uint16_t)spc_read_slow(high) << 8)) ^ 0xFFFFu);
 			ya = (uint16_t)(apu->a | ((uint16_t)apu->y << 8));
 			result = ya + value + 1;
 			psw = (uint8_t)(apu->psw & ~(SPC_V | SPC_H | SPC_C | SPC_Z | SPC_N));
@@ -1711,7 +1653,7 @@ static void spc_exec_opcode(uint8_t opcode) {
 			uint16_t adr = 0;
 			uint8_t bit = adr_bit(&adr);
 
-			if ((spc_read(adr) >> bit) & 1u) {
+			if ((spc_read_slow(adr) >> bit) & 1u) {
 				apu->psw |= SPC_C;
 			} else {
 				apu->psw = (uint8_t)(apu->psw & ~SPC_C);
@@ -1736,12 +1678,11 @@ static void spc_exec_opcode(uint8_t opcode) {
 			uint16_t adr = adr_indp();
 
 			spc_idle();
-			spc_write(adr, apu->a);
+			spc_write_slow(adr, apu->a);
 			break;
 		}
 		case 0xb0:
-			spc_branch(spc_read(apu->pc), (apu->psw & SPC_C) != 0);
-			break; /* bcs */
+			break;
 		case 0xb4:
 			spc_sbc(adr_dpx());
 			break; /* sbc a,dp+x     */
@@ -1771,11 +1712,11 @@ static void spc_exec_opcode(uint8_t opcode) {
 		case 0xba: { /* movw ya,dp     */
 			uint16_t low = 0;
 			uint16_t high = adr_dpword(&low);
-			uint8_t low_value = spc_read(low);
+			uint8_t low_value = spc_read_slow(low);
 			uint16_t value;
 
 			spc_idle();
-			value = (uint16_t)(low_value | ((uint16_t)spc_read(high) << 8));
+			value = (uint16_t)(low_value | ((uint16_t)spc_read_slow(high) << 8));
 			apu->a = (uint8_t)value;
 			apu->y = (uint8_t)(value >> 8);
 			if (value == 0) {
@@ -1817,7 +1758,7 @@ static void spc_exec_opcode(uint8_t opcode) {
 		case 0xbf: { /* mov a,(x)+     */
 			uint16_t adr = adr_indp();
 
-			apu->a = spc_read(adr);
+			apu->a = spc_read_slow(adr);
 			spc_idle();
 			spc_setzn(apu->a);
 			break;
@@ -1828,8 +1769,7 @@ static void spc_exec_opcode(uint8_t opcode) {
 			apu->psw = (uint8_t)(apu->psw & ~SPC_I);
 			break;
 		case 0xc4:
-			spc_movs(adr_dp());
-			break; /* mov dp,a       */
+			break;
 		case 0xc5:
 			spc_movs(adr_abs());
 			break; /* mov abs,a      */
@@ -1840,54 +1780,35 @@ static void spc_exec_opcode(uint8_t opcode) {
 			spc_movs(adr_idx());
 			break; /* mov (dp+x),a   */
 		case 0xc8:
-			spc_cmpx(apu->pc++);
-			break; /* cmp x,#imm     */
+			break;
 		case 0xc9:
 			spc_movsx(adr_abs());
 			break; /* mov abs,x      */
 		case 0xca: { /* mov1 abs.bit,c */
 			uint16_t adr = 0;
 			uint8_t bit = adr_bit(&adr);
-			uint8_t value = (uint8_t)((spc_read(adr) & ~(1u << bit)) | (((apu->psw & SPC_C) ? 1u : 0u) << bit));
+			uint8_t value = (uint8_t)((spc_read_slow(adr) & ~(1u << bit)) | (((apu->psw & SPC_C) ? 1u : 0u) << bit));
 
 			spc_idle();
-			spc_write(adr, value);
+			spc_write_slow(adr, value);
 			break;
 		}
 		case 0xcb:
 			spc_movsy(adr_dp());
 			break; /* mov dp,y       */
 		case 0xcc:
-			spc_movsy(adr_abs());
-			break; /* mov abs,y      */
+			break;
 		case 0xcd:
-			spc_movx(apu->pc++);
-			break; /* mov x,#imm     */
+			break;
 		case 0xce: /* pop x          */
 			spc_idle();
 			spc_idle();
 			apu->x = spc_pop();
 			break;
 		case 0xcf: /* mul ya         */
-			spc_idle();
-			spc_idle();
-			spc_idle();
-			spc_idle();
-			spc_idle();
-			spc_idle();
-			spc_idle();
-			spc_idle();
-			{
-				uint16_t result = (uint16_t)(apu->a * apu->y);
-
-				apu->a = (uint8_t)result;
-				apu->y = (uint8_t)(result >> 8);
-			}
-			spc_setzn(apu->y);
 			break;
 		case 0xd0:
-			spc_branch(spc_read(apu->pc), (apu->psw & SPC_Z) == 0);
-			break; /* bne */
+			break;
 		case 0xd4:
 			spc_movs(adr_dpx());
 			break; /* mov dp+x,a     */
@@ -1898,8 +1819,7 @@ static void spc_exec_opcode(uint8_t opcode) {
 			spc_movs(adr_aby());
 			break; /* mov abs+y,a    */
 		case 0xd7:
-			spc_movs(adr_idy());
-			break; /* mov (dp)+y,a   */
+			break;
 		case 0xd8:
 			spc_movsx(adr_dp());
 			break; /* mov dp,x       */
@@ -1907,12 +1827,6 @@ static void spc_exec_opcode(uint8_t opcode) {
 			spc_movsx(adr_dpy());
 			break; /* mov dp+y,x     */
 		case 0xda: { /* movw dp,ya     */
-			uint16_t low = 0;
-			uint16_t high = adr_dpword(&low);
-
-			spc_read(low);
-			spc_write(low, apu->a);
-			spc_write(high, apu->y);
 			break;
 		}
 		case 0xdb:
@@ -1924,15 +1838,12 @@ static void spc_exec_opcode(uint8_t opcode) {
 			spc_setzn(apu->y);
 			break;
 		case 0xdd: /* mov a,y        */
-			spc_idle();
-			apu->a = apu->y;
-			spc_setzn(apu->a);
 			break;
 		case 0xde: { /* cbne dp+x,rel  */
-			uint8_t value = spc_read(adr_dpx());
+			uint8_t value = spc_read_slow(adr_dpx());
 
 			spc_idle();
-			spc_branch(spc_read(apu->pc), (uint8_t)(apu->a + (value ^ 0xFFu) + 1) != 0);
+			spc_branch(spc_read_slow(apu->pc), (uint8_t)(apu->a + (value ^ 0xFFu) + 1) != 0);
 			break;
 		}
 		case 0xdf: /* daa            */
@@ -1952,24 +1863,16 @@ static void spc_exec_opcode(uint8_t opcode) {
 			apu->psw = (uint8_t)(apu->psw & ~(SPC_V | SPC_H));
 			break;
 		case 0xe4: { /* mov a,dp */
-			uint16_t ad = (uint16_t)(spc_read(apu->pc++) | ((apu->psw & SPC_P) ? 0x100u : 0u));
-
-			apu->a = spc_read(ad);
-			spc_setzn(apu->a);
 			break;
 		}
 		case 0xe5:
-			spc_mov(adr_abs());
-			break; /* mov a,abs      */
+			break;
 		case 0xe6:
-			spc_mov(adr_ind());
-			break; /* mov a,(x)      */
+			break;
 		case 0xe7:
-			spc_mov(adr_idx());
-			break; /* mov a,(dp+x)   */
+			break;
 		case 0xe8:
-			spc_mov(apu->pc++);
-			break; /* mov a,#imm     */
+			break;
 		case 0xe9:
 			spc_movx(adr_abs());
 			break; /* mov x,abs      */
@@ -1977,18 +1880,12 @@ static void spc_exec_opcode(uint8_t opcode) {
 			uint16_t adr = 0;
 			uint8_t bit = adr_bit(&adr);
 
-			spc_write(adr, (uint8_t)(spc_read(adr) ^ (1u << bit)));
+			spc_write_slow(adr, (uint8_t)(spc_read_slow(adr) ^ (1u << bit)));
 			break;
 		}
 		case 0xeb:
-			spc_movy(adr_dp());
-			break; /* mov y,dp       */
+			break;
 		case 0xec: { /* mov y,abs */
-			uint16_t lo = spc_read(apu->pc++);
-			uint16_t ad = (uint16_t)(lo | ((uint16_t)spc_read(apu->pc++) << 8));
-
-			apu->y = spc_read(ad);
-			spc_setzn(apu->y);
 			break;
 		}
 		case 0xed: /* notc           */
@@ -2007,31 +1904,15 @@ static void spc_exec_opcode(uint8_t opcode) {
 			apu->waiting = 1;
 			break;
 		case 0xf0:
-			spc_branch(spc_read(apu->pc), (apu->psw & SPC_Z) != 0);
-			break; /* beq */
+			break;
 		case 0xf4: { /* mov a,dp+x */
-			uint8_t offs = spc_read(apu->pc++);
-			uint16_t ad;
-
-			spc_idle();
-			ad = (uint16_t)((uint8_t)(offs + apu->x) | ((apu->psw & SPC_P) ? 0x100u : 0u));
-			apu->a = spc_read(ad);
-			spc_setzn(apu->a);
 			break;
 		}
 		case 0xf5: { /* mov a,abs+x */
-			uint16_t lo = spc_read(apu->pc++);
-			uint16_t ad = (uint16_t)(lo | ((uint16_t)spc_read(apu->pc++) << 8));
-
-			spc_idle();
-			ad = (uint16_t)(ad + apu->x);
-			apu->a = spc_read(ad);
-			spc_setzn(apu->a);
 			break;
 		}
 		case 0xf6:
-			spc_mov(adr_aby());
-			break; /* mov a,abs+y    */
+			break;
 		case 0xf7:
 			spc_mov(adr_idy());
 			break; /* mov a,(dp)+y   */
@@ -2045,27 +1926,21 @@ static void spc_exec_opcode(uint8_t opcode) {
 			uint8_t src = 0;
 			uint16_t dst = adr_dpdp(&src);
 
-			spc_write(dst, src);
+			spc_write_slow(dst, src);
 			break;
 		}
 		case 0xfb:
 			spc_movy(adr_dpx());
 			break; /* mov y,dp+x     */
 		case 0xfc: /* inc y          */
-			spc_idle();
-			apu->y++;
-			spc_setzn(apu->y);
 			break;
 		case 0xfd: /* mov y,a        */
-			spc_idle();
-			apu->y = apu->a;
-			spc_setzn(apu->y);
 			break;
 		case 0xfe: /* dbnz y,rel     */
 			spc_idle();
 			spc_idle();
 			apu->y--;
-			spc_branch(spc_read(apu->pc), apu->y != 0);
+			spc_branch(spc_read_slow(apu->pc), apu->y != 0);
 			break;
 		case 0xff: /* stop (halt)    */
 			spc_idle();
@@ -2078,6 +1953,411 @@ static void spc_exec_opcode(uint8_t opcode) {
 }
 
 /* Executes one instruction (all of its bus cycles tick the APU). */
+
+/* Hot opcode fast path: the SPC700 spends most cycles in branch, load/store
+ * and simple idle opcodes.  Keeping them out of the 256-case switch gives
+ * the interpreter a small hot instruction footprint on the EE. */
+static void spc_exec_opcode(uint8_t opcode) {
+	SnesApu* apu = &g_snes.apu;
+
+	switch (opcode) {
+		case 0xf0: /* beq */
+			spc_branch(spc_read(apu->pc), (apu->psw & SPC_Z) != 0);
+			return;
+		case 0xd0: /* bne */
+			spc_branch(spc_read(apu->pc), (apu->psw & SPC_Z) == 0);
+			return;
+		case 0x10: /* bpl */
+			spc_branch(spc_read(apu->pc), (apu->psw & SPC_N) == 0);
+			return;
+		case 0x30: /* bmi */
+			spc_branch(spc_read(apu->pc), (apu->psw & SPC_N) != 0);
+			return;
+		case 0x90: /* bcc */
+			spc_branch(spc_read(apu->pc), (apu->psw & SPC_C) == 0);
+			return;
+		case 0xb0: /* bcs */
+			spc_branch(spc_read(apu->pc), (apu->psw & SPC_C) != 0);
+			return;
+		case 0x50: /* bvc */
+			spc_branch(spc_read(apu->pc), (apu->psw & SPC_V) == 0);
+			return;
+		case 0x70: /* bvs */
+			spc_branch(spc_read(apu->pc), (apu->psw & SPC_V) != 0);
+			return;
+		case 0x2f: /* bra */
+			spc_branch(spc_read(apu->pc), 1);
+			return;
+		case 0xec: { /* mov y,abs */
+			uint16_t lo = spc_read(apu->pc++);
+			uint16_t ad = (uint16_t)(lo | ((uint16_t)spc_read(apu->pc++) << 8));
+
+			apu->y = spc_read(ad);
+			spc_setzn(apu->y);
+			return;
+		}
+		case 0xe4: { /* mov a,dp */
+			uint16_t ad = (uint16_t)(spc_read(apu->pc++) | ((apu->psw & SPC_P) ? 0x100u : 0u));
+
+			apu->a = spc_read(ad);
+			spc_setzn(apu->a);
+			return;
+		}
+		case 0xf4: { /* mov a,dp+x */
+			uint8_t offs = spc_read(apu->pc++);
+			uint16_t ad;
+
+			spc_idle();
+			ad = (uint16_t)((uint8_t)(offs + apu->x) | ((apu->psw & SPC_P) ? 0x100u : 0u));
+			apu->a = spc_read(ad);
+			spc_setzn(apu->a);
+			return;
+		}
+		case 0xf5: { /* mov a,abs+x */
+			uint16_t lo = spc_read(apu->pc++);
+			uint16_t ad = (uint16_t)(lo | ((uint16_t)spc_read(apu->pc++) << 8));
+
+			spc_idle();
+			ad = (uint16_t)(ad + apu->x);
+			apu->a = spc_read(ad);
+			spc_setzn(apu->a);
+			return;
+		}
+		case 0xe5: { /* mov a,abs */
+			uint16_t lo = spc_read(apu->pc++);
+			uint16_t ad = (uint16_t)(lo | ((uint16_t)spc_read(apu->pc++) << 8));
+
+			apu->a = spc_read(ad);
+			spc_setzn(apu->a);
+			return;
+		}
+		case 0xeb: { /* mov y,dp */
+			uint16_t ad = (uint16_t)(spc_read(apu->pc++) | ((apu->psw & SPC_P) ? 0x100u : 0u));
+
+			apu->y = spc_read(ad);
+			spc_setzn(apu->y);
+			return;
+		}
+		case 0xfd: /* mov y,a */
+			spc_idle();
+			apu->y = apu->a;
+			spc_setzn(apu->y);
+			return;
+		case 0xfc: /* inc y */
+			spc_idle();
+			apu->y++;
+			spc_setzn(apu->y);
+			return;
+		case 0xdd: /* mov a,y */
+			spc_idle();
+			apu->a = apu->y;
+			spc_setzn(apu->a);
+			return;
+		case 0x7d: /* mov a,x */
+			spc_idle();
+			apu->a = apu->x;
+			spc_setzn(apu->a);
+			return;
+		case 0x3d: /* inc x */
+			spc_idle();
+			apu->x++;
+			spc_setzn(apu->x);
+			return;
+		case 0x1d: /* dec x */
+			spc_idle();
+			apu->x--;
+			spc_setzn(apu->x);
+			return;
+		case 0x1c: /* asl a */
+			spc_idle();
+			if (apu->a & 0x80u) {
+				apu->psw |= SPC_C;
+			} else {
+				apu->psw = (uint8_t)(apu->psw & ~SPC_C);
+			}
+			apu->a = (uint8_t)(apu->a << 1);
+			spc_setzn(apu->a);
+			return;
+		case 0x5c: /* lsr a */
+			spc_idle();
+			if (apu->a & 0x01u) {
+				apu->psw |= SPC_C;
+			} else {
+				apu->psw = (uint8_t)(apu->psw & ~SPC_C);
+			}
+			apu->a >>= 1;
+			spc_setzn(apu->a);
+			return;
+		case 0x7c: { /* ror a */
+			int new_c = (apu->a & 0x01u) ? 1 : 0;
+
+			spc_idle();
+			apu->a = (uint8_t)((apu->a >> 1) | ((apu->psw & SPC_C) ? 0x80u : 0u));
+			if (new_c) {
+				apu->psw |= SPC_C;
+			} else {
+				apu->psw = (uint8_t)(apu->psw & ~SPC_C);
+			}
+			spc_setzn(apu->a);
+			return;
+		}
+		case 0x3c: { /* rol a */
+			int new_c = (apu->a & 0x80u) ? 1 : 0;
+
+			spc_idle();
+			apu->a = (uint8_t)((apu->a << 1) | ((apu->psw & SPC_C) ? 1u : 0u));
+			if (new_c) {
+				apu->psw |= SPC_C;
+			} else {
+				apu->psw = (uint8_t)(apu->psw & ~SPC_C);
+			}
+			spc_setzn(apu->a);
+			return;
+		}
+		case 0x60: /* clrc */
+			spc_idle();
+			apu->psw = (uint8_t)(apu->psw & ~SPC_C);
+			return;
+		case 0x80: /* setc */
+			spc_idle();
+			apu->psw |= SPC_C;
+			return;
+		case 0xda: { /* movw dp,ya */
+			uint8_t off = spc_read(apu->pc++);
+			uint16_t base = (uint16_t)(apu->psw & SPC_P ? 0x100u : 0x000u);
+			uint16_t low = (uint16_t)(off | base);
+			uint16_t high = (uint16_t)(((uint8_t)(off + 1u)) | base);
+
+			spc_read(low);
+			spc_write(low, apu->a);
+			spc_write(high, apu->y);
+			return;
+		}
+		case 0x4b: { /* lsr dp */
+			uint16_t ad = (uint16_t)(spc_read(apu->pc++) | ((apu->psw & SPC_P) ? 0x100u : 0u));
+			uint8_t value = spc_read(ad);
+
+			if (value & 0x01u) {
+				apu->psw |= SPC_C;
+			} else {
+				apu->psw = (uint8_t)(apu->psw & ~SPC_C);
+			}
+			value >>= 1;
+			spc_write(ad, value);
+			spc_setzn(value);
+			return;
+		}
+		case 0xcf: { /* mul ya */
+			uint16_t result;
+
+			apu->spc_budget -= 8;
+			apu->spc_total += 8;
+			result = (uint16_t)(apu->a * apu->y);
+			apu->a = (uint8_t)result;
+			apu->y = (uint8_t)(result >> 8);
+			spc_setzn(apu->y);
+			return;
+		}
+		case 0x3f: { /* call abs */
+			uint16_t lo = spc_read(apu->pc++);
+			uint16_t dst = (uint16_t)(lo | ((uint16_t)spc_read(apu->pc++) << 8));
+
+			spc_idle();
+			spc_write((uint16_t)(0x0100u | apu->sp), (uint8_t)(apu->pc >> 8));
+			apu->sp--;
+			spc_write((uint16_t)(0x0100u | apu->sp), (uint8_t)apu->pc);
+			apu->sp--;
+			apu->spc_budget -= 2;
+			apu->spc_total += 2;
+			apu->pc = dst;
+			return;
+		}
+		case 0x6f: { /* ret */
+			uint8_t low, high;
+
+			apu->spc_budget -= 2;
+			apu->spc_total += 2;
+			apu->sp++;
+			low = spc_read((uint16_t)(0x0100u | apu->sp));
+			apu->sp++;
+			high = spc_read((uint16_t)(0x0100u | apu->sp));
+			apu->pc = (uint16_t)(low | ((uint16_t)high << 8));
+			return;
+		}
+		case 0xc8: { /* cmp x,#imm */
+			uint8_t value = spc_read(apu->pc++);
+			int result = apu->x + (value ^ 0xFFu) + 1;
+
+			if (result > 0xFF) {
+				apu->psw |= SPC_C;
+			} else {
+				apu->psw = (uint8_t)(apu->psw & ~SPC_C);
+			}
+			spc_setzn((uint8_t)result);
+			return;
+		}
+		case 0x68: { /* cmp a,#imm */
+			uint8_t value = spc_read(apu->pc++);
+			int result = apu->a + (value ^ 0xFFu) + 1;
+
+			if (result > 0xFF) {
+				apu->psw |= SPC_C;
+			} else {
+				apu->psw = (uint8_t)(apu->psw & ~SPC_C);
+			}
+			spc_setzn((uint8_t)result);
+			return;
+		}
+		case 0xc4: { /* mov dp,a */
+			uint16_t ad = (uint16_t)(spc_read(apu->pc++) | ((apu->psw & SPC_P) ? 0x100u : 0u));
+
+			spc_read(ad);
+			spc_write(ad, apu->a);
+			return;
+		}
+		case 0xcc: { /* mov abs,y */
+			uint16_t lo = spc_read(apu->pc++);
+			uint16_t ad = (uint16_t)(lo | ((uint16_t)spc_read(apu->pc++) << 8));
+
+			spc_read(ad);
+			spc_write(ad, apu->y);
+			return;
+		}
+		case 0xe8: /* mov a,#imm */
+			apu->a = spc_read(apu->pc++);
+			spc_setzn(apu->a);
+			return;
+		case 0xcd: /* mov x,#imm */
+			apu->x = spc_read(apu->pc++);
+			spc_setzn(apu->x);
+			return;
+		case 0x8d: /* mov y,#imm */
+			apu->y = spc_read(apu->pc++);
+			spc_setzn(apu->y);
+			return;
+		case 0xf2: { /* clr1 dp */
+			uint16_t ad = (uint16_t)(spc_read(apu->pc++) | ((apu->psw & SPC_P) ? 0x100u : 0u));
+
+			spc_write(ad, (uint8_t)(spc_read(ad) & ~(1u << (opcode >> 5))));
+			return;
+		}
+		case 0xf6: { /* mov a,abs+y */
+			uint16_t lo = spc_read(apu->pc++);
+			uint16_t ad = (uint16_t)(lo | ((uint16_t)spc_read(apu->pc++) << 8));
+
+			spc_idle();
+			apu->a = spc_read((uint16_t)(ad + apu->y));
+			spc_setzn(apu->a);
+			return;
+		}
+		case 0xe7: { /* mov a,(dp+x) */
+			uint8_t pointer = spc_read(apu->pc++);
+			uint16_t base = (uint16_t)(apu->psw & SPC_P ? 0x100u : 0x000u);
+			uint8_t lo = (uint8_t)(pointer + apu->x);
+			uint16_t ad;
+
+			spc_idle();
+			ad = (uint16_t)(lo | base);
+			ad = (uint16_t)(spc_read(ad) | ((uint16_t)spc_read((uint16_t)(((uint8_t)(lo + 1u)) | base)) << 8));
+			apu->a = spc_read(ad);
+			spc_setzn(apu->a);
+			return;
+		}
+		case 0xe6: { /* mov a,(x) */
+			uint16_t ad;
+
+			spc_idle();
+			ad = (uint16_t)(apu->x | ((apu->psw & SPC_P) ? 0x100u : 0x000u));
+			apu->a = spc_read(ad);
+			spc_setzn(apu->a);
+			return;
+		}
+		case 0xd7: { /* mov (dp)+y,a */
+			uint8_t pointer = spc_read(apu->pc++);
+			uint16_t base = (uint16_t)(apu->psw & SPC_P ? 0x100u : 0x000u);
+			uint16_t ptr, ad;
+
+			ptr = (uint16_t)(spc_read((uint16_t)(pointer | base)) | ((uint16_t)spc_read((uint16_t)(((uint8_t)(pointer + 1u)) | base)) << 8));
+			spc_idle();
+			ad = (uint16_t)(ptr + apu->y);
+			spc_read(ad);
+			spc_write(ad, apu->a);
+			return;
+		}
+		case 0x5e: { /* cmp y,abs */
+			uint16_t lo = spc_read(apu->pc++);
+			uint16_t ad = (uint16_t)(lo | ((uint16_t)spc_read(apu->pc++) << 8));
+			uint8_t value = spc_read(ad);
+			int result = apu->y + (value ^ 0xFFu) + 1;
+
+			if (result > 0xFF) {
+				apu->psw |= SPC_C;
+			} else {
+				apu->psw = (uint8_t)(apu->psw & ~SPC_C);
+			}
+			spc_setzn((uint8_t)result);
+			return;
+		}
+		case 0xe3: { /* bbs dp,rel (bit 7) */
+			uint16_t ad = (uint16_t)(spc_read(apu->pc++) | ((apu->psw & SPC_P) ? 0x100u : 0u));
+			uint8_t value = spc_read(ad);
+
+			spc_idle();
+			spc_branch(spc_read(apu->pc), (value & 0x80u) != 0);
+			return;
+		}
+		case 0x2d: /* push a */
+			spc_idle();
+			spc_write((uint16_t)(0x0100u | apu->sp), apu->a);
+			apu->sp--;
+			spc_idle();
+			return;
+		case 0x24: { /* and a,dp */
+			uint16_t ad = (uint16_t)(spc_read(apu->pc++) | ((apu->psw & SPC_P) ? 0x100u : 0u));
+
+			apu->a &= spc_read(ad);
+			spc_setzn(apu->a);
+			return;
+		}
+		case 0xde: { /* cbne dp+x,rel */
+			uint8_t offs = spc_read(apu->pc++);
+			uint16_t ad;
+			uint8_t value;
+
+			spc_idle();
+			ad = (uint16_t)((uint8_t)(offs + apu->x) | ((apu->psw & SPC_P) ? 0x100u : 0u));
+			value = spc_read(ad);
+			spc_idle();
+			spc_branch(spc_read(apu->pc), (uint8_t)(apu->a + (value ^ 0xFFu) + 1) != 0);
+			return;
+		}
+		case 0x84: { /* adc a,dp */
+			uint16_t ad = (uint16_t)(spc_read(apu->pc++) | ((apu->psw & SPC_P) ? 0x100u : 0u));
+			uint8_t value = spc_read(ad);
+			int c = (apu->psw & SPC_C) ? 1 : 0;
+			int result = apu->a + value + c;
+			uint8_t psw = (uint8_t)(apu->psw & ~(SPC_V | SPC_H | SPC_C));
+
+			if (((apu->a ^ value) & 0x80u) == 0 && ((apu->a ^ result) & 0x80u) != 0) {
+				psw |= SPC_V;
+			}
+			if (((apu->a & 0x0Fu) + (value & 0x0Fu) + c) > 0x0F) {
+				psw |= SPC_H;
+			}
+			if (result > 0xFF) {
+				psw |= SPC_C;
+			}
+			apu->psw = psw;
+			apu->a = (uint8_t)result;
+			spc_setzn(apu->a);
+			return;
+		}
+		default:
+			spc_exec_opcode_slow(opcode);
+			return;
+	}
+}
+
 static void spc_exec_one(void) {
 	SnesApu* apu = &g_snes.apu;
 	uint8_t opcode = spc_read(apu->pc++);

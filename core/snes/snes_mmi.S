@@ -179,21 +179,36 @@ $L_bg4:
 	sll	$t1, $s4, 6
 	andi	$t1, $t1, 0x800
 	or	$t0, $t0, $t1
-	addu	$t0, $s2, $t0
-	andi	$t0, $t0, 0xffff
+	addu	$12, $s2, $t0
+	andi	$12, $12, 0xffff
+	andi	$t0, $s4, 31
+	li	$13, 32
+	subu	$13, $13, $t0
+	li	$14, -64
+	li	$t0, 31
+	beq	$s6, $t0, $L_bg4_delta_done
+	nop
+	andi	$t0, $s4, 32
+	beqz	$t0, $L_bg4_delta_plus
+	nop
+	li	$14, -2112
+	b	$L_bg4_delta_done
+	nop
+$L_bg4_delta_plus:
+	li	$14, 0x7c0
+$L_bg4_delta_done:
+	andi	$t0, $12, 0xffff
 	addu	$t0, $s1, $t0
 	lhu	$a0, 0($t0)
 $L_bg4_loop:
 	move	$t1, $a0
-	addiu	$a2, $s4, 1
-	and	$a2, $a2, $s6
-	sll	$t0, $a2, 1
-	andi	$t0, $t0, 62
-	sll	$t3, $a2, 6
-	andi	$t3, $t3, 0x800
-	or	$t0, $t0, $t3
-	addu	$t0, $s2, $t0
-	andi	$t0, $t0, 0xffff
+	addiu	$12, $12, 2
+	addiu	$13, $13, -1
+	bne	$13, $zero, $L_bg4_nowrap
+	nop
+	addu	$12, $12, $14
+$L_bg4_nowrap:
+	andi	$t0, $12, 0xffff
 	addu	$t0, $s1, $t0
 	lhu	$a0, 0($t0)
 	srl	$t2, $t1, 15
@@ -264,7 +279,6 @@ $L_z4:
 	sdr	$zero, 8($s0)
 $L_next4:
 	addiu	$s0, $s0, 16
-	move	$s4, $a2
 	addiu	$s5, $s5, -1
 	bne	$s5, $zero, $L_bg4_loop
 	nop
@@ -278,21 +292,36 @@ $L_bg2:
 	sll	$t1, $s4, 6
 	andi	$t1, $t1, 0x800
 	or	$t0, $t0, $t1
-	addu	$t0, $s2, $t0
-	andi	$t0, $t0, 0xffff
+	addu	$12, $s2, $t0
+	andi	$12, $12, 0xffff
+	andi	$t0, $s4, 31
+	li	$13, 32
+	subu	$13, $13, $t0
+	li	$14, -64
+	li	$t0, 31
+	beq	$s6, $t0, $L_bg2_delta_done
+	nop
+	andi	$t0, $s4, 32
+	beqz	$t0, $L_bg2_delta_plus
+	nop
+	li	$14, -2112
+	b	$L_bg2_delta_done
+	nop
+$L_bg2_delta_plus:
+	li	$14, 0x7c0
+$L_bg2_delta_done:
+	andi	$t0, $12, 0xffff
 	addu	$t0, $s1, $t0
 	lhu	$a0, 0($t0)
 $L_bg2_loop:
 	move	$t1, $a0
-	addiu	$a2, $s4, 1
-	and	$a2, $a2, $s6
-	sll	$t0, $a2, 1
-	andi	$t0, $t0, 62
-	sll	$t3, $a2, 6
-	andi	$t3, $t3, 0x800
-	or	$t0, $t0, $t3
-	addu	$t0, $s2, $t0
-	andi	$t0, $t0, 0xffff
+	addiu	$12, $12, 2
+	addiu	$13, $13, -1
+	bne	$13, $zero, $L_bg2_nowrap
+	nop
+	addu	$12, $12, $14
+$L_bg2_nowrap:
+	andi	$t0, $12, 0xffff
 	addu	$t0, $s1, $t0
 	lhu	$a0, 0($t0)
 	srl	$t2, $t1, 15
@@ -351,7 +380,6 @@ $L_z2:
 	sdr	$zero, 8($s0)
 $L_next2:
 	addiu	$s0, $s0, 16
-	move	$s4, $a2
 	addiu	$s5, $s5, -1
 	bne	$s5, $zero, $L_bg2_loop
 	nop
