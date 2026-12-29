@@ -162,7 +162,8 @@ ppu_render_bg_ee:
 	lw	$s6, 20($a1)
 	lw	$s5, 24($a1)
 	lw	$s7, 28($a1)
-	andi	$t0, $s0, 0xfff0
+	srl	$t0, $s0, 4
+	sll	$t0, $t0, 4
 	sq	$zero, 0($t0)
 	sq	$zero, 16($t0)
 	sq	$zero, 32($t0)
