@@ -940,6 +940,13 @@ int mame_run(const char* rom_path) {
 			samples += audio_frac / 125;
 			audio_frac %= 125;
 			if ((audio_pending + samples) > MAME_AUDIO_MAX_SAMPLES) {
+				/* Never discard already generated samples if the batching policy is
+				 * changed or the fractional accumulator temporarily crosses the
+				 * buffer limit. Submit the partial batch before reusing the buffer. */
+				if (audio_pending > 0) {
+					audsrv_wait_audio(audio_pending * 4);
+					audsrv_play_audio((const char*)mame_audio_buffer, audio_pending * 4);
+				}
 				audio_pending = 0;
 				audio_batch = 0;
 			}
@@ -953,18 +960,24 @@ int mame_run(const char* rom_path) {
 			 * overhead while keeping latency below two frames. */
 			if (audio_batch >= 2) {
 				int bytes = audio_pending * 4;
-				uint64_t wait_t0 = prof ? GetTimerSystemTime() : 0;
+				/* audsrv_available() is non-blocking. Submit immediately when the
+				 * IOP ring has room; retain the local batch when it does not. The
+				 * overflow guard above is the bounded fallback that prevents local
+				 * buffer growth from ever dropping generated samples. */
+				if (audsrv_available() >= bytes) {
+					uint64_t play_t0 = prof ? GetTimerSystemTime() : 0;
+					int play_result = audsrv_play_audio((const char*)mame_audio_buffer, bytes);
 
-				audsrv_wait_audio(bytes);
-				if (prof) {
-					prof_acc_wait += GetTimerSystemTime() - wait_t0;
+					if (play_result >= 0) {
+						if (prof) {
+							prof_acc_audio += GetTimerSystemTime() - play_t0;
+						}
+						audio_pending = 0;
+						audio_batch = 0;
+					} else {
+						LOG("MAME: audsrv_play_audio failed: %d (%s)\n", play_result, audsrv_get_error_string());
+					}
 				}
-				audsrv_play_audio((const char*)mame_audio_buffer, bytes);
-				if (prof) {
-					prof_acc_audio += GetTimerSystemTime() - wait_t0;
-				}
-				audio_pending = 0;
-				audio_batch = 0;
 			}
 		}
 
@@ -1000,6 +1013,12 @@ int mame_run(const char* rom_path) {
 		}
 	}
 
+	/* Submit the final partial batch instead of dropping up to one frame of
+	 * generated audio when the user exits the game. */
+	if (audio_pending > 0) {
+		audsrv_wait_audio(audio_pending * 4);
+		audsrv_play_audio((const char*)mame_audio_buffer, audio_pending * 4);
+	}
 	audsrv_stop_audio();
 	audioSetVolume();
 	sfxInit(0);
