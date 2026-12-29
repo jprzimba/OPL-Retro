@@ -119,9 +119,8 @@ static void dsp_key_on(SnesApu* apu, int v) {
 	apu->dsp_brr_addr[v] = (uint16_t)(ram[dir] | ((uint16_t)ram[(dir + 1u) & 0xFFFFu] << 8));
 	apu->dsp_brr_off[v] = 1;
 	apu->dsp_pitch_cnt[v] = 0x1000u;
-	for (i = 0; i < 4; i++) {
-		apu->dsp_out_hist[v][i] = 0;
-		apu->dsp_brr_hist[v][i] = 0;
+	for (i = 0; i < 8; i++) {
+		apu->dsp_pool[v][i] = 0;
 	}
 	apu->dsp_env_state[v] = (uint8_t)(5 << 2); /* key-on delay 5, attack */
 	apu->dsp_env_value[v] = 0;
@@ -144,17 +143,16 @@ static SNES_ALWAYSINLINE void dsp_decode_brr(SnesApu* apu, int v) {
 	int filter = (header >> 2) & 3;
 	int b0 = ram[(addr + off) & 0xFFFFu];
 	int b1 = ram[(addr + (uint8_t)(off + 1u)) & 0xFFFFu];
-	int16_t* oh = apu->dsp_out_hist[v];
-	int16_t* bh = apu->dsp_brr_hist[v];
-	int p1 = oh[3]; /* predictor s-1 (previously newest sample) */
-	int p2 = oh[2]; /* predictor s-2 */
+	int16_t* pool = apu->dsp_pool[v];
+	int p1 = pool[7]; /* predictor s-1 (previously newest sample) */
+	int p2 = pool[6]; /* predictor s-2 */
 	int i;
 
 	/* shift the pool: the previous newer half becomes the older half */
-	bh[0] = oh[0];
-	bh[1] = oh[1];
-	bh[2] = oh[2];
-	bh[3] = oh[3];
+	pool[0] = pool[4];
+	pool[1] = pool[5];
+	pool[2] = pool[6];
+	pool[3] = pool[7];
 
 	for (i = 0; i < 4; i++) {
 		int src = (i < 2) ? b0 : b1;
@@ -189,7 +187,7 @@ static SNES_ALWAYSINLINE void dsp_decode_brr(SnesApu* apu, int v) {
 		}
 		s = dsp_clamp16(s);
 		s = (int16_t)(s * 2); /* 15-bit sample -> 16-bit, bit 15 dropped */
-		oh[i] = (int16_t)s;
+		pool[4 + i] = (int16_t)s;
 		p2 = p1;
 		p1 = s;
 	}
@@ -221,31 +219,28 @@ static SNES_ALWAYSINLINE void dsp_decode_brr(SnesApu* apu, int v) {
 static SNES_ALWAYSINLINE int dsp_interpolate(SnesApu* apu, int v, int pos) {
 	int offset = (pos >> 4) & 0xFF;
 	int g = (pos >> 12) - 1; /* pool index of window[0] */
-	int16_t window[4];
+	const int16_t* pool = apu->dsp_pool[v];
 	const int16_t* fwd;
 	const int16_t* rev;
+	int w0, w1, w2, w3;
 	int out;
-	int i;
 
 	if (g < 0) {
 		g = 0;
-	}
-	if (g > 4) {
+	} else if (g > 4) {
 		g = 4;
 	}
-	for (i = 0; i < 4; i++) {
-		int j = g + i;
-
-		window[i] = (j < 4) ? apu->dsp_brr_hist[v][j] : apu->dsp_out_hist[v][j - 4];
-	}
-
+	w0 = pool[g];
+	w1 = pool[g + 1];
+	w2 = pool[g + 2];
+	w3 = pool[g + 3];
 	fwd = &dsp_gauss[255 - offset];
 	rev = &dsp_gauss[offset];
-	out = (fwd[0] * window[0]) >> 11;
-	out += (fwd[256] * window[1]) >> 11;
-	out += (rev[256] * window[2]) >> 11;
+	out = (fwd[0] * w0) >> 11;
+	out += (fwd[256] * w1) >> 11;
+	out += (rev[256] * w2) >> 11;
 	out = (int16_t)out; /* middle three taps wrap at 16 bits */
-	out += (rev[0] * window[3]) >> 11;
+	out += (rev[0] * w3) >> 11;
 	out = dsp_clamp16(out);
 	out &= ~1;
 	return out;
@@ -642,9 +637,8 @@ void dsp_reset(void) {
 	apu->dsp_noise = 0x4000u;
 	for (v = 0; v < 8; v++) {
 		apu->dsp_pitch_cnt[v] = 0x1000u;
-		for (i = 0; i < 4; i++) {
-			apu->dsp_out_hist[v][i] = 0;
-			apu->dsp_brr_hist[v][i] = 0;
+		for (i = 0; i < 8; i++) {
+			apu->dsp_pool[v][i] = 0;
 		}
 		apu->dsp_brr_addr[v] = 0;
 		apu->dsp_brr_off[v] = 1;

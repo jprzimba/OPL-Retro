@@ -208,6 +208,7 @@ typedef struct
 	uint32_t dsp_pitch_cnt[8]; /* per-voice pitch phase                    */
 	int16_t dsp_out_hist[8][4]; /* per-voice output history (Gaussian)    */
 	int16_t dsp_brr_hist[8][4]; /* per-voice BRR decode history           */
+	int16_t dsp_pool[8][8]; /* two decoded BRR blocks (8 samples) */
 	uint16_t dsp_brr_addr[8]; /* per-voice current BRR block address    */
 	uint8_t dsp_brr_off[8]; /* per-voice nibble position in block     */
 	uint8_t dsp_env_state[8]; /* per-voice envelope state               */
@@ -309,6 +310,10 @@ extern uint8_t snes_prof_on;
 extern uint32_t snes_prof_ppu;
 extern uint32_t snes_prof_cpu;
 extern uint32_t snes_prof_apu;
+extern uint32_t snes_prof_ppu_bg;
+extern uint32_t snes_prof_ppu_comp;
+extern uint32_t snes_prof_ppu_obj;
+extern uint32_t snes_prof_dsp;
 
 /* ---------------------------------------------------------------------- */
 /* snes.c - bus, timing, DMA/HDMA, frame loop, ROM loader                  */

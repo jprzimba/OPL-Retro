@@ -54,6 +54,21 @@ static unsigned s_oam_addr;
 static uint8_t s_bright[16][32];
 static int s_bright_ready;
 
+uint32_t snes_prof_ppu_bg;
+uint32_t snes_prof_ppu_comp;
+uint32_t snes_prof_ppu_obj;
+
+static inline uint32_t ppu_prof_cycles(void) {
+#if defined(_EE)
+	uint32_t v;
+
+	__asm__ volatile("mfc0 %0, $9" : "=r"(v));
+	return v;
+#else
+	return 0;
+#endif
+}
+
 /* ---------------------------------------------------------------------- */
 /* PPU scratch memory                                                      */
 /* ---------------------------------------------------------------------- */
@@ -1445,12 +1460,26 @@ void ppu_render_line(int line) {
 				if (!bpp || !((act >> l) & 1)) {
 					continue;
 				}
-				render_bg(l, line, mode, bpp, hires, (mode == 2 || mode == 4 || mode == 6), bp[l]);
+				if (snes_prof_on) {
+					uint32_t t0 = ppu_prof_cycles();
+
+					render_bg(l, line, mode, bpp, hires, (mode == 2 || mode == 4 || mode == 6), bp[l]);
+					snes_prof_ppu_bg += ppu_prof_cycles() - t0;
+				} else {
+					render_bg(l, line, mode, bpp, hires, (mode == 2 || mode == 4 || mode == 6), bp[l]);
+				}
 			}
 		}
 	}
 	if (act & 0x10u) {
-		render_obj(line, op);
+		if (snes_prof_on) {
+			uint32_t t0 = ppu_prof_cycles();
+
+			render_obj(line, op);
+			snes_prof_ppu_obj += ppu_prof_cycles() - t0;
+		} else {
+			render_obj(line, op);
+		}
 	}
 
 	/* ---- per-layer window masks + layer lists ---- */
@@ -1505,6 +1534,7 @@ void ppu_render_line(int line) {
 
 	/* ---- composite ---- */
 	{
+		uint32_t tcomp0 = snes_prof_on ? ppu_prof_cycles() : 0;
 		uint8_t cgadsub = p->cgadsub;
 		int need_sub = ((p->cgwsel & 2u) != 0) && ((cgadsub & 0x3Fu) != 0);
 		int subtract = (cgadsub >> 7) & 1;
@@ -1692,6 +1722,9 @@ void ppu_render_line(int line) {
 
 				dst[x] = (uint16_t)(0x8000u | mix_bright(bright, out));
 			}
+		}
+		if (snes_prof_on) {
+			snes_prof_ppu_comp += ppu_prof_cycles() - tcomp0;
 		}
 	}
 }

@@ -49,6 +49,9 @@
 
 #include "snes_machine.h"
 
+uint32_t snes_prof_dsp;
+static inline uint32_t spc_prof_cycles(void);
+
 /* PSW flags (bit layout matches the SPC700 PSW register). */
 #define SPC_C 0x01u
 #define SPC_Z 0x02u
@@ -169,7 +172,7 @@ static void apu_timers_sync(void) {
  * nothing when less than one full SPC cycle is pending (fractional time
  * stays in spc_acc).  The DSP is advanced in one batch per apu_sync() call
  * through dsp_pending and the timers advance lazily in apu_timers_sync(). */
-static inline void apu_tick_cycle(void) {
+static SNES_ALWAYSINLINE void apu_tick_cycle(void) {
 	SnesApu* apu = &g_snes.apu;
 
 	if (apu->spc_acc < (uint64_t)SNES_MASTER_CLOCK) {
@@ -2125,7 +2128,14 @@ void apu_sync(void) {
 		int pending = apu->dsp_pending;
 
 		apu->dsp_pending = 0;
-		dsp_run(pending);
+		if (snes_prof_on) {
+			uint32_t td0 = spc_prof_cycles();
+
+			dsp_run(pending);
+			snes_prof_dsp += spc_prof_cycles() - td0;
+		} else {
+			dsp_run(pending);
+		}
 	}
 }
 
