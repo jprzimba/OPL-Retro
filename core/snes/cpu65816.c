@@ -1879,7 +1879,7 @@ void cpu65816_run(void) {
 				uint32_t t = fetch24();
 
 				c->pbr = (uint8_t)(t >> 16);
-		cpu_fetch_update();
+				cpu_fetch_update();
 				c->pc = (uint16_t)t;
 				break;
 			}
@@ -1900,7 +1900,7 @@ void cpu65816_run(void) {
 				uint32_t t = rd24(off); /* pointer lives in bank 0 */
 
 				c->pbr = (uint8_t)(t >> 16);
-		cpu_fetch_update();
+				cpu_fetch_update();
 				c->pc = (uint16_t)t;
 				break;
 			}
@@ -1917,7 +1917,7 @@ void cpu65816_run(void) {
 				push8(c->pbr);
 				push16((uint16_t)(c->pc - 1));
 				c->pbr = (uint8_t)(target >> 16);
-		cpu_fetch_update();
+				cpu_fetch_update();
 				c->pc = (uint16_t)target;
 				break;
 			}
@@ -1935,7 +1935,7 @@ void cpu65816_run(void) {
 			case K_RTL:
 				c->pc = (uint16_t)(pull16() + 1);
 				c->pbr = pull8();
-		cpu_fetch_update();
+				cpu_fetch_update();
 				break;
 			case K_RTI: {
 				uint8_t p = pull8();
@@ -1947,7 +1947,7 @@ void cpu65816_run(void) {
 				c->pc = pull16();
 				if (!s_emulation) {
 					c->pbr = pull8();
-		cpu_fetch_update();
+					cpu_fetch_update();
 					cycles++; /* native RTI pushes the program bank too */
 				}
 				fix_index();
