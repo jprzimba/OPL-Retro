@@ -403,16 +403,16 @@ static SNES_ALWAYSINLINE void cpu_wr8(uint32_t a, uint8_t v) {
 	cpu_wr8_slow(a, v);
 }
 
-static SNES_FORCEINLINE uint8_t rd8(uint32_t a) {
+static SNES_ALWAYSINLINE uint8_t rd8(uint32_t a) {
 	return cpu_rd8(a);
 }
 
-static SNES_FORCEINLINE void wr8(uint32_t a, uint8_t v) {
+static SNES_ALWAYSINLINE void wr8(uint32_t a, uint8_t v) {
 	cpu_wr8(a, v);
 }
 
 /* Little-endian 16-bit access; the high byte wraps inside the bank. */
-static SNES_FORCEINLINE uint16_t rd16(uint32_t a) {
+static SNES_ALWAYSINLINE uint16_t rd16(uint32_t a) {
 	uint32_t bank = a & 0xFF0000u;
 	uint16_t lo = rd8(a);
 	uint16_t hi = rd8(bank | ((a + 1u) & 0xFFFFu));
@@ -420,7 +420,7 @@ static SNES_FORCEINLINE uint16_t rd16(uint32_t a) {
 	return (uint16_t)(lo | (hi << 8));
 }
 
-static SNES_FORCEINLINE void wr16(uint32_t a, uint16_t v) {
+static SNES_ALWAYSINLINE void wr16(uint32_t a, uint16_t v) {
 	uint32_t bank = a & 0xFF0000u;
 
 	wr8(a, (uint8_t)v);
@@ -428,7 +428,7 @@ static SNES_FORCEINLINE void wr16(uint32_t a, uint16_t v) {
 }
 
 /* 16-bit pointer fetch: page wrap (emulation, DL = 0) or bank wrap. */
-static SNES_FORCEINLINE uint16_t rd16_ptr(uint32_t a, int page_wrap) {
+static SNES_ALWAYSINLINE uint16_t rd16_ptr(uint32_t a, int page_wrap) {
 	uint16_t lo = cpu_rd8_core(a);
 	uint32_t hi_a;
 
@@ -441,7 +441,7 @@ static SNES_FORCEINLINE uint16_t rd16_ptr(uint32_t a, int page_wrap) {
 }
 
 /* 24-bit read (long indirect pointers); wraps inside the bank. */
-static SNES_FORCEINLINE uint32_t rd24(uint32_t a) {
+static SNES_ALWAYSINLINE uint32_t rd24(uint32_t a) {
 	uint32_t bank = a & 0xFF0000u;
 	uint16_t off = (uint16_t)a;
 	uint16_t lo = cpu_rd8_core(a);
@@ -461,19 +461,33 @@ static SNES_ALWAYSINLINE uint8_t fetch8(void) {
 	return cpu_rd8_slow(((uint32_t)c->pbr << 16) | pc);
 }
 
-static SNES_FORCEINLINE uint16_t fetch16(void) {
-	uint16_t lo = fetch8();
-	uint16_t hi = fetch8();
+static SNES_NOINLINE uint16_t fetch16(void) {
+	Cpu65816* c = &g_snes.cpu;
+	uint16_t pc = c->pc;
+	uint8_t* p = s_rd_page[((uint32_t)c->pbr << 3) | ((uint32_t)pc >> 13)];
 
-	return (uint16_t)(lo | (hi << 8));
+	c->pc = (uint16_t)(pc + 2u);
+	if (SNES_LIKELY(p != NULL && (pc & 0x1FFFu) <= 0x1FFEu)) {
+		unsigned o = pc & 0x1FFFu;
+
+		return (uint16_t)(p[o] | ((uint16_t)p[o + 1u] << 8));
+	}
+	{
+		uint16_t lo;
+		uint16_t hi;
+
+		c->pc = pc;
+		lo = fetch8();
+		hi = fetch8();
+		return (uint16_t)(lo | (hi << 8));
+	}
 }
 
-static SNES_FORCEINLINE uint32_t fetch24(void) {
-	uint32_t lo = fetch8();
-	uint32_t mid = fetch8();
-	uint32_t hi = fetch8();
+static SNES_NOINLINE uint32_t fetch24(void) {
+	uint16_t lo = fetch16();
+	uint16_t hi = fetch8();
 
-	return lo | (mid << 8) | (hi << 16);
+	return (uint32_t)lo | ((uint32_t)hi << 16);
 }
 
 /* Stack (always bank 0; emulation mode keeps S in page 1)                 */
@@ -503,12 +517,12 @@ static SNES_FORCEINLINE uint8_t pull8(void) {
 }
 
 /* Pushes the high byte first (it lands at the higher address). */
-static void push16(uint16_t v) {
+static SNES_ALWAYSINLINE void push16(uint16_t v) {
 	push8((uint8_t)(v >> 8));
 	push8((uint8_t)v);
 }
 
-static uint16_t pull16(void) {
+static SNES_ALWAYSINLINE uint16_t pull16(void) {
 	uint16_t lo = pull8();
 	uint16_t hi = pull8();
 
