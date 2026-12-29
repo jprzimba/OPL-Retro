@@ -234,6 +234,14 @@ $L_bg4_delta_plus:
 	li	$t0, 0x7c0
 $L_bg4_delta_done:
 	sw	$t0, 64($sp)
+	lw	$t0, 32($a1)
+	lw	$t1, 36($a1)
+	lw	$t2, 40($a1)
+	or	$t0, $t0, $t2
+	or	$t1, $t1, $t2
+	sll	$t1, $t1, 16
+	or	$s4, $t0, $t1
+	lw	$a1, 44($a1)
 	andi	$t0, $a2, 0xffff
 	addu	$t0, $s1, $t0
 	lhu	$a0, 0($t0)
@@ -266,12 +274,11 @@ $L_bg4_nowrap:
 	nop
 	srl	$t3, $t1, 3
 	andi	$t3, $t3, 0x800
-	lw	$a4, 44($a1)
-	addu	$t3, $a4, $t3
-	andi	$t0, $t1, 0x2000
-	lw	$a7, 32($a1)
-	lw	$a4, 36($a1)
-	movn	$a7, $a4, $t0
+	addu	$t3, $a1, $t3
+	srl	$t0, $t1, 13
+	andi	$t0, $t0, 1
+	sll	$t0, $t0, 4
+	srlv	$a7, $s4, $t0
 	srl	$t0, $t1, 6
 	andi	$t0, $t0, 0x70
 	or	$a7, $a7, $t0
@@ -342,6 +349,14 @@ $L_bg2_delta_plus:
 	li	$t0, 0x7c0
 $L_bg2_delta_done:
 	sw	$t0, 64($sp)
+	lw	$t0, 32($a1)
+	lw	$t1, 36($a1)
+	lw	$t2, 40($a1)
+	or	$t0, $t0, $t2
+	or	$t1, $t1, $t2
+	sll	$t1, $t1, 16
+	or	$s4, $t0, $t1
+	lw	$a1, 44($a1)
 	andi	$t0, $a2, 0xffff
 	addu	$t0, $s1, $t0
 	lhu	$a0, 0($t0)
@@ -372,16 +387,13 @@ $L_bg2_nowrap:
 	nop
 	srl	$t3, $t1, 3
 	andi	$t3, $t3, 0x800
-	lw	$a4, 44($a1)
-	addu	$t3, $a4, $t3
-	andi	$t0, $t1, 0x2000
-	lw	$a7, 32($a1)
-	lw	$a4, 36($a1)
-	movn	$a7, $a4, $t0
+	addu	$t3, $a1, $t3
+	srl	$t0, $t1, 13
+	andi	$t0, $t0, 1
+	sll	$t0, $t0, 4
+	srlv	$a7, $s4, $t0
 	srl	$t0, $t1, 8
 	andi	$t0, $t0, 0x1c
-	lw	$a4, 40($a1)
-	or	$t0, $t0, $a4
 	or	$a7, $a7, $t0
 	sll	$t0, $a5, 3
 	andi	$t0, $t0, 0x7f8
@@ -563,29 +575,22 @@ $L_bg_done:
 	pand	$a5, $a7, $v0
 	por	$a6, $a6, $a5
 	por	$t3, $t3, $a6
+	psllh	$t3, $t3, 1
 	pcpyud	$a6, $t3, $t3
-	andi	$t0, $t3, 0x1ff
+	andi	$t0, $t3, 0x3fe
 	dsrl	$t1, $t3, 16
-	andi	$t1, $t1, 0x1ff
+	andi	$t1, $t1, 0x3fe
 	dsrl	$t2, $t3, 32
-	andi	$t2, $t2, 0x1ff
+	andi	$t2, $t2, 0x3fe
 	dsrl	$t8, $t3, 48
-	andi	$t8, $t8, 0x1ff
-	andi	$t9, $a6, 0x1ff
+	andi	$t8, $t8, 0x3fe
+	andi	$t9, $a6, 0x3fe
 	dsrl	$a4, $a6, 16
-	andi	$a4, $a4, 0x1ff
+	andi	$a4, $a4, 0x3fe
 	dsrl	$a5, $a6, 32
-	andi	$a5, $a5, 0x1ff
+	andi	$a5, $a5, 0x3fe
 	dsrl	$a7, $a6, 48
-	andi	$a7, $a7, 0x1ff
-	sll	$t0, $t0, 1
-	sll	$t1, $t1, 1
-	sll	$t2, $t2, 1
-	sll	$t8, $t8, 1
-	sll	$t9, $t9, 1
-	sll	$a4, $a4, 1
-	sll	$a5, $a5, 1
-	sll	$a7, $a7, 1
+	andi	$a7, $a7, 0x3fe
 	addu	$t0, $s5, $t0
 	addu	$t1, $s5, $t1
 	addu	$t2, $s5, $t2

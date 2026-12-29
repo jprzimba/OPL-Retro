@@ -32,9 +32,17 @@
  * emulated frame clock instead of using wall-clock time (which feeds
  * slowdown back into more audio work and makes performance collapse). */
 #define SNES_AUDIO_MAX_SAMPLES 1024
+/* Playback-side output buffer: when the emulator runs below 60.0988 Hz the
+ * frame takes longer than its 798/799 emulated audio pairs cover, so audsrv
+ * would starve between frames.  The output stage linearly stretches the
+ * frame's pairs to match real elapsed time (keeping audio continuous and in
+ * sync with the slowed video/game) into this buffer. */
+#define SNES_AUDIO_OUT_MAX_SAMPLES 2048
+#define SNES_AUDIO_CYCLES_PER_MS 294912ull
 
 static uint16_t snes_framebuffer[SNES_FB_TEX_WIDTH * SNES_FB_TEX_HEIGHT] __attribute__((aligned(64)));
 static int16_t snes_audio_buffer[SNES_AUDIO_MAX_SAMPLES * 2] __attribute__((aligned(64)));
+static int16_t snes_audio_out[SNES_AUDIO_OUT_MAX_SAMPLES * 2] __attribute__((aligned(64)));
 static char snes_last_error[256];
 
 const char* snes_get_error(void) {
@@ -834,17 +842,19 @@ static SNES_PS2_NOINLINE void snes_draw_diagnostics(uint16_t* fb, int fb_width, 
 	snes_fb_text(fb, fb_width, 4, y, max_x, line, fg);
 	y += line_height;
 
-	snes_fb_text(fb, fb_width, 4, y, max_x, "R2:diag v9 START+SELECT:exit", fg);
+	snes_fb_text(fb, fb_width, 4, y, max_x, "R2:diag v10 START+SELECT:exit", fg);
 }
 
 /* Playback-stage gain so SNES output sits in the same loudness range as
  * OPL menu audio and TV sources. Kept outside snes_sound_generate() so host WAV
- * regression checks remain bit-identical. */
+ * regression checks remain bit-identical. The SMW reference peaks around
+ * -10 dBFS, so 3x (+9.5 dB) stays below full scale there while making the
+ * console output clearly audible; rare peaks are saturated. */
 static SNES_PS2_NOINLINE void snes_audio_scale(int16_t* buf, int samples) {
 	int count = samples * 2;
 
 	for (int i = 0; i < count; i++) {
-		int32_t v = ((int32_t)buf[i] * 3) >> 1;
+		int32_t v = (int32_t)buf[i] * 3;
 
 		if (v > 32767) {
 			v = 32767;
@@ -853,6 +863,51 @@ static SNES_PS2_NOINLINE void snes_audio_scale(int16_t* buf, int samples) {
 		}
 		buf[i] = (int16_t)v;
 	}
+}
+
+/* Linear time-stretch used only by the PS2 playback stage.  Input pairs are
+ * always > 0; endpoints are anchored so consecutive frames join without a
+ * phase jump.  At the nominal 60 Hz VSync this is a 799 -> 800 pair stretch
+ * (~0.15% pitch), and at lower frame rates it keeps the 48 kHz stream fed
+ * instead of leaving gaps between frames. */
+static SNES_PS2_NOINLINE uint32_t snes_audio_stretch(const int16_t* in, uint32_t in_pairs, int16_t* out, uint32_t out_pairs) {
+	uint32_t j;
+
+	if (in_pairs == 0 || out_pairs == 0) {
+		return 0;
+	}
+	if (in_pairs == 1) {
+		for (j = 0; j < out_pairs; j++) {
+			out[j * 2] = in[0];
+			out[j * 2 + 1] = in[1];
+		}
+		return out_pairs;
+	}
+	if (out_pairs == in_pairs) {
+		memcpy(out, in, in_pairs * 4u);
+		return in_pairs;
+	}
+	{
+		uint32_t step = (uint32_t)(((uint64_t)(in_pairs - 1u) << 16) / (uint64_t)(out_pairs - 1u));
+		uint32_t pos = 0;
+
+		for (j = 0; j < out_pairs; j++) {
+			if (j + 1u == out_pairs) {
+				out[j * 2] = in[(in_pairs - 1u) * 2];
+				out[j * 2 + 1] = in[(in_pairs - 1u) * 2 + 1];
+			} else {
+				uint32_t idx = pos >> 16;
+				int32_t frac = (int32_t)((pos >> 4) & 0xFFFu);
+				const int16_t* a = in + idx * 2u;
+				const int16_t* b = a + 2;
+
+				out[j * 2] = (int16_t)(a[0] + (((int32_t)b[0] - (int32_t)a[0]) * frac >> 12));
+				out[j * 2 + 1] = (int16_t)(a[1] + (((int32_t)b[1] - (int32_t)a[1]) * frac >> 12));
+			}
+			pos += step;
+		}
+	}
+	return out_pairs;
 }
 
 int snes_run(const char* rom_path) {
@@ -975,6 +1030,11 @@ int snes_run(const char* rom_path) {
 	}
 	/* Do not inherit OPL's BGM volume (default 70% = -8.8 dB, or mute). */
 	audsrv_set_volume(100);
+	{
+		uint32_t audio_last_cycle = 0;
+		uint64_t audio_clock_acc = 0;
+		int audio_clock_ready = 0;
+
 	while (1) {
 		int width, height;
 
@@ -1014,12 +1074,40 @@ int snes_run(const char* rom_path) {
 				uint32_t samples = snes_sound_generate(snes_audio_buffer, SNES_AUDIO_MAX_SAMPLES);
 
 				if (samples != 0) {
-					int bytes = (int)samples * 4;
+					uint32_t out_pairs = samples;
+					int bytes;
 
 					snes_audio_scale(snes_audio_buffer, (int)samples);
+#if defined(_EE)
+					{
+						uint32_t dt = c1 - audio_last_cycle;
+
+						if (audio_clock_ready && dt != 0 && dt < (uint32_t)(SNES_AUDIO_CYCLES_PER_MS * 200ull)) {
+							uint64_t acc = audio_clock_acc + (uint64_t)dt * 48000ull;
+							uint32_t want = (uint32_t)(acc / (SNES_AUDIO_CYCLES_PER_MS * 1000ull));
+
+							audio_clock_acc = acc - (uint64_t)want * (SNES_AUDIO_CYCLES_PER_MS * 1000ull);
+							if (want > SNES_AUDIO_OUT_MAX_SAMPLES) {
+								want = SNES_AUDIO_OUT_MAX_SAMPLES;
+								audio_clock_acc = 0;
+							}
+							if (want != 0) {
+								out_pairs = want;
+							}
+						} else if (!audio_clock_ready) {
+							audio_clock_acc = 0;
+						}
+						audio_last_cycle = c1;
+						audio_clock_ready = 1;
+					}
+#endif
+					if (out_pairs != samples) {
+						snes_audio_stretch(snes_audio_buffer, samples, snes_audio_out, out_pairs);
+					}
+					bytes = (int)out_pairs * 4;
 					c2 = snes_cycles();
 					audsrv_wait_audio(bytes);
-					audsrv_play_audio((const char*)snes_audio_buffer, bytes);
+					audsrv_play_audio((const char*)((out_pairs != samples) ? snes_audio_out : snes_audio_buffer), bytes);
 					c3 = snes_cycles();
 				} else {
 					c2 = c1;
@@ -1091,6 +1179,7 @@ int snes_run(const char* rom_path) {
 			prof_bg = prof_cmp = prof_obj = prof_dsp = 0;
 			prof_frames = 0;
 		}
+	}
 	}
 
 	audsrv_stop_audio();

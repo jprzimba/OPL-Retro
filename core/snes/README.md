@@ -59,9 +59,12 @@ The frame is 262 scanlines x 341 dots x 4 master cycles (21477272 Hz).
 The S-DSP pushes 32 kHz stereo pairs into a 4096-pair ring. Each frame
 `snes_sound_generate()` drains it and resamples 3:2 to 48 kHz using an
 integer accumulator, returning the exact pair count for the frame
-(798/799 at 60.0988 Hz). `snes_ps2.c` feeds that count straight to
-`audsrv`, which keeps sound locked to the emulated frame clock instead of
-wall-clock time.
+(798/799 at 60.0988 Hz). On the PS2 the frontend applies a playback-only 3x
+gain and linearly time-stretches that frame's pairs to the real elapsed VSync
+interval before handing them to `audsrv`: at the nominal 60 Hz this fills the
+full 800 pairs per frame, and when the core runs slower it keeps audio
+continuous and in sync with the slower video instead of leaving underrun gaps
+between frames. The core output itself (and the host WAV) stays unchanged.
 
 ## ROM loading
 
@@ -107,6 +110,8 @@ cache, so both instruction count and code/data footprint matter:
   extraction (no scratch store-load stall) plus one gather from the
   combined 512-entry table (CGRAM shadow followed by the subscreen additive
   blend table, rebuilt with MMI `PADDH`/`PSUBH` only when CGRAM changed).
+  `PSLLH` shifts all eight token lanes at once before the gather so no
+  per-lane shift is needed.
   Other modes use the C compositor with the same token rows.
 * **DMA**: GP-DMA writes to PPU/APU B-bus registers bypass snes_bus_write classification and A-bus reads use a direct WRAM/ROM fast path.
 * **PPU OBJ**: OAM is evaluated once per frame per scanline list and cached
@@ -116,10 +121,10 @@ cache, so both instruction count and code/data footprint matter:
   to `$2140-$2143`. Master time is converted once per sync into a 32-bit
   SPC cycle budget, so the per-access tick is a simple decrement; timers are
   advanced lazily from `spc_total` only on timer register accesses; the DSP
-  receives `spc_total - dsp_done_total` cycles per sync. The SPC700 keeps a
-  small hot opcode path for the frequent branch/load/store/shift opcodes
-  and leaves the cold 256-case interpreter out of line with non-inlined
-  accessors, so both paths fit their hot instruction footprints on the EE.
+  receives `spc_total - dsp_done_total` cycles per sync. `spc700.c` is built
+  at `-O2` for the hot SPC700 interpreter (~11.4 KB) while the full cold
+  256-opcode switch is forced to `-Os` (~9 KB), keeping the hot path smaller
+  and faster than the all-`-Os` build.
 * **S-DSP**: per-voice volume, pitch, ADSR/GAIN derived rates and direct
   gain levels are cached when DSP registers are written; BRR block end
   flags and Gaussian pool indices are cached; silent released voices set a
@@ -133,10 +138,15 @@ cache, so both instruction count and code/data footprint matter:
 * **CPU**: a 256-entry per-bank ROM/WRAM mapping (1 KB total) plus inline
   WRAM-mirror/7E/7F checks keeps CPU data access inside the EE's 8 KB data
   cache; program fetch uses a cached PBR bank pointer/mask. The interpreter
-  keeps the hottest addressing/ALU/branch opcodes in a compact inline fast
-  path (~8 KB) and moves the rest of the 256-opcode decoder into a separate
-  cold function, with the same timing modifiers and generic idle-loop
-  fast-forward. Host validation confirms bit-identical frames and audio.
+  keeps the hottest addressing/ALU/branch/transfer/stack opcodes in a compact
+  inline fast path and moves the rest of the 256-opcode decoder into a
+  separate cold function, with the same timing modifiers. The FastROM flag
+  for the current PBR is cached and only refreshed on PBR/MEMSEL changes,
+  NZ/CMP flag updates are branchless, and the idle-loop detector first checks
+  the target opcode through the cached bank pointer so taken branches do not
+  call into the out-of-line peek helper unless the target begins with one of
+  the three single-read opcodes. Host validation confirms bit-identical
+  frames and audio.
 * **Build**: `snes.c` and `snes_ppu.c` use `-O2`; `cpu65816.c` and
   `spc700.c` use `-Os` with the hot lookup/dispatch paths kept compact;
   `s_dsp.c` and `snes_ps2.c` use `-O3`; `snes_mmi.S` supplies the R5900

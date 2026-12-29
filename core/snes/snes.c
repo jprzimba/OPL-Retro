@@ -773,6 +773,7 @@ static void snes_cpu_io_write(uint32_t off, uint8_t value) {
 			break;
 		case 0x420D: /* MEMSEL */
 			g_snes.memsel = value;
+			cpu65816_memsel_changed();
 			break;
 		default:
 			break;

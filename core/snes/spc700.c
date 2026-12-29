@@ -49,6 +49,12 @@
 
 #include "snes_machine.h"
 
+#if defined(__GNUC__) && !defined(_MSC_VER) && defined(_EE)
+	#define SPC_COLD_ATTR __attribute__((optimize("Os")))
+#else
+	#define SPC_COLD_ATTR
+#endif
+
 uint32_t snes_prof_dsp;
 static inline uint32_t spc_prof_cycles(void);
 static void apu_flush_dsp_to(uint32_t total);
@@ -841,7 +847,7 @@ static void spc_dec(uint16_t adr) {
 /* Instruction dispatch                                                    */
 /* ---------------------------------------------------------------------- */
 
-static SNES_NOINLINE void spc_exec_opcode_slow(uint8_t opcode) {
+static SNES_NOINLINE SPC_COLD_ATTR void spc_exec_opcode_slow(uint8_t opcode) {
 	SnesApu* apu = &g_snes.apu;
 
 	switch (opcode) {

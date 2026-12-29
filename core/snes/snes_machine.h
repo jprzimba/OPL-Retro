@@ -384,6 +384,7 @@ uint32_t snes_sound_generate(int16_t* out, uint32_t max_pairs);
 /* ---------------------------------------------------------------------- */
 
 void cpu65816_reset(void);
+void cpu65816_memsel_changed(void);
 
 /* Executes instructions until g_snes.cpu.budget <= 0 (or halted/waiting).
  * Handles NMI/IRQ entry between instructions and charges entry time to
