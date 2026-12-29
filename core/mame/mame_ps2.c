@@ -25,6 +25,8 @@
 #define MAME_ARCHIVE_ENTRY_MAX 0x80000
 #define MAME_AUDIO_SAMPLE_RATE 48000
 #define MAME_AUDIO_MAX_SAMPLES 2048
+#define MAME_AUDIO_QUEUE_SAMPLES 8192
+#define MAME_AUDIO_QUEUE_MASK (MAME_AUDIO_QUEUE_SAMPLES - 1)
 
 typedef struct
 {
@@ -36,8 +38,76 @@ typedef struct
 static mame_archive_io_t mame_archive_io;
 static uint16_t mame_framebuffer[MAME_FB_TEX_WIDTH * MAME_FB_TEX_HEIGHT] __attribute__((aligned(64)));
 static int16_t mame_audio_buffer[MAME_AUDIO_MAX_SAMPLES * 2] __attribute__((aligned(64)));
+static int16_t mame_audio_queue[MAME_AUDIO_QUEUE_SAMPLES * 2] __attribute__((aligned(64)));
 static char mame_last_error[256];
 static uint32_t mame_prof_tenths[7];
+
+static int mame_audio_queue_count;
+static int mame_audio_queue_head;
+static int mame_audio_queue_tail;
+
+static void mame_audio_queue_reset(void) {
+	mame_audio_queue_count = 0;
+	mame_audio_queue_head = 0;
+	mame_audio_queue_tail = 0;
+}
+
+static void mame_audio_queue_push(const int16_t* samples, int frames) {
+	while (frames > 0) {
+		int space = MAME_AUDIO_QUEUE_SAMPLES - mame_audio_queue_count;
+		int chunk;
+
+		if (space <= 0) {
+			return;
+		}
+		chunk = frames;
+		if (chunk > space) {
+			chunk = space;
+		}
+		if (chunk > (MAME_AUDIO_QUEUE_SAMPLES - mame_audio_queue_tail)) {
+			chunk = MAME_AUDIO_QUEUE_SAMPLES - mame_audio_queue_tail;
+		}
+		memcpy(mame_audio_queue + (size_t)mame_audio_queue_tail * 2u, samples, (size_t)chunk * 4u);
+		mame_audio_queue_tail = (mame_audio_queue_tail + chunk) & MAME_AUDIO_QUEUE_MASK;
+		mame_audio_queue_count += chunk;
+		samples += (size_t)chunk * 2u;
+		frames -= chunk;
+	}
+}
+
+static int mame_audio_queue_submit(void) {
+	int available = audsrv_available();
+	int contiguous;
+	int frames;
+	int bytes;
+	int result;
+
+	if ((available <= 0) || (mame_audio_queue_count <= 0)) {
+		return 0;
+	}
+	contiguous = MAME_AUDIO_QUEUE_SAMPLES - mame_audio_queue_head;
+	frames = mame_audio_queue_count;
+	if (frames > contiguous) {
+		frames = contiguous;
+	}
+	if (frames > MAME_AUDIO_MAX_SAMPLES) {
+		frames = MAME_AUDIO_MAX_SAMPLES;
+	}
+	if (frames * 4 > available) {
+		frames = available / 4;
+	}
+	if (frames <= 0) {
+		return 0;
+	}
+	bytes = frames * 4;
+	result = audsrv_play_audio((const char*)mame_audio_queue + (size_t)mame_audio_queue_head * 4u, bytes);
+	if (result < 0) {
+		return result;
+	}
+	mame_audio_queue_head = (mame_audio_queue_head + frames) & MAME_AUDIO_QUEUE_MASK;
+	mame_audio_queue_count -= frames;
+	return frames;
+}
 
 const char* mame_get_error(void) {
 	return mame_last_error;
@@ -779,8 +849,6 @@ int mame_run(const char* rom_path) {
 	int fps_tenths = 0;
 	int fps_frames = 0;
 	int audio_frac = 0;
-	int audio_pending = 0;
-	int audio_batch = 0;
 	int prof_was_visible = 0;
 	uint64_t prof_window_start = 0;
 	uint64_t prof_acc_m68k = 0;
@@ -847,6 +915,7 @@ int mame_run(const char* rom_path) {
 	}
 	audsrv_stop_audio();
 	audsrv_adpcm_init();
+	mame_audio_queue_reset();
 	{
 		struct audsrv_fmt_t fmt;
 		int audio_ret;
@@ -939,46 +1008,12 @@ int mame_run(const char* rom_path) {
 			audio_frac += 108;
 			samples += audio_frac / 125;
 			audio_frac %= 125;
-			if ((audio_pending + samples) > MAME_AUDIO_MAX_SAMPLES) {
-				/* Never discard already generated samples if the batching policy is
-				 * changed or the fractional accumulator temporarily crosses the
-				 * buffer limit. Submit the partial batch before reusing the buffer. */
-				if (audio_pending > 0) {
-					audsrv_wait_audio(audio_pending * 4);
-					audsrv_play_audio((const char*)mame_audio_buffer, audio_pending * 4);
-				}
-				audio_pending = 0;
-				audio_batch = 0;
-			}
-			cps1_qsound_fill_audio(mame_audio_buffer + (size_t)audio_pending * 2u, samples);
+			cps1_qsound_fill_audio(mame_audio_buffer, samples);
 			if (prof) {
 				prof_acc_audio += GetTimerSystemTime() - audio_t0;
 			}
-			audio_pending += samples;
-			audio_batch++;
-			/* Batch two video frames per audsrv transfer to halve the RPC/wait
-			 * overhead while keeping latency below two frames. */
-			if (audio_batch >= 2) {
-				int bytes = audio_pending * 4;
-				/* audsrv_available() is non-blocking. Submit immediately when the
-				 * IOP ring has room; retain the local batch when it does not. The
-				 * overflow guard above is the bounded fallback that prevents local
-				 * buffer growth from ever dropping generated samples. */
-				if (audsrv_available() >= bytes) {
-					uint64_t play_t0 = prof ? GetTimerSystemTime() : 0;
-					int play_result = audsrv_play_audio((const char*)mame_audio_buffer, bytes);
-
-					if (play_result >= 0) {
-						if (prof) {
-							prof_acc_audio += GetTimerSystemTime() - play_t0;
-						}
-						audio_pending = 0;
-						audio_batch = 0;
-					} else {
-						LOG("MAME: audsrv_play_audio failed: %d (%s)\n", play_result, audsrv_get_error_string());
-					}
-				}
-			}
+			mame_audio_queue_push(mame_audio_buffer, samples);
+			mame_audio_queue_submit();
 		}
 
 		rmStartFrameNoClear();
@@ -1013,11 +1048,21 @@ int mame_run(const char* rom_path) {
 		}
 	}
 
-	/* Submit the final partial batch instead of dropping up to one frame of
-	 * generated audio when the user exits the game. */
-	if (audio_pending > 0) {
-		audsrv_wait_audio(audio_pending * 4);
-		audsrv_play_audio((const char*)mame_audio_buffer, audio_pending * 4);
+	while (mame_audio_queue_count > 0) {
+		int frames = mame_audio_queue_count;
+		int bytes;
+
+		if (frames > MAME_AUDIO_MAX_SAMPLES) {
+			frames = MAME_AUDIO_MAX_SAMPLES;
+		}
+		bytes = frames * 4;
+
+		audsrv_wait_audio(bytes);
+		while (mame_audio_queue_count > 0) {
+			if (mame_audio_queue_submit() <= 0) {
+				break;
+			}
+		}
 	}
 	audsrv_stop_audio();
 	audioSetVolume();
