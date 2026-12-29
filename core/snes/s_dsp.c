@@ -98,11 +98,12 @@ static const uint16_t dsp_rate_offsets[32] = {
 };
 
 /* Clamps to [-32768, 32767] (blargg's CLAMP16). */
-static inline int dsp_clamp16(int v) {
-	if ((int16_t)v != v) {
-		v = (v >> 31) ^ 0x7FFF;
-	}
-	return v;
+static SNES_ALWAYSINLINE int dsp_clamp16(int v) {
+	int s = v >> 31;
+	int m = v ^ s;
+	int sat = (m > 0x7FFF) ? 0x7FFF : m;
+
+	return sat ^ s;
 }
 
 /* ---------------------------------------------------------------------- */

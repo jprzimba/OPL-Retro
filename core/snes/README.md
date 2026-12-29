@@ -94,13 +94,13 @@ cache, so both instruction count and code/data footprint matter:
 * **PPU compositor**: the common 3-main/1-sub, brightness 15, backdrop
   add-math case runs in `ppu_composite_fast_ee` (R5900 assembly): 128-bit
   loads of the layer tokens, biased `PMAXH` max of the three main layers,
-  transparent-lane subscreen selection, and one gather from the combined
+  transparent-lane subscreen selection, parallel 8-pixel gather, and one gather from the combined
   512-entry table (CGRAM shadow followed by the subscreen additive blend
   table, rebuilt with MMI `PADDH`/`PSUBH` only when CGRAM changed). Other
   modes use the C compositor with the same token rows.
 * **PPU OBJ**: OAM is evaluated once per frame per scanline list and cached
   per sprite; each scanline clears its token row with 32 `SQ` zero stores
-  and skips fully transparent tiles.
+  and skips fully transparent tile rows (zero tiles are ~50-70% of SMW BG chunks); tab/tbase work is deferred until a row is known non-empty.
 * **APU**: `apu_sync()` runs once per frame plus before every CPU access
   to `$2140-$2143`. Master time is converted once per sync into a 32-bit
   SPC cycle budget, so the per-access tick is a simple decrement; timers are
@@ -113,7 +113,7 @@ cache, so both instruction count and code/data footprint matter:
   flags and Gaussian pool indices are cached; silent released voices are
   skipped before touching the pool; the hot register flags are hoisted out
   of the voice loop.
-* **CPU**: inline fast bus paths for WRAM/ROM (I/O, SRAM and open bus fall
+* **CPU**: cached code-fetch base/mask per PBR bank (updated on PBR changes) makes fetch8 a base+index load; compact inline memory core in operand_read; -Os keeps the interpreter compact after -O2 caused I-cache thrash. Inline fast bus paths for WRAM/ROM (I/O, SRAM and open bus fall
   back to the full bus), always-inline small helpers, and generic
   fast-forward of idle wait loops (a taken backward branch whose body is
   a single side-effect-free read of WRAM or HVBJOY, e.g. `LDA $10 / BEQ -4`

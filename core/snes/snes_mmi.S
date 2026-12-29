@@ -154,14 +154,14 @@ ppu_render_bg_ee:
 	sd	$s6, 48($sp)
 	sd	$s7, 56($sp)
 	move	$a1, $a0
-	lw	$s0, 0($a1)		/* out */
-	lw	$s1, 4($a1)		/* vram */
-	lw	$s2, 8($a1)		/* map_row */
-	lw	$s3, 12($a1)		/* char_base */
-	lw	$s4, 16($a1)		/* htile */
-	lw	$s6, 20($a1)		/* wrap_mask */
-	lw	$s5, 24($a1)		/* chunks */
-	lw	$s7, 28($a1)		/* row2_norm */
+	lw	$s0, 0($a1)
+	lw	$s1, 4($a1)
+	lw	$s2, 8($a1)
+	lw	$s3, 12($a1)
+	lw	$s4, 16($a1)
+	lw	$s6, 20($a1)
+	lw	$s5, 24($a1)
+	lw	$s7, 28($a1)
 	lw	$t0, 48($a1)
 	li	$t1, 4
 	beq	$t0, $t1, $L_bg4
@@ -172,7 +172,7 @@ ppu_render_bg_ee:
 	b	$L_bg8
 	nop
 
-/* ---- 4bpp loop (BG1/BG2 in modes 1-6) ---- */
+/* ---- 4bpp: skip transparent tile rows before table/MMI work ---- */
 $L_bg4:
 	sll	$t0, $s4, 1
 	andi	$t0, $t0, 62
@@ -182,30 +182,33 @@ $L_bg4:
 	addu	$t0, $s2, $t0
 	andi	$t0, $t0, 0xffff
 	addu	$t0, $s1, $t0
-	lhu	$t1, 0($t0)		/* attr */
+	lhu	$t1, 0($t0)
 	srl	$t2, $t1, 15
 	negu	$t2, $t2
 	andi	$t2, $t2, 14
-	xor	$t2, $s7, $t2		/* row2 */
-	srl	$t3, $t1, 3
-	andi	$t3, $t3, 0x800
-	lw	$a4, 44($a1)
-	addu	$t3, $a4, $t3		/* tab */
+	xor	$t2, $s7, $t2
 	sll	$a4, $t1, 5
 	andi	$a4, $a4, 0x7fe0
 	addu	$a4, $a4, $t2
 	addu	$a4, $a4, $s3
 	andi	$a4, $a4, 0xffff
 	addu	$a4, $s1, $a4
-	lhu	$a5, 0($a4)		/* p01 */
-	lhu	$a6, 16($a4)		/* p23 */
+	lhu	$a5, 0($a4)
+	lhu	$a6, 16($a4)
+	or	$t0, $a5, $a6
+	beqz	$t0, $L_z4
+	nop
+	srl	$t3, $t1, 3
+	andi	$t3, $t3, 0x800
+	lw	$a4, 44($a1)
+	addu	$t3, $a4, $t3
 	andi	$t0, $t1, 0x2000
-	lw	$a7, 32($a1)		/* prio0 */
-	lw	$a4, 36($a1)		/* prio1 */
+	lw	$a7, 32($a1)
+	lw	$a4, 36($a1)
 	movn	$a7, $a4, $t0
 	srl	$t0, $t1, 6
 	andi	$t0, $t0, 0x70
-	or	$a7, $a7, $t0		/* tbase */
+	or	$a7, $a7, $t0
 	sll	$t0, $a5, 3
 	andi	$t0, $t0, 0x7f8
 	addu	$t0, $t3, $t0
@@ -239,6 +242,14 @@ $L_bg4:
 	sdr	$t8, 0($s0)
 	sdl	$t0, 15($s0)
 	sdr	$t0, 8($s0)
+	b	$L_next4
+	nop
+$L_z4:
+	sdl	$zero, 7($s0)
+	sdr	$zero, 0($s0)
+	sdl	$zero, 15($s0)
+	sdr	$zero, 8($s0)
+$L_next4:
 	addiu	$s0, $s0, 16
 	addiu	$s4, $s4, 1
 	and	$s4, $s4, $s6
@@ -248,7 +259,7 @@ $L_bg4:
 	b	$L_bg_done
 	nop
 
-/* ---- 2bpp loop (BG3 / mode 0 layers / mode 4/5 BG2) ---- */
+/* ---- 2bpp ---- */
 $L_bg2:
 	sll	$t0, $s4, 1
 	andi	$t0, $t0, 62
@@ -258,31 +269,33 @@ $L_bg2:
 	addu	$t0, $s2, $t0
 	andi	$t0, $t0, 0xffff
 	addu	$t0, $s1, $t0
-	lhu	$t1, 0($t0)		/* attr */
+	lhu	$t1, 0($t0)
 	srl	$t2, $t1, 15
 	negu	$t2, $t2
 	andi	$t2, $t2, 14
-	xor	$t2, $s7, $t2		/* row2 */
-	srl	$t3, $t1, 3
-	andi	$t3, $t3, 0x800
-	lw	$a4, 44($a1)
-	addu	$t3, $a4, $t3		/* tab */
+	xor	$t2, $s7, $t2
 	sll	$a4, $t1, 4
 	andi	$a4, $a4, 0x3ff0
 	addu	$a4, $a4, $t2
 	addu	$a4, $a4, $s3
 	andi	$a4, $a4, 0xffff
 	addu	$a4, $s1, $a4
-	lhu	$a5, 0($a4)		/* p01 */
+	lhu	$a5, 0($a4)
+	beqz	$a5, $L_z2
+	nop
+	srl	$t3, $t1, 3
+	andi	$t3, $t3, 0x800
+	lw	$a4, 44($a1)
+	addu	$t3, $a4, $t3
 	andi	$t0, $t1, 0x2000
-	lw	$a7, 32($a1)		/* prio0 */
-	lw	$a4, 36($a1)		/* prio1 */
+	lw	$a7, 32($a1)
+	lw	$a4, 36($a1)
 	movn	$a7, $a4, $t0
 	srl	$t0, $t1, 8
 	andi	$t0, $t0, 0x1c
-	lw	$a4, 40($a1)		/* pal_base */
+	lw	$a4, 40($a1)
 	or	$t0, $t0, $a4
-	or	$a7, $a7, $t0		/* tbase */
+	or	$a7, $a7, $t0
 	sll	$t0, $a5, 3
 	andi	$t0, $t0, 0x7f8
 	addu	$t0, $t3, $t0
@@ -304,6 +317,14 @@ $L_bg2:
 	sdr	$t8, 0($s0)
 	sdl	$t0, 15($s0)
 	sdr	$t0, 8($s0)
+	b	$L_next2
+	nop
+$L_z2:
+	sdl	$zero, 7($s0)
+	sdr	$zero, 0($s0)
+	sdl	$zero, 15($s0)
+	sdr	$zero, 8($s0)
+$L_next2:
 	addiu	$s0, $s0, 16
 	addiu	$s4, $s4, 1
 	and	$s4, $s4, $s6
@@ -313,7 +334,7 @@ $L_bg2:
 	b	$L_bg_done
 	nop
 
-/* ---- 8bpp loop (mode 3 BG1 / mode 4 BG1) ---- */
+/* ---- 8bpp ---- */
 $L_bg8:
 	sll	$t0, $s4, 1
 	andi	$t0, $t0, 62
@@ -323,33 +344,38 @@ $L_bg8:
 	addu	$t0, $s2, $t0
 	andi	$t0, $t0, 0xffff
 	addu	$t0, $s1, $t0
-	lhu	$t1, 0($t0)		/* attr */
+	lhu	$t1, 0($t0)
 	srl	$t2, $t1, 15
 	negu	$t2, $t2
 	andi	$t2, $t2, 14
-	xor	$t2, $s7, $t2		/* row2 */
-	srl	$t3, $t1, 3
-	andi	$t3, $t3, 0x800
-	lw	$a4, 44($a1)
-	addu	$t3, $a4, $t3		/* tab */
+	xor	$t2, $s7, $t2
 	sll	$a4, $t1, 6
 	andi	$a4, $a4, 0xffc0
 	addu	$a4, $a4, $t2
 	addu	$a4, $a4, $s3
 	andi	$a4, $a4, 0xffff
 	addu	$a4, $s1, $a4
-	lhu	$a5, 0($a4)		/* p01 */
-	lhu	$a6, 16($a4)		/* p23 */
-	lhu	$a0, 32($a4)		/* p45 */
-	lhu	$a2, 48($a4)		/* p67 */
+	lhu	$a5, 0($a4)
+	lhu	$a6, 16($a4)
+	lhu	$a0, 32($a4)
+	lhu	$a2, 48($a4)
+	or	$t0, $a5, $a6
+	or	$t0, $t0, $a0
+	or	$t0, $t0, $a2
+	beqz	$t0, $L_z8
+	nop
+	srl	$t3, $t1, 3
+	andi	$t3, $t3, 0x800
+	lw	$a4, 44($a1)
+	addu	$t3, $a4, $t3
 	andi	$t0, $t1, 0x2000
-	lw	$a7, 32($a1)		/* prio0 */
-	lw	$a4, 36($a1)		/* prio1 */
+	lw	$a7, 32($a1)
+	lw	$a4, 36($a1)
 	movn	$a7, $a4, $t0
 	srl	$t0, $t1, 2
 	andi	$t0, $t0, 0x700
 	ori	$t0, $t0, 0x800
-	or	$a7, $a7, $t0		/* tbase */
+	or	$a7, $a7, $t0
 	sll	$t0, $a5, 3
 	andi	$t0, $t0, 0x7f8
 	addu	$t0, $t3, $t0
@@ -407,6 +433,14 @@ $L_bg8:
 	sdr	$t8, 0($s0)
 	sdl	$t0, 15($s0)
 	sdr	$t0, 8($s0)
+	b	$L_next8
+	nop
+$L_z8:
+	sdl	$zero, 7($s0)
+	sdr	$zero, 0($s0)
+	sdl	$zero, 15($s0)
+	sdr	$zero, 8($s0)
+$L_next8:
 	addiu	$s0, $s0, 16
 	addiu	$s4, $s4, 1
 	and	$s4, $s4, $s6
@@ -459,46 +493,46 @@ $L_bg_done:
 	por	$a6, $a6, $a5
 	por	$t3, $t3, $a6
 	sq	$t3, 0($s6)
-	lhu	$t8, 0($s6)
-	sll	$t8, $t8, 1
-	addu	$t8, $s5, $t8
-	lhu	$t8, 0($t8)
-	sh	$t8, \off+0($s0)
-	lhu	$t8, 2($s6)
-	sll	$t8, $t8, 1
-	addu	$t8, $s5, $t8
-	lhu	$t8, 0($t8)
-	sh	$t8, \off+2($s0)
-	lhu	$t8, 4($s6)
-	sll	$t8, $t8, 1
-	addu	$t8, $s5, $t8
-	lhu	$t8, 0($t8)
-	sh	$t8, \off+4($s0)
-	lhu	$t8, 6($s6)
-	sll	$t8, $t8, 1
-	addu	$t8, $s5, $t8
-	lhu	$t8, 0($t8)
-	sh	$t8, \off+6($s0)
+	lhu	$t0, 0($s6)
+	lhu	$t1, 2($s6)
+	lhu	$t2, 4($s6)
+	lhu	$t3, 6($s6)
 	lhu	$t8, 8($s6)
+	lhu	$t9, 10($s6)
+	lhu	$a4, 12($s6)
+	lhu	$a5, 14($s6)
+	sll	$t0, $t0, 1
+	sll	$t1, $t1, 1
+	sll	$t2, $t2, 1
+	sll	$t3, $t3, 1
 	sll	$t8, $t8, 1
+	sll	$t9, $t9, 1
+	sll	$a4, $a4, 1
+	sll	$a5, $a5, 1
+	addu	$t0, $s5, $t0
+	addu	$t1, $s5, $t1
+	addu	$t2, $s5, $t2
+	addu	$t3, $s5, $t3
 	addu	$t8, $s5, $t8
+	addu	$t9, $s5, $t9
+	addu	$a4, $s5, $a4
+	addu	$a5, $s5, $a5
+	lhu	$t0, 0($t0)
+	lhu	$t1, 0($t1)
+	lhu	$t2, 0($t2)
+	lhu	$t3, 0($t3)
 	lhu	$t8, 0($t8)
+	lhu	$t9, 0($t9)
+	lhu	$a4, 0($a4)
+	lhu	$a5, 0($a5)
+	sh	$t0, \off+0($s0)
+	sh	$t1, \off+2($s0)
+	sh	$t2, \off+4($s0)
+	sh	$t3, \off+6($s0)
 	sh	$t8, \off+8($s0)
-	lhu	$t8, 10($s6)
-	sll	$t8, $t8, 1
-	addu	$t8, $s5, $t8
-	lhu	$t8, 0($t8)
-	sh	$t8, \off+10($s0)
-	lhu	$t8, 12($s6)
-	sll	$t8, $t8, 1
-	addu	$t8, $s5, $t8
-	lhu	$t8, 0($t8)
-	sh	$t8, \off+12($s0)
-	lhu	$t8, 14($s6)
-	sll	$t8, $t8, 1
-	addu	$t8, $s5, $t8
-	lhu	$t8, 0($t8)
-	sh	$t8, \off+14($s0)
+	sh	$t9, \off+10($s0)
+	sh	$a4, \off+12($s0)
+	sh	$a5, \off+14($s0)
 	.endm
 
 	.align	4
