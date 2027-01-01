@@ -196,6 +196,42 @@ char gExportName[32];
 int gXSensitivity;
 int gYSensitivity;
 
+// USB Controller settings
+int gUSBControllerEnable;
+int gUSBControllerType;
+int gUSBControllerAutoDetect;
+int gUSBControllerPort;
+int gUSBControllerVendorID;
+int gUSBControllerProductID;
+int gUSBControllerDeadzone;
+int gUSBControllerRumble;
+
+// USB Controller Button Remap
+int gUSBRemapUp;
+int gUSBRemapDown;
+int gUSBRemapLeft;
+int gUSBRemapRight;
+int gUSBRemapStart;
+int gUSBRemapSelect;
+int gUSBRemapL3;
+int gUSBRemapR3;
+int gUSBRemapSquare;
+int gUSBRemapCross;
+int gUSBRemapCircle;
+int gUSBRemapTriangle;
+int gUSBRemapL1;
+int gUSBRemapR1;
+int gUSBRemapL2;
+int gUSBRemapR2;
+int gUSBRemapLAnalogUp;
+int gUSBRemapLAnalogDown;
+int gUSBRemapLAnalogLeft;
+int gUSBRemapLAnalogRight;
+int gUSBRemapRAnalogUp;
+int gUSBRemapRAnalogDown;
+int gUSBRemapRAnalogLeft;
+int gUSBRemapRAnalogRight;
+
 int gOSDLanguageValue;
 int gOSDTVAspectRatio;
 int gOSDVideOutput;
