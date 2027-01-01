@@ -262,6 +262,11 @@ static void itemInitSupport(item_list_t* support) {
 }
 
 static void itemExecSelect(struct menu_item* curMenu) {
+	// Do not launch while background loading/refresh is still in progress.
+	if (ioHasPendingRequests()) {
+		return;
+	}
+
 	item_list_t* support = curMenu->userdata;
 	sfxPlay(SFX_CONFIRM);
 
