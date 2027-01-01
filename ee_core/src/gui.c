@@ -1082,22 +1082,22 @@ void usbControllerDetect(void)
 #ifdef PADEMU
     if (ds34usb_get_status(0) & DS34USB_STATE_RUNNING) {
         detected = 1;
-        vendorId = 0x054C; // Sony
+        vendorId = 0x054C;  // Sony
         productId = 0x0268; // DS3
         strcpy(controllerName, "PlayStation DualShock 3");
     } else if (ds34usb_get_status(1) & DS34USB_STATE_RUNNING) {
         detected = 1;
-        vendorId = 0x054C; // Sony
+        vendorId = 0x054C;  // Sony
         productId = 0x0268; // DS3
         strcpy(controllerName, "PlayStation DualShock 3");
     } else if (ds34usb_get_status(2) & DS34USB_STATE_RUNNING) {
         detected = 1;
-        vendorId = 0x054C; // Sony
+        vendorId = 0x054C;  // Sony
         productId = 0x05C4; // DS4
         strcpy(controllerName, "PlayStation DualShock 4");
     } else if (ds34usb_get_status(3) & DS34USB_STATE_RUNNING) {
         detected = 1;
-        vendorId = 0x054C; // Sony
+        vendorId = 0x054C;  // Sony
         productId = 0x05C4; // DS4
         strcpy(controllerName, "PlayStation DualShock 4");
     }
@@ -1117,10 +1117,10 @@ void usbControllerDetect(void)
         gUSBControllerProductID = productId;
 
         // Auto-detect controller type based on VID/PID
-        if (vendorId == 0x054C) { // Sony
-            gUSBControllerType = 2; // PlayStation
+        if (vendorId == 0x054C) {        // Sony
+            gUSBControllerType = 2;      // PlayStation
         } else if (vendorId == 0x045E) { // Microsoft
-            gUSBControllerType = 1; // Xbox
+            gUSBControllerType = 1;      // Xbox
         } else {
             gUSBControllerType = 3; // Generic
         }
