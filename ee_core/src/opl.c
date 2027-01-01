@@ -937,6 +937,43 @@ static void _loadConfig()
 
             configGetInt(configOPL, CONFIG_OPL_XSENSITIVITY, &gXSensitivity);
             configGetInt(configOPL, CONFIG_OPL_YSENSITIVITY, &gYSensitivity);
+
+            // USB Controller config
+            configGetInt(configOPL, CONFIG_OPL_USB_CONTROLLER_ENABLE, &gUSBControllerEnable);
+            configGetInt(configOPL, CONFIG_OPL_USB_CONTROLLER_TYPE, &gUSBControllerType);
+            configGetInt(configOPL, CONFIG_OPL_USB_CONTROLLER_AUTO_DETECT, &gUSBControllerAutoDetect);
+            configGetInt(configOPL, CONFIG_OPL_USB_CONTROLLER_PORT, &gUSBControllerPort);
+            configGetInt(configOPL, CONFIG_OPL_USB_CONTROLLER_VENDOR_ID, &gUSBControllerVendorID);
+            configGetInt(configOPL, CONFIG_OPL_USB_CONTROLLER_PRODUCT_ID, &gUSBControllerProductID);
+            configGetInt(configOPL, CONFIG_OPL_USB_CONTROLLER_DEADZONE, &gUSBControllerDeadzone);
+            configGetInt(configOPL, CONFIG_OPL_USB_CONTROLLER_RUMBLE, &gUSBControllerRumble);
+
+            // USB Controller Button Remap
+            configGetInt(configOPL, CONFIG_OPL_USB_REMAP_UP, &gUSBRemapUp);
+            configGetInt(configOPL, CONFIG_OPL_USB_REMAP_DOWN, &gUSBRemapDown);
+            configGetInt(configOPL, CONFIG_OPL_USB_REMAP_LEFT, &gUSBRemapLeft);
+            configGetInt(configOPL, CONFIG_OPL_USB_REMAP_RIGHT, &gUSBRemapRight);
+            configGetInt(configOPL, CONFIG_OPL_USB_REMAP_START, &gUSBRemapStart);
+            configGetInt(configOPL, CONFIG_OPL_USB_REMAP_SELECT, &gUSBRemapSelect);
+            configGetInt(configOPL, CONFIG_OPL_USB_REMAP_L3, &gUSBRemapL3);
+            configGetInt(configOPL, CONFIG_OPL_USB_REMAP_R3, &gUSBRemapR3);
+            configGetInt(configOPL, CONFIG_OPL_USB_REMAP_SQUARE, &gUSBRemapSquare);
+            configGetInt(configOPL, CONFIG_OPL_USB_REMAP_CROSS, &gUSBRemapCross);
+            configGetInt(configOPL, CONFIG_OPL_USB_REMAP_CIRCLE, &gUSBRemapCircle);
+            configGetInt(configOPL, CONFIG_OPL_USB_REMAP_TRIANGLE, &gUSBRemapTriangle);
+            configGetInt(configOPL, CONFIG_OPL_USB_REMAP_L1, &gUSBRemapL1);
+            configGetInt(configOPL, CONFIG_OPL_USB_REMAP_R1, &gUSBRemapR1);
+            configGetInt(configOPL, CONFIG_OPL_USB_REMAP_L2, &gUSBRemapL2);
+            configGetInt(configOPL, CONFIG_OPL_USB_REMAP_R2, &gUSBRemapR2);
+            configGetInt(configOPL, CONFIG_OPL_USB_REMAP_L_ANALOG_UP, &gUSBRemapLAnalogUp);
+            configGetInt(configOPL, CONFIG_OPL_USB_REMAP_L_ANALOG_DOWN, &gUSBRemapLAnalogDown);
+            configGetInt(configOPL, CONFIG_OPL_USB_REMAP_L_ANALOG_LEFT, &gUSBRemapLAnalogLeft);
+            configGetInt(configOPL, CONFIG_OPL_USB_REMAP_L_ANALOG_RIGHT, &gUSBRemapLAnalogRight);
+            configGetInt(configOPL, CONFIG_OPL_USB_REMAP_R_ANALOG_UP, &gUSBRemapRAnalogUp);
+            configGetInt(configOPL, CONFIG_OPL_USB_REMAP_R_ANALOG_DOWN, &gUSBRemapRAnalogDown);
+            configGetInt(configOPL, CONFIG_OPL_USB_REMAP_R_ANALOG_LEFT, &gUSBRemapRAnalogLeft);
+            configGetInt(configOPL, CONFIG_OPL_USB_REMAP_R_ANALOG_RIGHT, &gUSBRemapRAnalogRight);
+
             configGetInt(configOPL, CONFIG_OPL_DISABLE_DEBUG, &gEnableDebug);
             configGetInt(configOPL, CONFIG_OPL_PS2LOGO, &gPS2Logo);
             configGetInt(configOPL, CONFIG_OPL_HDD_GAME_LIST_CACHE, &gHDDGameListCache);
@@ -1136,6 +1173,42 @@ static void _saveConfig()
         configSetStr(configOPL, CONFIG_OPL_DEFAULT_BGM_PATH, gDefaultBGMPath);
         configSetInt(configOPL, CONFIG_OPL_XSENSITIVITY, gXSensitivity);
         configSetInt(configOPL, CONFIG_OPL_YSENSITIVITY, gYSensitivity);
+
+        // USB Controller config
+        configSetInt(configOPL, CONFIG_OPL_USB_CONTROLLER_ENABLE, gUSBControllerEnable);
+        configSetInt(configOPL, CONFIG_OPL_USB_CONTROLLER_TYPE, gUSBControllerType);
+        configSetInt(configOPL, CONFIG_OPL_USB_CONTROLLER_AUTO_DETECT, gUSBControllerAutoDetect);
+        configSetInt(configOPL, CONFIG_OPL_USB_CONTROLLER_PORT, gUSBControllerPort);
+        configSetInt(configOPL, CONFIG_OPL_USB_CONTROLLER_VENDOR_ID, gUSBControllerVendorID);
+        configSetInt(configOPL, CONFIG_OPL_USB_CONTROLLER_PRODUCT_ID, gUSBControllerProductID);
+        configSetInt(configOPL, CONFIG_OPL_USB_CONTROLLER_DEADZONE, gUSBControllerDeadzone);
+        configSetInt(configOPL, CONFIG_OPL_USB_CONTROLLER_RUMBLE, gUSBControllerRumble);
+
+        // USB Controller Button Remap
+        configSetInt(configOPL, CONFIG_OPL_USB_REMAP_UP, gUSBRemapUp);
+        configSetInt(configOPL, CONFIG_OPL_USB_REMAP_DOWN, gUSBRemapDown);
+        configSetInt(configOPL, CONFIG_OPL_USB_REMAP_LEFT, gUSBRemapLeft);
+        configSetInt(configOPL, CONFIG_OPL_USB_REMAP_RIGHT, gUSBRemapRight);
+        configSetInt(configOPL, CONFIG_OPL_USB_REMAP_START, gUSBRemapStart);
+        configSetInt(configOPL, CONFIG_OPL_USB_REMAP_SELECT, gUSBRemapSelect);
+        configSetInt(configOPL, CONFIG_OPL_USB_REMAP_L3, gUSBRemapL3);
+        configSetInt(configOPL, CONFIG_OPL_USB_REMAP_R3, gUSBRemapR3);
+        configSetInt(configOPL, CONFIG_OPL_USB_REMAP_SQUARE, gUSBRemapSquare);
+        configSetInt(configOPL, CONFIG_OPL_USB_REMAP_CROSS, gUSBRemapCross);
+        configSetInt(configOPL, CONFIG_OPL_USB_REMAP_CIRCLE, gUSBRemapCircle);
+        configSetInt(configOPL, CONFIG_OPL_USB_REMAP_TRIANGLE, gUSBRemapTriangle);
+        configSetInt(configOPL, CONFIG_OPL_USB_REMAP_L1, gUSBRemapL1);
+        configSetInt(configOPL, CONFIG_OPL_USB_REMAP_R1, gUSBRemapR1);
+        configSetInt(configOPL, CONFIG_OPL_USB_REMAP_L2, gUSBRemapL2);
+        configSetInt(configOPL, CONFIG_OPL_USB_REMAP_R2, gUSBRemapR2);
+        configSetInt(configOPL, CONFIG_OPL_USB_REMAP_L_ANALOG_UP, gUSBRemapLAnalogUp);
+        configSetInt(configOPL, CONFIG_OPL_USB_REMAP_L_ANALOG_DOWN, gUSBRemapLAnalogDown);
+        configSetInt(configOPL, CONFIG_OPL_USB_REMAP_L_ANALOG_LEFT, gUSBRemapLAnalogLeft);
+        configSetInt(configOPL, CONFIG_OPL_USB_REMAP_L_ANALOG_RIGHT, gUSBRemapLAnalogRight);
+        configSetInt(configOPL, CONFIG_OPL_USB_REMAP_R_ANALOG_UP, gUSBRemapRAnalogUp);
+        configSetInt(configOPL, CONFIG_OPL_USB_REMAP_R_ANALOG_DOWN, gUSBRemapRAnalogDown);
+        configSetInt(configOPL, CONFIG_OPL_USB_REMAP_R_ANALOG_LEFT, gUSBRemapRAnalogLeft);
+        configSetInt(configOPL, CONFIG_OPL_USB_REMAP_R_ANALOG_RIGHT, gUSBRemapRAnalogRight);
 
         configSetInt(configOPL, CONFIG_OPL_SWAP_SEL_BUTTON, gSelectButton == KEY_CIRCLE ? 0 : 1);
     }
@@ -1760,6 +1833,42 @@ static void setDefaults(void)
     gDefaultBGMPath[0] = '\0';
     gXSensitivity = 1;
     gYSensitivity = 1;
+
+    // USB Controller defaults
+    gUSBControllerEnable = 1;
+    gUSBControllerType = 0; // 0 = Auto, 1 = Xbox, 2 = PlayStation, 3 = Generic
+    gUSBControllerAutoDetect = 1;
+    gUSBControllerPort = 0; // 0 = Port 1, 1 = Port 2
+    gUSBControllerVendorID = 0;
+    gUSBControllerProductID = 0;
+    gUSBControllerDeadzone = 20;
+    gUSBControllerRumble = 1;
+
+    // USB Controller Button Remap defaults (0 = no remap, maps to same button)
+    gUSBRemapUp = KEY_UP;
+    gUSBRemapDown = KEY_DOWN;
+    gUSBRemapLeft = KEY_LEFT;
+    gUSBRemapRight = KEY_RIGHT;
+    gUSBRemapStart = KEY_START;
+    gUSBRemapSelect = KEY_SELECT;
+    gUSBRemapL3 = KEY_L3;
+    gUSBRemapR3 = KEY_R3;
+    gUSBRemapSquare = KEY_SQUARE;
+    gUSBRemapCross = KEY_CROSS;
+    gUSBRemapCircle = KEY_CIRCLE;
+    gUSBRemapTriangle = KEY_TRIANGLE;
+    gUSBRemapL1 = KEY_L1;
+    gUSBRemapR1 = KEY_R1;
+    gUSBRemapL2 = KEY_L2;
+    gUSBRemapR2 = KEY_R2;
+    gUSBRemapLAnalogUp = KEY_UP;
+    gUSBRemapLAnalogDown = KEY_DOWN;
+    gUSBRemapLAnalogLeft = KEY_LEFT;
+    gUSBRemapLAnalogRight = KEY_RIGHT;
+    gUSBRemapRAnalogUp = KEY_UP;
+    gUSBRemapRAnalogDown = KEY_DOWN;
+    gUSBRemapRAnalogLeft = KEY_LEFT;
+    gUSBRemapRAnalogRight = KEY_RIGHT;
 
     gBDMStartMode = START_MODE_DISABLED;
     gHDDStartMode = START_MODE_DISABLED;

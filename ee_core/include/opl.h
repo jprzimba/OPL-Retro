@@ -150,6 +150,42 @@ extern char gDefaultBGMPath[128];
 extern int gXSensitivity;
 extern int gYSensitivity;
 
+// USB Controller settings
+extern int gUSBControllerEnable;
+extern int gUSBControllerType;
+extern int gUSBControllerAutoDetect;
+extern int gUSBControllerPort;
+extern int gUSBControllerVendorID;
+extern int gUSBControllerProductID;
+extern int gUSBControllerDeadzone;
+extern int gUSBControllerRumble;
+
+// USB Controller Button Remap
+extern int gUSBRemapUp;
+extern int gUSBRemapDown;
+extern int gUSBRemapLeft;
+extern int gUSBRemapRight;
+extern int gUSBRemapStart;
+extern int gUSBRemapSelect;
+extern int gUSBRemapL3;
+extern int gUSBRemapR3;
+extern int gUSBRemapSquare;
+extern int gUSBRemapCross;
+extern int gUSBRemapCircle;
+extern int gUSBRemapTriangle;
+extern int gUSBRemapL1;
+extern int gUSBRemapR1;
+extern int gUSBRemapL2;
+extern int gUSBRemapR2;
+extern int gUSBRemapLAnalogUp;
+extern int gUSBRemapLAnalogDown;
+extern int gUSBRemapLAnalogLeft;
+extern int gUSBRemapLAnalogRight;
+extern int gUSBRemapRAnalogUp;
+extern int gUSBRemapRAnalogDown;
+extern int gUSBRemapRAnalogLeft;
+extern int gUSBRemapRAnalogRight;
+
 extern int gCheatSource;
 extern int gGSMSource;
 extern int gPadEmuSource;
