@@ -23,22 +23,22 @@
 // USB Controller button mapping (standard HID usage page)
 typedef enum {
 	USB_BTN_NONE = 0,
-	USB_BTN_A = 1,      // Cross / A
-	USB_BTN_B = 2,      // Circle / B
-	USB_BTN_X = 3,      // Square / X
-	USB_BTN_Y = 4,      // Triangle / Y
-	USB_BTN_LB = 5,     // L1 / LB
-	USB_BTN_RB = 6,     // R1 / RB
-	USB_BTN_LT = 7,     // L2 / LT
-	USB_BTN_RT = 8,     // R2 / RT
-	USB_BTN_BACK = 9,   // Select / Back
+	USB_BTN_A = 1, // Cross / A
+	USB_BTN_B = 2, // Circle / B
+	USB_BTN_X = 3, // Square / X
+	USB_BTN_Y = 4, // Triangle / Y
+	USB_BTN_LB = 5, // L1 / LB
+	USB_BTN_RB = 6, // R1 / RB
+	USB_BTN_LT = 7, // L2 / LT
+	USB_BTN_RT = 8, // R2 / RT
+	USB_BTN_BACK = 9, // Select / Back
 	USB_BTN_START = 10, // Start
-	USB_BTN_L3 = 11,    // L3
-	USB_BTN_R3 = 12,    // R3
-	USB_BTN_HOME = 13,  // Home / PS / Guide
-	USB_BTN_UP = 14,    // D-Pad Up
-	USB_BTN_DOWN = 15,  // D-Pad Down
-	USB_BTN_LEFT = 16,  // D-Pad Left
+	USB_BTN_L3 = 11, // L3
+	USB_BTN_R3 = 12, // R3
+	USB_BTN_HOME = 13, // Home / PS / Guide
+	USB_BTN_UP = 14, // D-Pad Up
+	USB_BTN_DOWN = 15, // D-Pad Down
+	USB_BTN_LEFT = 16, // D-Pad Left
 	USB_BTN_RIGHT = 17, // D-Pad Right
 } usb_button_t;
 
@@ -398,23 +398,40 @@ static void usbControllerInit(void) {
 static int usbMapButton(int usbBtn, int controllerIndex) {
 	// Default mapping (PS2 style)
 	switch (usbBtn) {
-		case USB_BTN_UP: return KEY_UP;
-		case USB_BTN_DOWN: return KEY_DOWN;
-		case USB_BTN_LEFT: return KEY_LEFT;
-		case USB_BTN_RIGHT: return KEY_RIGHT;
-		case USB_BTN_START: return KEY_START;
-		case USB_BTN_BACK: return KEY_SELECT;
-		case USB_BTN_L3: return KEY_L3;
-		case USB_BTN_R3: return KEY_R3;
-		case USB_BTN_X: return KEY_SQUARE;     // Square / X
-		case USB_BTN_A: return KEY_CROSS;      // Cross / A
-		case USB_BTN_B: return KEY_CIRCLE;     // Circle / B
-		case USB_BTN_Y: return KEY_TRIANGLE;   // Triangle / Y
-		case USB_BTN_LB: return KEY_L1;
-		case USB_BTN_RB: return KEY_R1;
-		case USB_BTN_LT: return KEY_L2;
-		case USB_BTN_RT: return KEY_R2;
-		default: return -1;
+		case USB_BTN_UP:
+			return KEY_UP;
+		case USB_BTN_DOWN:
+			return KEY_DOWN;
+		case USB_BTN_LEFT:
+			return KEY_LEFT;
+		case USB_BTN_RIGHT:
+			return KEY_RIGHT;
+		case USB_BTN_START:
+			return KEY_START;
+		case USB_BTN_BACK:
+			return KEY_SELECT;
+		case USB_BTN_L3:
+			return KEY_L3;
+		case USB_BTN_R3:
+			return KEY_R3;
+		case USB_BTN_X:
+			return KEY_SQUARE; // Square / X
+		case USB_BTN_A:
+			return KEY_CROSS; // Cross / A
+		case USB_BTN_B:
+			return KEY_CIRCLE; // Circle / B
+		case USB_BTN_Y:
+			return KEY_TRIANGLE; // Triangle / Y
+		case USB_BTN_LB:
+			return KEY_L1;
+		case USB_BTN_RB:
+			return KEY_R1;
+		case USB_BTN_LT:
+			return KEY_L2;
+		case USB_BTN_RT:
+			return KEY_R2;
+		default:
+			return -1;
 	}
 }
 
@@ -436,13 +453,13 @@ static u32 usbControllerRead(int index) {
 		if (ret != 0) {
 			// Convert DS3/DS4 buttons to pad data
 			padData = 0xffff ^ buttons.btns;
-			
+
 			// Read analog sticks
 			ctrl->lx = buttons.ljoy_h;
 			ctrl->ly = buttons.ljoy_v;
 			ctrl->rx = buttons.rjoy_h;
 			ctrl->ry = buttons.rjoy_v;
-			
+
 			// Handle rumble
 			if (ctrl->rumble_enabled) {
 				// ds34usb_set_rumble(ctrl->port, small_motor, big_motor);

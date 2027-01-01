@@ -1056,7 +1056,7 @@ void usbControllerDetect(void) {
 	int detected = 0;
 	int vendorId = 0;
 	int productId = 0;
-	char controllerName[64] = {0};
+	char controllerName[64] = { 0 };
 
 	// Check USB ports for HID devices
 	// This is a simplified detection - in reality would need a USB HID driver
