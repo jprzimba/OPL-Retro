@@ -118,9 +118,9 @@ EE_VPKD = OPNPS2LD-$(OPL_VERSION)
 EE_SRC_DIR = src/
 EE_OBJS_DIR = obj/
 EE_ASM_DIR = asm/
-LNG_SRC_DIR = lng_src/
-LNG_TMPL_DIR = lng_tmpl/
-LNG_DIR = lng/
+LNG_SRC_DIR = ../lng_src/
+LNG_TMPL_DIR = ../lng_tmpl/
+LNG_DIR = ../lng/
 PNG_ASSETS_DIR = gfx/
 
 MAPFILE = opl.map
@@ -336,7 +336,7 @@ clean:	download_lwNBD
 
 realclean: clean
 	echo "-Language"
-	rm -fr $(LNG_SRC_DIR) $(LNG_DIR)lang_*.lng $(INTERNAL_LANGUAGE_C) $(INTERNAL_LANGUAGE_H)
+	rm -fr $(LNG_DIR)lang_*.lng $(INTERNAL_LANGUAGE_C) $(INTERNAL_LANGUAGE_H)
 
 rebuild: clean all
 
