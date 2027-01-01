@@ -651,7 +651,7 @@ gui_strings:
 - label: USB_CONTROLLER_DETECTING
   string: Detecting USB controller...
 - label: USB_CONTROLLER_DETECTED
-  string: USB controller detected: %s
+  string: "USB controller detected: %s"
 - label: USB_CONTROLLER_NOT_DETECTED
   string: No USB controller detected. Please connect a controller and try again.
 - label: USB_CONTROLLER_REMAP
