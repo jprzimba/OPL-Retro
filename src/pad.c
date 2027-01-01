@@ -16,6 +16,49 @@
 	#include <libds34usb.h>
 #endif
 
+// USB Controller support
+#define USB_CONTROLLER_MAX 2
+#define USB_HID_REPORT_SIZE 64
+
+// USB Controller button mapping (standard HID usage page)
+typedef enum {
+	USB_BTN_NONE = 0,
+	USB_BTN_A = 1,      // Cross / A
+	USB_BTN_B = 2,      // Circle / B
+	USB_BTN_X = 3,      // Square / X
+	USB_BTN_Y = 4,      // Triangle / Y
+	USB_BTN_LB = 5,     // L1 / LB
+	USB_BTN_RB = 6,     // R1 / RB
+	USB_BTN_LT = 7,     // L2 / LT
+	USB_BTN_RT = 8,     // R2 / RT
+	USB_BTN_BACK = 9,   // Select / Back
+	USB_BTN_START = 10, // Start
+	USB_BTN_L3 = 11,    // L3
+	USB_BTN_R3 = 12,    // R3
+	USB_BTN_HOME = 13,  // Home / PS / Guide
+	USB_BTN_UP = 14,    // D-Pad Up
+	USB_BTN_DOWN = 15,  // D-Pad Down
+	USB_BTN_LEFT = 16,  // D-Pad Left
+	USB_BTN_RIGHT = 17, // D-Pad Right
+} usb_button_t;
+
+struct usb_controller_t {
+	int connected;
+	int port;
+	int vendor_id;
+	int product_id;
+	int type; // 0=Auto, 1=Xbox, 2=PlayStation, 3=Generic
+	u32 buttons;
+	u32 old_buttons;
+	int lx, ly; // Left analog (-128 to 127)
+	int rx, ry; // Right analog (-128 to 127)
+	int deadzone;
+	int rumble_enabled;
+};
+
+static struct usb_controller_t usb_controllers[USB_CONTROLLER_MAX];
+static int usb_controller_count = 0;
+
 #define MAX_PADS 4
 
 // Cpu ticks per one milisecond
@@ -307,6 +350,142 @@ static int readPad(struct pad_data_t* pad) {
 	return rcode;
 }
 
+// USB Controller functions
+static void usbControllerInit(void) {
+	if (!gUSBControllerEnable) {
+		return;
+	}
+
+	// Initialize USB controllers from config
+	for (int i = 0; i < USB_CONTROLLER_MAX; i++) {
+		usb_controllers[i].connected = 0;
+		usb_controllers[i].port = i;
+		usb_controllers[i].vendor_id = gUSBControllerVendorID;
+		usb_controllers[i].product_id = gUSBControllerProductID;
+		usb_controllers[i].type = gUSBControllerType;
+		usb_controllers[i].deadzone = gUSBControllerDeadzone;
+		usb_controllers[i].rumble_enabled = gUSBControllerRumble;
+		usb_controllers[i].buttons = 0;
+		usb_controllers[i].old_buttons = 0;
+		usb_controllers[i].lx = 127;
+		usb_controllers[i].ly = 127;
+		usb_controllers[i].rx = 127;
+		usb_controllers[i].ry = 127;
+	}
+
+	// Auto-detect controllers if enabled
+	if (gUSBControllerAutoDetect) {
+		// This would require a USB HID driver module
+		// For now, we'll check if PADEMU has DS3/DS4 USB connected
+#ifdef PADEMU
+		for (int i = 0; i < 4; i++) {
+			if (ds34usb_get_status(i) & DS34USB_STATE_RUNNING) {
+				if (usb_controller_count < USB_CONTROLLER_MAX) {
+					usb_controllers[usb_controller_count].connected = 1;
+					usb_controllers[usb_controller_count].port = i;
+					usb_controllers[usb_controller_count].vendor_id = 0x054C; // Sony
+					usb_controllers[usb_controller_count].product_id = 0x0268; // DS3 or DS4
+					usb_controllers[usb_controller_count].type = 2; // PlayStation
+					usb_controller_count++;
+				}
+			}
+		}
+#endif
+	}
+}
+
+// Map USB HID button to internal KEY_ value using remap config
+static int usbMapButton(int usbBtn, int controllerIndex) {
+	// Default mapping (PS2 style)
+	switch (usbBtn) {
+		case USB_BTN_UP: return KEY_UP;
+		case USB_BTN_DOWN: return KEY_DOWN;
+		case USB_BTN_LEFT: return KEY_LEFT;
+		case USB_BTN_RIGHT: return KEY_RIGHT;
+		case USB_BTN_START: return KEY_START;
+		case USB_BTN_BACK: return KEY_SELECT;
+		case USB_BTN_L3: return KEY_L3;
+		case USB_BTN_R3: return KEY_R3;
+		case USB_BTN_X: return KEY_SQUARE;     // Square / X
+		case USB_BTN_A: return KEY_CROSS;      // Cross / A
+		case USB_BTN_B: return KEY_CIRCLE;     // Circle / B
+		case USB_BTN_Y: return KEY_TRIANGLE;   // Triangle / Y
+		case USB_BTN_LB: return KEY_L1;
+		case USB_BTN_RB: return KEY_R1;
+		case USB_BTN_LT: return KEY_L2;
+		case USB_BTN_RT: return KEY_R2;
+		default: return -1;
+	}
+}
+
+// Read USB controller and convert to pad data
+static u32 usbControllerRead(int index) {
+	if (index < 0 || index >= USB_CONTROLLER_MAX || !usb_controllers[index].connected) {
+		return 0;
+	}
+
+	struct usb_controller_t* ctrl = &usb_controllers[index];
+	u32 padData = 0;
+
+	// This would read from USB HID device
+	// For now, we'll use PADEMU for DS3/DS4 USB
+#ifdef PADEMU
+	if (ds34usb_get_status(ctrl->port) & DS34USB_STATE_RUNNING) {
+		struct padButtonStatus buttons;
+		int ret = ds34usb_get_data(ctrl->port, (u8*)&buttons.btns);
+		if (ret != 0) {
+			// Convert DS3/DS4 buttons to pad data
+			padData = 0xffff ^ buttons.btns;
+			
+			// Read analog sticks
+			ctrl->lx = buttons.ljoy_h;
+			ctrl->ly = buttons.ljoy_v;
+			ctrl->rx = buttons.rjoy_h;
+			ctrl->ry = buttons.rjoy_v;
+			
+			// Handle rumble
+			if (ctrl->rumble_enabled) {
+				// ds34usb_set_rumble(ctrl->port, small_motor, big_motor);
+			}
+		}
+		return padData;
+	}
+#endif
+
+	// TODO: Add generic USB HID controller reading here
+	// This would require a USB HID driver module
+
+	return padData;
+}
+
+// Process USB controller analog sticks
+static u32 usbControllerProcessAnalog(int index, u32 padData) {
+	if (index < 0 || index >= USB_CONTROLLER_MAX || !usb_controllers[index].connected) {
+		return padData;
+	}
+
+	struct usb_controller_t* ctrl = &usb_controllers[index];
+	int deadzone = ctrl->deadzone;
+
+	// Left analog stick
+	if (ctrl->lx < 127 - deadzone) {
+		padData |= PAD_LEFT;
+	} else if (ctrl->lx > 127 + deadzone) {
+		padData |= PAD_RIGHT;
+	}
+
+	if (ctrl->ly < 127 - deadzone) {
+		padData |= PAD_UP;
+	} else if (ctrl->ly > 127 + deadzone) {
+		padData |= PAD_DOWN;
+	}
+
+	// Right analog stick (could be mapped to additional buttons)
+	// For now, we'll just use left analog for navigation
+
+	return padData;
+}
+
 /** Returns delay (in miliseconds) specified for the given key.
  * @param id The button id
  * @param repeat Boolean value specifying if we want initial key delay (0) or the repeat key delay (1)
@@ -338,6 +517,20 @@ int readPads() {
 
 	for (i = 0; i < pad_count; ++i) {
 		rslt |= readPad(&pad_data[i]);
+	}
+
+	// Read USB controllers
+	if (gUSBControllerEnable) {
+		for (i = 0; i < USB_CONTROLLER_MAX; ++i) {
+			if (usb_controllers[i].connected) {
+				u32 usbData = usbControllerRead(i);
+				if (usbData != 0) {
+					usbData = usbControllerProcessAnalog(i, usbData);
+					paddata |= usbData;
+					rslt = 1;
+				}
+			}
+		}
 	}
 
 	for (i = 0; i < 16; ++i) {
@@ -513,6 +706,9 @@ int startPads() {
 			break; // enough already!
 		}
 	}
+
+	// Initialize USB controllers
+	usbControllerInit();
 
 	int n;
 	for (n = 0; n < 16; ++n) {

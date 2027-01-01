@@ -129,6 +129,7 @@ void guiShowUIConfig();
 void guiShowAudioConfig();
 void guiShowControllerConfig();
 void guiShowNetConfig();
+void usbControllerDetect(void);
 void guiShowParentalLockConfig();
 
 void guiCheckNotifications(int checkTheme, int checkLang);

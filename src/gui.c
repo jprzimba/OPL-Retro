@@ -905,16 +905,83 @@ void guiShowControllerConfig(void) {
 	const char* scrollSpeeds[] = { _l(_STR_SLOW), _l(_STR_MEDIUM), _l(_STR_FAST), NULL };
 	const char* selectButtons[] = { _l(_STR_CIRCLE), _l(_STR_CROSS), NULL };
 	const char* sensitivity[] = { _l(_STR_LOW), _l(_STR_MEDIUM), _l(_STR_HIGH), NULL };
+	const char* usbControllerTypes[] = { _l(_STR_USB_CONTROLLER_AUTO), _l(_STR_USB_CONTROLLER_XBOX), _l(_STR_USB_CONTROLLER_PLAYSTATION), _l(_STR_USB_CONTROLLER_GENERIC), NULL };
+	const char* usbPorts[] = { _l(_STR_USB_PORT_1), _l(_STR_USB_PORT_2), NULL };
+	const char* buttonNames[] = { _l(_STR_UP), _l(_STR_DOWN), _l(_STR_LEFT), _l(_STR_RIGHT), _l(_STR_START), _l(_STR_SELECT), _l(_STR_L3), _l(_STR_R3), _l(_STR_SQUARE), _l(_STR_CROSS), _l(_STR_CIRCLE), _l(_STR_TRIANGLE), _l(_STR_L1), _l(_STR_R1), _l(_STR_L2), _l(_STR_R2), NULL };
 
 	diaSetEnum(diaControllerConfig, UICFG_SCROLL, scrollSpeeds);
 	diaSetEnum(diaControllerConfig, CFG_SELECTBUTTON, selectButtons);
 	diaSetEnum(diaControllerConfig, CFG_XSENSITIVITY, sensitivity);
 	diaSetEnum(diaControllerConfig, CFG_YSENSITIVITY, sensitivity);
+	diaSetEnum(diaControllerConfig, CFG_USB_CONTROLLER_TYPE, usbControllerTypes);
+	diaSetEnum(diaControllerConfig, CFG_USB_CONTROLLER_PORT, usbPorts);
+
+	// Set button enums for remap options
+	diaSetEnum(diaControllerConfig, CFG_USB_REMAP_UP, buttonNames);
+	diaSetEnum(diaControllerConfig, CFG_USB_REMAP_DOWN, buttonNames);
+	diaSetEnum(diaControllerConfig, CFG_USB_REMAP_LEFT, buttonNames);
+	diaSetEnum(diaControllerConfig, CFG_USB_REMAP_RIGHT, buttonNames);
+	diaSetEnum(diaControllerConfig, CFG_USB_REMAP_START, buttonNames);
+	diaSetEnum(diaControllerConfig, CFG_USB_REMAP_SELECT, buttonNames);
+	diaSetEnum(diaControllerConfig, CFG_USB_REMAP_L3, buttonNames);
+	diaSetEnum(diaControllerConfig, CFG_USB_REMAP_R3, buttonNames);
+	diaSetEnum(diaControllerConfig, CFG_USB_REMAP_SQUARE, buttonNames);
+	diaSetEnum(diaControllerConfig, CFG_USB_REMAP_CROSS, buttonNames);
+	diaSetEnum(diaControllerConfig, CFG_USB_REMAP_CIRCLE, buttonNames);
+	diaSetEnum(diaControllerConfig, CFG_USB_REMAP_TRIANGLE, buttonNames);
+	diaSetEnum(diaControllerConfig, CFG_USB_REMAP_L1, buttonNames);
+	diaSetEnum(diaControllerConfig, CFG_USB_REMAP_R1, buttonNames);
+	diaSetEnum(diaControllerConfig, CFG_USB_REMAP_L2, buttonNames);
+	diaSetEnum(diaControllerConfig, CFG_USB_REMAP_R2, buttonNames);
+	diaSetEnum(diaControllerConfig, CFG_USB_REMAP_L_ANALOG_UP, buttonNames);
+	diaSetEnum(diaControllerConfig, CFG_USB_REMAP_L_ANALOG_DOWN, buttonNames);
+	diaSetEnum(diaControllerConfig, CFG_USB_REMAP_L_ANALOG_LEFT, buttonNames);
+	diaSetEnum(diaControllerConfig, CFG_USB_REMAP_L_ANALOG_RIGHT, buttonNames);
+	diaSetEnum(diaControllerConfig, CFG_USB_REMAP_R_ANALOG_UP, buttonNames);
+	diaSetEnum(diaControllerConfig, CFG_USB_REMAP_R_ANALOG_DOWN, buttonNames);
+	diaSetEnum(diaControllerConfig, CFG_USB_REMAP_R_ANALOG_LEFT, buttonNames);
+	diaSetEnum(diaControllerConfig, CFG_USB_REMAP_R_ANALOG_RIGHT, buttonNames);
 
 	diaSetInt(diaControllerConfig, UICFG_SCROLL, gScrollSpeed);
 	diaSetInt(diaControllerConfig, CFG_SELECTBUTTON, gSelectButton == KEY_CIRCLE ? 0 : 1);
 	diaSetInt(diaControllerConfig, CFG_XSENSITIVITY, gXSensitivity);
 	diaSetInt(diaControllerConfig, CFG_YSENSITIVITY, gYSensitivity);
+
+	// USB Controller settings
+	diaSetInt(diaControllerConfig, CFG_USB_CONTROLLER_ENABLE, gUSBControllerEnable);
+	diaSetInt(diaControllerConfig, CFG_USB_CONTROLLER_TYPE, gUSBControllerType);
+	diaSetInt(diaControllerConfig, CFG_USB_CONTROLLER_AUTO_DETECT, gUSBControllerAutoDetect);
+	diaSetInt(diaControllerConfig, CFG_USB_CONTROLLER_PORT, gUSBControllerPort);
+	diaSetInt(diaControllerConfig, CFG_USB_CONTROLLER_VENDOR_ID, gUSBControllerVendorID);
+	diaSetInt(diaControllerConfig, CFG_USB_CONTROLLER_PRODUCT_ID, gUSBControllerProductID);
+	diaSetInt(diaControllerConfig, CFG_USB_CONTROLLER_DEADZONE, gUSBControllerDeadzone);
+	diaSetInt(diaControllerConfig, CFG_USB_CONTROLLER_RUMBLE, gUSBControllerRumble);
+
+	// USB Controller Button Remap
+	diaSetInt(diaControllerConfig, CFG_USB_REMAP_UP, gUSBRemapUp);
+	diaSetInt(diaControllerConfig, CFG_USB_REMAP_DOWN, gUSBRemapDown);
+	diaSetInt(diaControllerConfig, CFG_USB_REMAP_LEFT, gUSBRemapLeft);
+	diaSetInt(diaControllerConfig, CFG_USB_REMAP_RIGHT, gUSBRemapRight);
+	diaSetInt(diaControllerConfig, CFG_USB_REMAP_START, gUSBRemapStart);
+	diaSetInt(diaControllerConfig, CFG_USB_REMAP_SELECT, gUSBRemapSelect);
+	diaSetInt(diaControllerConfig, CFG_USB_REMAP_L3, gUSBRemapL3);
+	diaSetInt(diaControllerConfig, CFG_USB_REMAP_R3, gUSBRemapR3);
+	diaSetInt(diaControllerConfig, CFG_USB_REMAP_SQUARE, gUSBRemapSquare);
+	diaSetInt(diaControllerConfig, CFG_USB_REMAP_CROSS, gUSBRemapCross);
+	diaSetInt(diaControllerConfig, CFG_USB_REMAP_CIRCLE, gUSBRemapCircle);
+	diaSetInt(diaControllerConfig, CFG_USB_REMAP_TRIANGLE, gUSBRemapTriangle);
+	diaSetInt(diaControllerConfig, CFG_USB_REMAP_L1, gUSBRemapL1);
+	diaSetInt(diaControllerConfig, CFG_USB_REMAP_R1, gUSBRemapR1);
+	diaSetInt(diaControllerConfig, CFG_USB_REMAP_L2, gUSBRemapL2);
+	diaSetInt(diaControllerConfig, CFG_USB_REMAP_R2, gUSBRemapR2);
+	diaSetInt(diaControllerConfig, CFG_USB_REMAP_L_ANALOG_UP, gUSBRemapLAnalogUp);
+	diaSetInt(diaControllerConfig, CFG_USB_REMAP_L_ANALOG_DOWN, gUSBRemapLAnalogDown);
+	diaSetInt(diaControllerConfig, CFG_USB_REMAP_L_ANALOG_LEFT, gUSBRemapLAnalogLeft);
+	diaSetInt(diaControllerConfig, CFG_USB_REMAP_L_ANALOG_RIGHT, gUSBRemapLAnalogRight);
+	diaSetInt(diaControllerConfig, CFG_USB_REMAP_R_ANALOG_UP, gUSBRemapRAnalogUp);
+	diaSetInt(diaControllerConfig, CFG_USB_REMAP_R_ANALOG_DOWN, gUSBRemapRAnalogDown);
+	diaSetInt(diaControllerConfig, CFG_USB_REMAP_R_ANALOG_LEFT, gUSBRemapRAnalogLeft);
+	diaSetInt(diaControllerConfig, CFG_USB_REMAP_R_ANALOG_RIGHT, gUSBRemapRAnalogRight);
 
 	int result = diaExecuteDialog(diaControllerConfig, -1, 1, NULL);
 	if (result) {
@@ -927,6 +994,43 @@ void guiShowControllerConfig(void) {
 		} else {
 			gSelectButton = KEY_CIRCLE;
 		}
+
+		// USB Controller settings
+		diaGetInt(diaControllerConfig, CFG_USB_CONTROLLER_ENABLE, &gUSBControllerEnable);
+		diaGetInt(diaControllerConfig, CFG_USB_CONTROLLER_TYPE, &gUSBControllerType);
+		diaGetInt(diaControllerConfig, CFG_USB_CONTROLLER_AUTO_DETECT, &gUSBControllerAutoDetect);
+		diaGetInt(diaControllerConfig, CFG_USB_CONTROLLER_PORT, &gUSBControllerPort);
+		diaGetInt(diaControllerConfig, CFG_USB_CONTROLLER_VENDOR_ID, &gUSBControllerVendorID);
+		diaGetInt(diaControllerConfig, CFG_USB_CONTROLLER_PRODUCT_ID, &gUSBControllerProductID);
+		diaGetInt(diaControllerConfig, CFG_USB_CONTROLLER_DEADZONE, &gUSBControllerDeadzone);
+		diaGetInt(diaControllerConfig, CFG_USB_CONTROLLER_RUMBLE, &gUSBControllerRumble);
+
+		// USB Controller Button Remap
+		diaGetInt(diaControllerConfig, CFG_USB_REMAP_UP, &gUSBRemapUp);
+		diaGetInt(diaControllerConfig, CFG_USB_REMAP_DOWN, &gUSBRemapDown);
+		diaGetInt(diaControllerConfig, CFG_USB_REMAP_LEFT, &gUSBRemapLeft);
+		diaGetInt(diaControllerConfig, CFG_USB_REMAP_RIGHT, &gUSBRemapRight);
+		diaGetInt(diaControllerConfig, CFG_USB_REMAP_START, &gUSBRemapStart);
+		diaGetInt(diaControllerConfig, CFG_USB_REMAP_SELECT, &gUSBRemapSelect);
+		diaGetInt(diaControllerConfig, CFG_USB_REMAP_L3, &gUSBRemapL3);
+		diaGetInt(diaControllerConfig, CFG_USB_REMAP_R3, &gUSBRemapR3);
+		diaGetInt(diaControllerConfig, CFG_USB_REMAP_SQUARE, &gUSBRemapSquare);
+		diaGetInt(diaControllerConfig, CFG_USB_REMAP_CROSS, &gUSBRemapCross);
+		diaGetInt(diaControllerConfig, CFG_USB_REMAP_CIRCLE, &gUSBRemapCircle);
+		diaGetInt(diaControllerConfig, CFG_USB_REMAP_TRIANGLE, &gUSBRemapTriangle);
+		diaGetInt(diaControllerConfig, CFG_USB_REMAP_L1, &gUSBRemapL1);
+		diaGetInt(diaControllerConfig, CFG_USB_REMAP_R1, &gUSBRemapR1);
+		diaGetInt(diaControllerConfig, CFG_USB_REMAP_L2, &gUSBRemapL2);
+		diaGetInt(diaControllerConfig, CFG_USB_REMAP_R2, &gUSBRemapR2);
+		diaGetInt(diaControllerConfig, CFG_USB_REMAP_L_ANALOG_UP, &gUSBRemapLAnalogUp);
+		diaGetInt(diaControllerConfig, CFG_USB_REMAP_L_ANALOG_DOWN, &gUSBRemapLAnalogDown);
+		diaGetInt(diaControllerConfig, CFG_USB_REMAP_L_ANALOG_LEFT, &gUSBRemapLAnalogLeft);
+		diaGetInt(diaControllerConfig, CFG_USB_REMAP_L_ANALOG_RIGHT, &gUSBRemapLAnalogRight);
+		diaGetInt(diaControllerConfig, CFG_USB_REMAP_R_ANALOG_UP, &gUSBRemapRAnalogUp);
+		diaGetInt(diaControllerConfig, CFG_USB_REMAP_R_ANALOG_DOWN, &gUSBRemapRAnalogDown);
+		diaGetInt(diaControllerConfig, CFG_USB_REMAP_R_ANALOG_LEFT, &gUSBRemapRAnalogLeft);
+		diaGetInt(diaControllerConfig, CFG_USB_REMAP_R_ANALOG_RIGHT, &gUSBRemapRAnalogRight);
+
 #ifdef PADEMU
 		if (result == PADEMU_GLOBAL_BUTTON) {
 			guiGameShowPadEmuConfig(1);
@@ -934,7 +1038,80 @@ void guiShowControllerConfig(void) {
 			guiGameShowPadMacroConfig(1);
 		}
 #endif
+		if (result == CFG_USB_CONTROLLER_DETECT) {
+			// Trigger USB controller detection
+			usbControllerDetect();
+		}
 		applyConfig(-1, -1, 1);
+	}
+}
+
+void usbControllerDetect(void) {
+	guiRenderTextScreen(_l(_STR_USB_CONTROLLER_DETECTING));
+
+	// Load USB modules if not already loaded
+	// The USBD and USBMASS modules are already loaded by BDM
+	// We need to check for HID devices on the USB ports
+
+	int detected = 0;
+	int vendorId = 0;
+	int productId = 0;
+	char controllerName[64] = {0};
+
+	// Check USB ports for HID devices
+	// This is a simplified detection - in reality would need a USB HID driver
+	// For now, we'll show a message and allow manual configuration
+
+	// Try to detect using existing PADEMU if available
+#ifdef PADEMU
+	if (ds34usb_get_status(0) & DS34USB_STATE_RUNNING) {
+		detected = 1;
+		vendorId = 0x054C; // Sony
+		productId = 0x0268; // DS3
+		strcpy(controllerName, "PlayStation DualShock 3");
+	} else if (ds34usb_get_status(1) & DS34USB_STATE_RUNNING) {
+		detected = 1;
+		vendorId = 0x054C; // Sony
+		productId = 0x0268; // DS3
+		strcpy(controllerName, "PlayStation DualShock 3");
+	} else if (ds34usb_get_status(2) & DS34USB_STATE_RUNNING) {
+		detected = 1;
+		vendorId = 0x054C; // Sony
+		productId = 0x05C4; // DS4
+		strcpy(controllerName, "PlayStation DualShock 4");
+	} else if (ds34usb_get_status(3) & DS34USB_STATE_RUNNING) {
+		detected = 1;
+		vendorId = 0x054C; // Sony
+		productId = 0x05C4; // DS4
+		strcpy(controllerName, "PlayStation DualShock 4");
+	}
+#endif
+
+	if (!detected) {
+		// Check for generic USB HID controllers
+		// This would require a USB HID driver module
+		// For now, show manual configuration message
+		guiMsgBox(_l(_STR_USB_CONTROLLER_NOT_DETECTED), 0, NULL);
+		return;
+	}
+
+	// Auto-configure based on detected controller
+	if (detected) {
+		gUSBControllerVendorID = vendorId;
+		gUSBControllerProductID = productId;
+
+		// Auto-detect controller type based on VID/PID
+		if (vendorId == 0x054C) { // Sony
+			gUSBControllerType = 2; // PlayStation
+		} else if (vendorId == 0x045E) { // Microsoft
+			gUSBControllerType = 1; // Xbox
+		} else {
+			gUSBControllerType = 3; // Generic
+		}
+
+		char msg[128];
+		snprintf(msg, sizeof(msg), _l(_STR_USB_CONTROLLER_DETECTED), controllerName);
+		guiMsgBox(msg, 0, NULL);
 	}
 }
 

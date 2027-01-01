@@ -1055,6 +1055,169 @@ struct UIItem diaControllerConfig[] = {
 	{ UI_SPACER },
 	{ UI_ENUM, CFG_YSENSITIVITY, 1, 1, -1, 0, 0, { .intvalue = { 0, 0 } } },
 	{ UI_BREAK },
+
+	{ UI_BREAK },
+	{ UI_LABEL, 0, 1, 1, -1, 0, 0, { .label = { NULL, _STR_USB_CONTROLLER_SETTINGS } } },
+	{ UI_SPLITTER },
+
+	{ UI_LABEL, 0, 1, 1, -1, -40, 0, { .label = { NULL, _STR_USB_CONTROLLER_ENABLE } } },
+	{ UI_SPACER },
+	{ UI_BOOL, CFG_USB_CONTROLLER_ENABLE, 1, 1, -1, 0, 0, { .intvalue = { 0, 0 } } },
+	{ UI_BREAK },
+
+	{ UI_LABEL, 0, 1, 1, -1, -40, 0, { .label = { NULL, _STR_USB_CONTROLLER_TYPE } } },
+	{ UI_SPACER },
+	{ UI_ENUM, CFG_USB_CONTROLLER_TYPE, 1, 1, -1, 0, 0, { .intvalue = { 0, 0 } } },
+	{ UI_BREAK },
+
+	{ UI_LABEL, 0, 1, 1, -1, -40, 0, { .label = { NULL, _STR_USB_CONTROLLER_AUTO_DETECT } } },
+	{ UI_SPACER },
+	{ UI_BOOL, CFG_USB_CONTROLLER_AUTO_DETECT, 1, 1, -1, 0, 0, { .intvalue = { 0, 0 } } },
+	{ UI_BREAK },
+
+	{ UI_LABEL, 0, 1, 1, -1, -40, 0, { .label = { NULL, _STR_USB_CONTROLLER_PORT } } },
+	{ UI_SPACER },
+	{ UI_ENUM, CFG_USB_CONTROLLER_PORT, 1, 1, -1, 0, 0, { .intvalue = { 0, 0 } } },
+	{ UI_BREAK },
+
+	{ UI_LABEL, 0, 1, 1, -1, -40, 0, { .label = { NULL, _STR_USB_CONTROLLER_DEADZONE } } },
+	{ UI_SPACER },
+	{ UI_INT, CFG_USB_CONTROLLER_DEADZONE, 1, 1, -1, 0, 100, { .intvalue = { 0, 0 } } },
+	{ UI_BREAK },
+
+	{ UI_LABEL, 0, 1, 1, -1, -40, 0, { .label = { NULL, _STR_USB_CONTROLLER_RUMBLE } } },
+	{ UI_SPACER },
+	{ UI_BOOL, CFG_USB_CONTROLLER_RUMBLE, 1, 1, -1, 0, 0, { .intvalue = { 0, 0 } } },
+	{ UI_BREAK },
+
+	{ UI_BREAK },
+	{ UI_BUTTON, CFG_USB_CONTROLLER_DETECT, 1, 1, -1, 0, 0, { .label = { NULL, _STR_USB_CONTROLLER_DETECT } } },
+	{ UI_BREAK },
+
+	{ UI_BREAK },
+	{ UI_LABEL, 0, 1, 1, -1, 0, 0, { .label = { NULL, _STR_USB_CONTROLLER_REMAP } } },
+	{ UI_SPLITTER },
+
+	{ UI_LABEL, 0, 1, 1, -1, -40, 0, { .label = { NULL, _STR_USB_REMAP_UP } } },
+	{ UI_SPACER },
+	{ UI_ENUM, CFG_USB_REMAP_UP, 1, 1, -1, 0, 0, { .intvalue = { 0, 0 } } },
+	{ UI_BREAK },
+
+	{ UI_LABEL, 0, 1, 1, -1, -40, 0, { .label = { NULL, _STR_USB_REMAP_DOWN } } },
+	{ UI_SPACER },
+	{ UI_ENUM, CFG_USB_REMAP_DOWN, 1, 1, -1, 0, 0, { .intvalue = { 0, 0 } } },
+	{ UI_BREAK },
+
+	{ UI_LABEL, 0, 1, 1, -1, -40, 0, { .label = { NULL, _STR_USB_REMAP_LEFT } } },
+	{ UI_SPACER },
+	{ UI_ENUM, CFG_USB_REMAP_LEFT, 1, 1, -1, 0, 0, { .intvalue = { 0, 0 } } },
+	{ UI_BREAK },
+
+	{ UI_LABEL, 0, 1, 1, -1, -40, 0, { .label = { NULL, _STR_USB_REMAP_RIGHT } } },
+	{ UI_SPACER },
+	{ UI_ENUM, CFG_USB_REMAP_RIGHT, 1, 1, -1, 0, 0, { .intvalue = { 0, 0 } } },
+	{ UI_BREAK },
+
+	{ UI_LABEL, 0, 1, 1, -1, -40, 0, { .label = { NULL, _STR_USB_REMAP_START } } },
+	{ UI_SPACER },
+	{ UI_ENUM, CFG_USB_REMAP_START, 1, 1, -1, 0, 0, { .intvalue = { 0, 0 } } },
+	{ UI_BREAK },
+
+	{ UI_LABEL, 0, 1, 1, -1, -40, 0, { .label = { NULL, _STR_USB_REMAP_SELECT } } },
+	{ UI_SPACER },
+	{ UI_ENUM, CFG_USB_REMAP_SELECT, 1, 1, -1, 0, 0, { .intvalue = { 0, 0 } } },
+	{ UI_BREAK },
+
+	{ UI_LABEL, 0, 1, 1, -1, -40, 0, { .label = { NULL, _STR_USB_REMAP_L3 } } },
+	{ UI_SPACER },
+	{ UI_ENUM, CFG_USB_REMAP_L3, 1, 1, -1, 0, 0, { .intvalue = { 0, 0 } } },
+	{ UI_BREAK },
+
+	{ UI_LABEL, 0, 1, 1, -1, -40, 0, { .label = { NULL, _STR_USB_REMAP_R3 } } },
+	{ UI_SPACER },
+	{ UI_ENUM, CFG_USB_REMAP_R3, 1, 1, -1, 0, 0, { .intvalue = { 0, 0 } } },
+	{ UI_BREAK },
+
+	{ UI_LABEL, 0, 1, 1, -1, -40, 0, { .label = { NULL, _STR_USB_REMAP_SQUARE } } },
+	{ UI_SPACER },
+	{ UI_ENUM, CFG_USB_REMAP_SQUARE, 1, 1, -1, 0, 0, { .intvalue = { 0, 0 } } },
+	{ UI_BREAK },
+
+	{ UI_LABEL, 0, 1, 1, -1, -40, 0, { .label = { NULL, _STR_USB_REMAP_CROSS } } },
+	{ UI_SPACER },
+	{ UI_ENUM, CFG_USB_REMAP_CROSS, 1, 1, -1, 0, 0, { .intvalue = { 0, 0 } } },
+	{ UI_BREAK },
+
+	{ UI_LABEL, 0, 1, 1, -1, -40, 0, { .label = { NULL, _STR_USB_REMAP_CIRCLE } } },
+	{ UI_SPACER },
+	{ UI_ENUM, CFG_USB_REMAP_CIRCLE, 1, 1, -1, 0, 0, { .intvalue = { 0, 0 } } },
+	{ UI_BREAK },
+
+	{ UI_LABEL, 0, 1, 1, -1, -40, 0, { .label = { NULL, _STR_USB_REMAP_TRIANGLE } } },
+	{ UI_SPACER },
+	{ UI_ENUM, CFG_USB_REMAP_TRIANGLE, 1, 1, -1, 0, 0, { .intvalue = { 0, 0 } } },
+	{ UI_BREAK },
+
+	{ UI_LABEL, 0, 1, 1, -1, -40, 0, { .label = { NULL, _STR_USB_REMAP_L1 } } },
+	{ UI_SPACER },
+	{ UI_ENUM, CFG_USB_REMAP_L1, 1, 1, -1, 0, 0, { .intvalue = { 0, 0 } } },
+	{ UI_BREAK },
+
+	{ UI_LABEL, 0, 1, 1, -1, -40, 0, { .label = { NULL, _STR_USB_REMAP_R1 } } },
+	{ UI_SPACER },
+	{ UI_ENUM, CFG_USB_REMAP_R1, 1, 1, -1, 0, 0, { .intvalue = { 0, 0 } } },
+	{ UI_BREAK },
+
+	{ UI_LABEL, 0, 1, 1, -1, -40, 0, { .label = { NULL, _STR_USB_REMAP_L2 } } },
+	{ UI_SPACER },
+	{ UI_ENUM, CFG_USB_REMAP_L2, 1, 1, -1, 0, 0, { .intvalue = { 0, 0 } } },
+	{ UI_BREAK },
+
+	{ UI_LABEL, 0, 1, 1, -1, -40, 0, { .label = { NULL, _STR_USB_REMAP_R2 } } },
+	{ UI_SPACER },
+	{ UI_ENUM, CFG_USB_REMAP_R2, 1, 1, -1, 0, 0, { .intvalue = { 0, 0 } } },
+	{ UI_BREAK },
+
+	{ UI_LABEL, 0, 1, 1, -1, -40, 0, { .label = { NULL, _STR_USB_REMAP_L_ANALOG_UP } } },
+	{ UI_SPACER },
+	{ UI_ENUM, CFG_USB_REMAP_L_ANALOG_UP, 1, 1, -1, 0, 0, { .intvalue = { 0, 0 } } },
+	{ UI_BREAK },
+
+	{ UI_LABEL, 0, 1, 1, -1, -40, 0, { .label = { NULL, _STR_USB_REMAP_L_ANALOG_DOWN } } },
+	{ UI_SPACER },
+	{ UI_ENUM, CFG_USB_REMAP_L_ANALOG_DOWN, 1, 1, -1, 0, 0, { .intvalue = { 0, 0 } } },
+	{ UI_BREAK },
+
+	{ UI_LABEL, 0, 1, 1, -1, -40, 0, { .label = { NULL, _STR_USB_REMAP_L_ANALOG_LEFT } } },
+	{ UI_SPACER },
+	{ UI_ENUM, CFG_USB_REMAP_L_ANALOG_LEFT, 1, 1, -1, 0, 0, { .intvalue = { 0, 0 } } },
+	{ UI_BREAK },
+
+	{ UI_LABEL, 0, 1, 1, -1, -40, 0, { .label = { NULL, _STR_USB_REMAP_L_ANALOG_RIGHT } } },
+	{ UI_SPACER },
+	{ UI_ENUM, CFG_USB_REMAP_L_ANALOG_RIGHT, 1, 1, -1, 0, 0, { .intvalue = { 0, 0 } } },
+	{ UI_BREAK },
+
+	{ UI_LABEL, 0, 1, 1, -1, -40, 0, { .label = { NULL, _STR_USB_REMAP_R_ANALOG_UP } } },
+	{ UI_SPACER },
+	{ UI_ENUM, CFG_USB_REMAP_R_ANALOG_UP, 1, 1, -1, 0, 0, { .intvalue = { 0, 0 } } },
+	{ UI_BREAK },
+
+	{ UI_LABEL, 0, 1, 1, -1, -40, 0, { .label = { NULL, _STR_USB_REMAP_R_ANALOG_DOWN } } },
+	{ UI_SPACER },
+	{ UI_ENUM, CFG_USB_REMAP_R_ANALOG_DOWN, 1, 1, -1, 0, 0, { .intvalue = { 0, 0 } } },
+	{ UI_BREAK },
+
+	{ UI_LABEL, 0, 1, 1, -1, -40, 0, { .label = { NULL, _STR_USB_REMAP_R_ANALOG_LEFT } } },
+	{ UI_SPACER },
+	{ UI_ENUM, CFG_USB_REMAP_R_ANALOG_LEFT, 1, 1, -1, 0, 0, { .intvalue = { 0, 0 } } },
+	{ UI_BREAK },
+
+	{ UI_LABEL, 0, 1, 1, -1, -40, 0, { .label = { NULL, _STR_USB_REMAP_R_ANALOG_RIGHT } } },
+	{ UI_SPACER },
+	{ UI_ENUM, CFG_USB_REMAP_R_ANALOG_RIGHT, 1, 1, -1, 0, 0, { .intvalue = { 0, 0 } } },
+	{ UI_BREAK },
+
 #ifdef PADEMU
 	{ UI_BREAK },
 	{ UI_BUTTON, PADEMU_GLOBAL_BUTTON, 1, 1, -1, 0, 0, { .label = { NULL, _STR_PADEMUCONFIG } } },
