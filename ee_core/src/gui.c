@@ -28,6 +28,11 @@
 #include <stdlib.h>
 #include <libvux.h>
 
+#ifdef PADEMU
+#include <libds34bt.h>
+#include <libds34usb.h>
+#endif
+
 // Last Played Auto Start
 #include <time.h>
 

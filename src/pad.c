@@ -395,6 +395,7 @@ static void usbControllerInit(void) {
 }
 
 // Map USB HID button to internal KEY_ value using remap config
+static int usbMapButton(int usbBtn, int controllerIndex) __attribute__((unused));
 static int usbMapButton(int usbBtn, int controllerIndex) {
 	// Default mapping (PS2 style)
 	switch (usbBtn) {
