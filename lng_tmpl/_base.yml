@@ -118,6 +118,30 @@ gui_strings:
   string: Circle
 - label: CROSS
   string: Cross
+- label: SQUARE
+  string: Square
+- label: TRIANGLE
+  string: Triangle
+- label: L1
+  string: L1
+- label: R1
+  string: R1
+- label: L2
+  string: L2
+- label: R2
+  string: R2
+- label: L3
+  string: L3
+- label: R3
+  string: R3
+- label: UP
+  string: Up
+- label: DOWN
+  string: Down
+- label: LEFT
+  string: Left
+- label: RIGHT
+  string: Right
 - label: GAMES_LIST
   string: Games List
 - label: COMPAT_SETTINGS
@@ -596,6 +620,90 @@ gui_strings:
   string: BDM Devices
 - label: CONTROLLER_SETTINGS
   string: Controller Settings
+- label: USB_CONTROLLER_SETTINGS
+  string: USB Controller Settings
+- label: USB_CONTROLLER_ENABLE
+  string: Enable USB Controller
+- label: USB_CONTROLLER_TYPE
+  string: Controller Type
+- label: USB_CONTROLLER_AUTO_DETECT
+  string: Auto Detect
+- label: USB_CONTROLLER_PORT
+  string: USB Port
+- label: USB_CONTROLLER_DEADZONE
+  string: Deadzone
+- label: USB_CONTROLLER_RUMBLE
+  string: Rumble
+- label: USB_CONTROLLER_DETECT
+  string: Detect Controller
+- label: USB_CONTROLLER_AUTO
+  string: Auto
+- label: USB_CONTROLLER_XBOX
+  string: Xbox
+- label: USB_CONTROLLER_PLAYSTATION
+  string: PlayStation
+- label: USB_CONTROLLER_GENERIC
+  string: Generic
+- label: USB_PORT_1
+  string: Port 1
+- label: USB_PORT_2
+  string: Port 2
+- label: USB_CONTROLLER_DETECTING
+  string: Detecting USB controller...
+- label: USB_CONTROLLER_DETECTED
+  string: USB controller detected: %s
+- label: USB_CONTROLLER_NOT_DETECTED
+  string: No USB controller detected. Please connect a controller and try again.
+- label: USB_CONTROLLER_REMAP
+  string: Button Remapping
+- label: USB_REMAP_UP
+  string: Remap Up
+- label: USB_REMAP_DOWN
+  string: Remap Down
+- label: USB_REMAP_LEFT
+  string: Remap Left
+- label: USB_REMAP_RIGHT
+  string: Remap Right
+- label: USB_REMAP_START
+  string: Remap Start
+- label: USB_REMAP_SELECT
+  string: Remap Select
+- label: USB_REMAP_L3
+  string: Remap L3
+- label: USB_REMAP_R3
+  string: Remap R3
+- label: USB_REMAP_SQUARE
+  string: Remap Square
+- label: USB_REMAP_CROSS
+  string: Remap Cross
+- label: USB_REMAP_CIRCLE
+  string: Remap Circle
+- label: USB_REMAP_TRIANGLE
+  string: Remap Triangle
+- label: USB_REMAP_L1
+  string: Remap L1
+- label: USB_REMAP_R1
+  string: Remap R1
+- label: USB_REMAP_L2
+  string: Remap L2
+- label: USB_REMAP_R2
+  string: Remap R2
+- label: USB_REMAP_L_ANALOG_UP
+  string: Remap Left Analog Up
+- label: USB_REMAP_L_ANALOG_DOWN
+  string: Remap Left Analog Down
+- label: USB_REMAP_L_ANALOG_LEFT
+  string: Remap Left Analog Left
+- label: USB_REMAP_L_ANALOG_RIGHT
+  string: Remap Left Analog Right
+- label: USB_REMAP_R_ANALOG_UP
+  string: Remap Right Analog Up
+- label: USB_REMAP_R_ANALOG_DOWN
+  string: Remap Right Analog Down
+- label: USB_REMAP_R_ANALOG_LEFT
+  string: Remap Right Analog Left
+- label: USB_REMAP_R_ANALOG_RIGHT
+  string: Remap Right Analog Right
 - label: HINT_BDM_START
   string: Turn on/off Block Device Manager.
 - label: HINT_BLOCK_DEVICES
