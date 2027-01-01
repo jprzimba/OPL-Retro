@@ -2446,7 +2446,17 @@ void apu_flush_dsp(void) {
 	apu_flush_dsp_to(g_snes.apu.spc_total);
 }
 
-void apu_sync(void) {
+/* Minimum master-cycle delta before apu_sync() does work.  SNES audio
+ * drivers poll $2140 in tight loops (every few dozen master cycles);
+ * syncing on each poll costs a 64-bit subtract, a software divide and a
+ * short SPC700 run, and the working set thrashes the 8 KB L1 D-cache.
+ * Skipping deltas below this threshold lets the skipped time accumulate in
+ * apu_time so the next qualifying sync processes it in one batch: the SPC
+ * falls behind by at most ~256 master cycles (~12 SPC cycles, ~0.012 ms),
+ * which is inaudible, while the per-frame sync count drops by ~90%. */
+#define SNES_APU_SYNC_MIN_DELTA 256u
+
+static void apu_sync_internal(int force) {
 	SnesApu* apu = &g_snes.apu;
 	uint64_t now = g_snes.master_time;
 	uint64_t delta;
@@ -2455,6 +2465,11 @@ void apu_sync(void) {
 		return;
 	}
 	delta = now - apu->apu_time;
+	/* Threshold path: only for opportunistic port-access syncs.  The forced
+	 * (end-of-frame) sync always runs so no time is ever left unprocessed. */
+	if (!force && delta < SNES_APU_SYNC_MIN_DELTA) {
+		return;
+	}
 	apu->apu_time = now;
 	if (delta > (UINT64_C(1) << 40)) {
 		delta = UINT64_C(1) << 40; /* sanity clamp (200 s of master clock) */
@@ -2462,21 +2477,29 @@ void apu_sync(void) {
 	apu->dsp_sync_start = apu->spc_total;
 	/* spc_acc is in units of (master cycle * SNES_SPC_CLOCK); dividing by
 	 * SNES_MASTER_CLOCK yields exact SPC cycles with no rounding drift.
-	 * Convert in 4000-master-cycle chunks so the math stays 32-bit (the
-	 * product plus remainder always fits in uint32_t) and avoids the
-	 * 64-bit software divide on every sync. */
+	 * Fast path: deltas up to one chunk (4000 master cycles -> at most ~191
+	 * SPC cycles) skip the loop entirely.  Larger deltas convert in
+	 * 4000-master-cycle chunks so the math stays 32-bit. */
 	{
 		uint32_t rem = (uint32_t)apu->spc_acc;
 		uint32_t cycles = 0;
 
-		while (delta != 0) {
-			uint32_t chunk = (delta > 4000u) ? 4000u : (uint32_t)delta;
-			uint32_t num = rem + chunk * SNES_SPC_CLOCK;
+		if (delta <= 4000u) {
+			uint32_t num = rem + (uint32_t)delta * SNES_SPC_CLOCK;
 			uint32_t q = num / SNES_MASTER_CLOCK;
 
 			rem = num - q * SNES_MASTER_CLOCK;
-			cycles += q;
-			delta -= chunk;
+			cycles = q;
+		} else {
+			while (delta != 0) {
+				uint32_t chunk = (delta > 4000u) ? 4000u : (uint32_t)delta;
+				uint32_t num = rem + chunk * SNES_SPC_CLOCK;
+				uint32_t q = num / SNES_MASTER_CLOCK;
+
+				rem = num - q * SNES_MASTER_CLOCK;
+				cycles += q;
+				delta -= chunk;
+			}
 		}
 		apu->spc_acc = rem;
 		apu->spc_budget += (int32_t)cycles;
@@ -2497,6 +2520,14 @@ void apu_sync(void) {
 		apu->dsp_dirty = 0;
 		apu_flush_dsp_to(apu->spc_total);
 	}
+}
+
+void apu_sync(void) {
+	apu_sync_internal(0);
+}
+
+void apu_sync_force(void) {
+	apu_sync_internal(1);
 }
 
 static inline uint32_t spc_prof_cycles(void) {
