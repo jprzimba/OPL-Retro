@@ -15,6 +15,7 @@
 *.irx
 *.map
 *.o
+*.obj
 *.patch
 *.rej
 *.s

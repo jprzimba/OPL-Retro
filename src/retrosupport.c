@@ -7,6 +7,7 @@
 #include "include/util.h"
 #include "include/ioman.h"
 #include "core/megadrive/megadrive.h"
+#include "core/snes/snes.h"
 
 #include <strings.h>
 #include <sys/stat.h>
@@ -17,10 +18,13 @@ typedef struct
 {
 	const char* folder;
 	const char* extensions[8];
+	int (*run)(const char* rom_path);
+	const char* (*get_error)(void);
 } retro_console_t;
 
 static const retro_console_t retroConsoles[] = {
-	{ "megadrive", { ".bin", ".md", ".smd", ".zip", ".rar", ".7z", NULL } },
+	{ "megadrive", { ".bin", ".md", ".smd", ".zip", ".rar", ".7z", NULL }, megadrive_run, megadrive_get_error },
+	{ "snes", { ".sfc", ".smc", ".zip", ".rar", ".7z", NULL }, snes_run, snes_get_error },
 };
 
 #define RETRO_CONSOLE_COUNT (sizeof(retroConsoles) / sizeof(retroConsoles[0]))
@@ -343,17 +347,25 @@ static void retroLaunchItem(item_list_t* itemList, int id, config_set_t* configS
 	snprintf(romPath, sizeof(romPath), "%s", retroGames[id].path);
 	snprintf(lastPlayedBuf, sizeof(lastPlayedBuf), "%s", retroGames[id].startup);
 
-	LOG("RETROSUPPORT Launching built-in Mega Drive emulator with ROM '%s'\n", romPath);
+	LOG("RETROSUPPORT Launching built-in %s emulator with ROM '%s'\n",
+	    retroConsoles[retroSelectedConsole].folder, romPath);
 
 	if (gRememberLastPlayed) {
 		configSetStr(configGetByType(CONFIG_LAST), "last_played", lastPlayedBuf);
 		saveConfig(CONFIG_LAST, 0);
 	}
 
-	result = megadrive_run(romPath);
-	if (result < 0) {
-		const char* error = megadrive_get_error();
-		guiMsgBox((error != NULL && error[0] != '\0') ? error : _l(_STR_RETRO_ROM_ERROR), 0, NULL);
+	{
+		const retro_console_t* console = &retroConsoles[retroSelectedConsole];
+		const char* error = NULL;
+
+		result = console->run(romPath);
+		if (result < 0) {
+			error = console->get_error();
+		}
+		if (result < 0) {
+			guiMsgBox((error != NULL && error[0] != '\0') ? error : _l(_STR_RETRO_ROM_ERROR), 0, NULL);
+		}
 	}
 }
 
