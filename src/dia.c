@@ -399,6 +399,41 @@ static int diaShouldBreakLineAfter(struct UIItem* ui) {
 	return (ui->type == UI_SPLITTER);
 }
 
+// Return the approximate top coordinate of an item in the dialog layout.
+// Dialogs are laid out using the same fixed row height as diaRenderItem().
+static int diaGetItemY(struct UIItem* ui, struct UIItem* item) {
+	int y = 20;
+	int hmax = 0;
+
+	for (struct UIItem* rc = ui; rc != item && rc->type != UI_TERMINATOR; rc++) {
+		if (diaShouldBreakLine(rc)) {
+			if (hmax > 0) {
+				y += hmax + UI_SPACING_H;
+			}
+			hmax = 0;
+		}
+
+		// UI items use UI_SPACING_H as their normal height. Fixed-height items
+		// are uncommon in dialogs, but honor them when calculating the scroll.
+		int height = UI_SPACING_H;
+		if (rc->fixedHeight < 0) {
+			height = (-rc->fixedHeight * screenHeight) / 100;
+		} else if (rc->fixedHeight > 0) {
+			height = rc->fixedHeight;
+		}
+		if (height > hmax) {
+			hmax = height;
+		}
+
+		if (diaShouldBreakLineAfter(rc)) {
+			y += hmax + UI_SPACING_H;
+			hmax = 0;
+		}
+	}
+
+	return y;
+}
+
 static void diaDrawHint(int text_id) {
 	int x, y;
 	char* text = _l(text_id);
@@ -586,6 +621,18 @@ void diaRenderUI(struct UIItem* ui, short inMenu, struct UIItem* cur, int haveFo
 
 	int x0 = 20;
 	int y0 = 20;
+	int scroll = 0;
+
+	// Keep the focused control above the dialog footer. The old renderer
+	// allowed focus to move past the bottom of long dialogs while leaving the
+	// content fixed at the top of the screen.
+	if (cur != NULL) {
+		int curY = diaGetItemY(ui, cur);
+		int visibleBottom = gTheme->usedHeight - 72;
+		if (curY > visibleBottom) {
+			scroll = curY - visibleBottom;
+		}
+	}
 
 	// render all items
 	struct UIItem* rc = ui;
@@ -604,7 +651,11 @@ void diaRenderUI(struct UIItem* ui, short inMenu, struct UIItem* cur, int haveFo
 			hmax = 0;
 		}
 
+		y -= scroll;
+
 		diaRenderItem(x, y, rc, rc == cur, haveFocus, &w, &h);
+
+		y += scroll;
 
 		if (w > 0) {
 			x += w + UI_SPACING_V;
