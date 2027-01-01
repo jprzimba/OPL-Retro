@@ -359,7 +359,13 @@ static void usbControllerInit(void) {
 	// Initialize USB controllers from config
 	for (int i = 0; i < USB_CONTROLLER_MAX; i++) {
 		usb_controllers[i].connected = 0;
-		usb_controllers[i].port = i;
+		// Use configured port (0 = Port 1, 1 = Port 2)
+		// For manual configuration, use the selected port for first controller
+		if (i == 0) {
+			usb_controllers[i].port = gUSBControllerPort;
+		} else {
+			usb_controllers[i].port = i;
+		}
 		usb_controllers[i].vendor_id = gUSBControllerVendorID;
 		usb_controllers[i].product_id = gUSBControllerProductID;
 		usb_controllers[i].type = gUSBControllerType;
@@ -391,6 +397,16 @@ static void usbControllerInit(void) {
 			}
 		}
 #endif
+	} else {
+		// Manual configuration: enable first controller with configured settings
+		if (usb_controller_count < USB_CONTROLLER_MAX) {
+			usb_controllers[0].connected = 1;
+			usb_controllers[0].port = gUSBControllerPort;
+			usb_controllers[0].vendor_id = gUSBControllerVendorID;
+			usb_controllers[0].product_id = gUSBControllerProductID;
+			usb_controllers[0].type = gUSBControllerType;
+			usb_controller_count = 1;
+		}
 	}
 }
 

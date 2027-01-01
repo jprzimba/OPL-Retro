@@ -1109,10 +1109,9 @@ void usbControllerDetect(void)
 #endif
 
     if (!detected) {
-        // Check for generic USB HID controllers
-        // This would require a USB HID driver module
-        // For now, show manual configuration message
-        guiMsgBox(_l(_STR_USB_CONTROLLER_NOT_DETECTED), 0, NULL);
+        // Generic USB HID controllers cannot be auto-detected without a USB HID driver
+        // Show a helpful message guiding to manual configuration
+        guiMsgBox(_l(_STR_USB_CONTROLLER_NOT_DETECTED_MANUAL), 0, NULL);
         return;
     }
 

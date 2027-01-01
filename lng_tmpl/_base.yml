@@ -654,6 +654,8 @@ gui_strings:
   string: "USB controller detected: %s"
 - label: USB_CONTROLLER_NOT_DETECTED
   string: No USB controller detected. Please connect a controller and try again.
+- label: USB_CONTROLLER_NOT_DETECTED_MANUAL
+  string: "Generic USB controllers cannot be auto-detected.\nPlease configure manually in settings:\n- Enable USB Controller\n- Set Controller Type (Generic/Xbox/PlayStation)\n- Select USB Port (1 or 2)\n- Configure Deadzone and Rumble\n- Set Button Remapping if needed"
 - label: USB_CONTROLLER_REMAP
   string: Button Remapping
 - label: USB_REMAP_UP
