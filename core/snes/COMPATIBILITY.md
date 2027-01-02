@@ -61,3 +61,15 @@ known limitations and status.
    playback gain (which clipped the now-correct level), restored the missing
    sustain and high-frequency content and roughly matched Snes9x loudness
    and spectral balance.
+6. **PS2 playback varispeed tracker throttled the emulator (v14)**: the
+   playback stage scaled the frame's pair count by the measured frame
+   period, but `audsrv_wait_audio()` sleeps the EE thread until the IOP
+   drains the queued bytes, so a filled audsrv ring made slower frames
+   produce more audio, which blocked longer and locked the emulator far
+   below its natural speed with pitch-shifted audio. Replaced with the
+   Mega Drive scheme: queue the core's exact 798/799 pairs per frame with
+   no stretching, so pitch always matches the core output and the blocking
+   stays bounded by audsrv's ~53 ms ring. Core output and host WAV are
+   unchanged; hardware re-test pending (expect: full-speed games back at
+   60 FPS, correct pitch, small underrun gaps only in games that genuinely
+   run below 60 FPS).

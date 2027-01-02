@@ -2469,6 +2469,178 @@ void cpu65816_run(void) {
 			case 0xEA: /* NOP */
 				c->budget -= 2 * fast;
 				continue;
+
+			/* ---- ADC / SBC: the most common arithmetic in SNES titles,
+			 * previously routed through the generic ea()/kind dispatch ---- */
+			case 0x69: { /* ADC #imm */
+				int w = (c->p & F65816_M) == 0;
+				uint16_t v = w ? fetch16() : fetch8();
+
+				do_adc(v, w);
+				c->budget -= (2 + (w ? 1 : 0)) * fast;
+				continue;
+			}
+			case 0x6D: { /* ADC abs */
+				uint32_t ad = ((uint32_t)c->db << 16) | fetch16();
+				int w = (c->p & F65816_M) == 0;
+
+				do_adc(w ? rd16(ad) : rd8(ad), w);
+				c->budget -= (4 + (w ? 1 : 0)) * fast;
+				continue;
+			}
+			case 0x7D: { /* ADC abs,X */
+				uint16_t base = fetch16();
+				uint32_t ad = ((uint32_t)c->db << 16) | (uint16_t)(base + c->x);
+				int w = (c->p & F65816_M) == 0;
+
+				do_adc(w ? rd16(ad) : rd8(ad), w);
+				c->budget -= (5 + (w ? 1 : 0)) * fast; /* base 4 + CY_SLOW */
+				continue;
+			}
+			case 0x65: { /* ADC dp */
+				uint16_t ad = (uint16_t)(c->dp + fetch8());
+				int w = (c->p & F65816_M) == 0;
+
+				do_adc(w ? rd16(ad) : rd8(ad), w);
+				c->budget -= (3 + (w ? 1 : 0) + ((c->dp & 0xFFu) ? 1 : 0)) * fast;
+				continue;
+			}
+			case 0xE9: { /* SBC #imm */
+				int w = (c->p & F65816_M) == 0;
+				uint16_t v = w ? fetch16() : fetch8();
+
+				do_sbc(v, w);
+				c->budget -= (2 + (w ? 1 : 0)) * fast;
+				continue;
+			}
+			case 0xED: { /* SBC abs */
+				uint32_t ad = ((uint32_t)c->db << 16) | fetch16();
+				int w = (c->p & F65816_M) == 0;
+
+				do_sbc(w ? rd16(ad) : rd8(ad), w);
+				c->budget -= (4 + (w ? 1 : 0)) * fast;
+				continue;
+			}
+			case 0xFD: { /* SBC abs,X */
+				uint16_t base = fetch16();
+				uint32_t ad = ((uint32_t)c->db << 16) | (uint16_t)(base + c->x);
+				int w = (c->p & F65816_M) == 0;
+
+				do_sbc(w ? rd16(ad) : rd8(ad), w);
+				c->budget -= (5 + (w ? 1 : 0)) * fast; /* base 4 + CY_SLOW */
+				continue;
+			}
+			case 0xE5: { /* SBC dp */
+				uint16_t ad = (uint16_t)(c->dp + fetch8());
+				int w = (c->p & F65816_M) == 0;
+
+				do_sbc(w ? rd16(ad) : rd8(ad), w);
+				c->budget -= (3 + (w ? 1 : 0) + ((c->dp & 0xFFu) ? 1 : 0)) * fast;
+				continue;
+			}
+
+			/* ---- LDY / STY / EOR: frequent index + logic ops ---- */
+			case 0xA0: { /* LDY #imm */
+				int w = (c->p & F65816_X) == 0;
+				uint16_t v = w ? fetch16() : fetch8();
+
+				if (w) {
+					c->y = v;
+					set_nz16(v);
+				} else {
+					c->y = (uint16_t)(v & 0xFFu);
+					set_nz8((uint8_t)v);
+				}
+				c->budget -= (2 + (w ? 1 : 0)) * fast;
+				continue;
+			}
+			case 0xAC: { /* LDY abs */
+				uint32_t ad = ((uint32_t)c->db << 16) | fetch16();
+				int w = (c->p & F65816_X) == 0;
+				uint16_t v = w ? rd16(ad) : rd8(ad);
+
+				if (w) {
+					c->y = v;
+					set_nz16(v);
+				} else {
+					c->y = (uint16_t)(v & 0xFFu);
+					set_nz8((uint8_t)v);
+				}
+				c->budget -= (4 + (w ? 1 : 0)) * fast;
+				continue;
+			}
+			case 0xA4: { /* LDY dp */
+				uint16_t ad = (uint16_t)(c->dp + fetch8());
+				int w = (c->p & F65816_X) == 0;
+				uint16_t v = w ? rd16(ad) : rd8(ad);
+
+				if (w) {
+					c->y = v;
+					set_nz16(v);
+				} else {
+					c->y = (uint16_t)(v & 0xFFu);
+					set_nz8((uint8_t)v);
+				}
+				c->budget -= (3 + (w ? 1 : 0) + ((c->dp & 0xFFu) ? 1 : 0)) * fast;
+				continue;
+			}
+			case 0x8C: { /* STY abs */
+				uint32_t ad = ((uint32_t)c->db << 16) | fetch16();
+				int w = (c->p & F65816_X) == 0;
+
+				if (w) {
+					wr16(ad, c->y);
+				} else {
+					wr8(ad, (uint8_t)c->y);
+				}
+				c->budget -= (4 + (w ? 1 : 0)) * fast;
+				continue;
+			}
+			case 0x84: { /* STY dp */
+				uint16_t ad = (uint16_t)(c->dp + fetch8());
+				int w = (c->p & F65816_X) == 0;
+
+				if (w) {
+					wr16(ad, c->y);
+				} else {
+					wr8(ad, (uint8_t)c->y);
+				}
+				c->budget -= (3 + (w ? 1 : 0) + ((c->dp & 0xFFu) ? 1 : 0)) * fast;
+				continue;
+			}
+			case 0x49: { /* EOR #imm */
+				int w = (c->p & F65816_M) == 0;
+				uint16_t v = w ? fetch16() : fetch8();
+
+				if (w) {
+					c->a ^= v;
+					set_nz16(c->a);
+				} else {
+					uint8_t r = (uint8_t)((uint8_t)c->a ^ (uint8_t)v);
+
+					c->a = (uint16_t)((c->a & 0xFF00u) | r);
+					set_nz8(r);
+				}
+				c->budget -= (2 + (w ? 1 : 0)) * fast;
+				continue;
+			}
+			case 0x4D: { /* EOR abs */
+				uint32_t ad = ((uint32_t)c->db << 16) | fetch16();
+				int w = (c->p & F65816_M) == 0;
+				uint16_t v = w ? rd16(ad) : rd8(ad);
+
+				if (w) {
+					c->a ^= v;
+					set_nz16(c->a);
+				} else {
+					uint8_t r = (uint8_t)((uint8_t)c->a ^ (uint8_t)v);
+
+					c->a = (uint16_t)((c->a & 0xFF00u) | r);
+					set_nz8(r);
+				}
+				c->budget -= (4 + (w ? 1 : 0)) * fast;
+				continue;
+			}
 			default:
 				break;
 		}

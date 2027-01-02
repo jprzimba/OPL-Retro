@@ -1047,15 +1047,17 @@ void snes_run_frame(uint16_t* framebuffer, int stride) {
 	}
 	/* The APU only needs to keep up at port accesses (apu_port_read/write
 	 * sync) and for audio output; syncing once per frame keeps the SPC700
-	 * and S-DSP code out of the per-scanline instruction working set. */
+	 * and S-DSP code out of the per-scanline instruction working set.
+	 * apu_sync_force() bypasses the small-delta threshold so the frame's
+	 * trailing master time is always processed before audio is generated. */
 	if (snes_prof_on) {
 		uint32_t t0 = snes_core_cycles();
 
-		apu_sync();
+		apu_sync_force();
 		apu_flush_dsp();
 		snes_prof_apu += snes_core_cycles() - t0;
 	} else {
-		apu_sync();
+		apu_sync_force();
 		apu_flush_dsp();
 	}
 }

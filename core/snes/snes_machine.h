@@ -425,6 +425,10 @@ void spc_reset(void);
  * calls dsp_run() every instruction). */
 void apu_sync(void);
 
+/* Forced variant used at the end of the frame: ignores the small-delta
+ * threshold so no master time is ever left unprocessed between frames. */
+void apu_sync_force(void);
+
 /* Runs any S-DSP samples still queued by deferred apu_sync() calls. */
 void apu_flush_dsp(void);
 

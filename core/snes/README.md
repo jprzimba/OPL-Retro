@@ -61,13 +61,16 @@ The S-DSP pushes 32 kHz stereo pairs into a 4096-pair ring. Each frame
 integer accumulator, returning the exact pair count for the frame
 (798/799 at 60.0988 Hz). The 3:2 48 kHz output is at unity gain and matches
 the S-DSP full-scale level. On the PS2 the frontend is only a playback stage
-(`audsrv` is configured for 48 kHz stereo S16): it linearly time-stretches
-the frame's pairs to a slow 1/128 frame-period tracker. At the nominal 60 Hz
-this is a ~0.2% stretch (about 801 pairs/frame); when the core runs slower
-the audio follows the slower video instead of leaving underrun gaps between
-frames. A single missed VSync cannot halve the pitch because the tracker
-uses the smoothed period, not the raw frame delta. The core output (and the
-host WAV) is unchanged by the playback stage.
+(`audsrv` is configured for 48 kHz stereo S16): the frame's pairs are queued
+into `audsrv` untouched, the same fixed-per-frame scheme as the Mega Drive
+core, so pitch always matches the core output. Scaling the pair count from
+the measured frame period (varispeed) is deliberately not done: audsrv's
+IOP ring is ~53 ms and `audsrv_wait_audio()` sleeps the EE thread until the
+data drains, so more audio per slower frame throttles the emulator further
+(positive feedback that locks the game far below its natural speed). When a
+heavy game runs below 60 FPS the fixed-rate output leaves small underrun
+gaps instead of pitch-shifting, as on the Mega Drive core. The core output
+(and the host WAV) is unchanged by the playback stage.
 
 ## ROM loading
 

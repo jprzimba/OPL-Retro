@@ -1291,40 +1291,97 @@ static void render_mode7(int line, int which, uint8_t prio_bg1) {
 	origin_x = ((a * m7_clip(hofs - hc)) & ~63) + ((b * m7_clip(vofs - vc)) & ~63) + ((b * vline) & ~63) + (hc << 8);
 	origin_y = ((c * m7_clip(hofs - hc)) & ~63) + ((d * m7_clip(vofs - vc)) & ~63) + ((d * vline) & ~63) + (vc << 8);
 
-	for (x = 0; x < 256; x++) {
-		int px = (p->mosaic & 1) ? x - (x % msize) : x;
-		int pixel_x, pixel_y, oob, tile, colour;
-		unsigned map_w, pix_w;
+	if (p->mosaic & 1) {
+		/* Mosaic path: px is quantised to msize-pixel blocks, so the affine
+		 * source coordinate is not a simple linear ramp; keep per-pixel math.
+		 * Mosaic is rare, so this path is not perf-critical. */
+		for (x = 0; x < 256; x++) {
+			int px = x - (x % msize);
+			int pixel_x, pixel_y, oob, tile, colour;
+			unsigned map_w, pix_w;
 
-		if (hf) {
-			px = 255 - px;
+			if (hf) {
+				px = 255 - px;
+			}
+			/* arithmetic right shifts match the hardware/bsnes model */
+			pixel_x = (origin_x + a * px) >> 8;
+			pixel_y = (origin_y + c * px) >> 8;
+			oob = ((pixel_x | pixel_y) & ~1023) != 0;
+
+			/* map at even bytes: word = tile number in the low byte */
+			map_w = ((((unsigned)pixel_y >> 3) & 0x7Fu) << 7) | (((unsigned)pixel_x >> 3) & 0x7Fu);
+			tile = (repeat == 3 && oob) ? 0 : p->vram[(map_w << 1) & 0xFFFFu];
+
+			/* tile data at odd bytes: pixel in the high byte */
+			pix_w = (((unsigned)tile << 6) | (((unsigned)pixel_y & 7u) << 3) | ((unsigned)pixel_x & 7u));
+			colour = (repeat == 2 && oob) ? 0 : p->vram[((pix_w << 1) | 1u) & 0xFFFFu];
+
+			if (which == 1) {
+				/* BG2 (EXTBG): bit7 of the colour selects the priority */
+				if (!(colour & 0x7F)) {
+					out[x] = 0;
+					continue;
+				}
+				out[x] = (uint16_t)(((colour & 0x80) ? (5 << 12) : (1 << 12)) | (colour & 0x7Fu));
+			} else {
+				if (!colour) {
+					out[x] = 0;
+					continue;
+				}
+				out[x] = (uint16_t)((prio_bg1 << 12) | 0x800u | (unsigned)(colour & 0xFF));
+			}
 		}
-		/* arithmetic right shifts match the hardware/bsnes model */
-		pixel_x = (origin_x + a * px) >> 8;
-		pixel_y = (origin_y + c * px) >> 8;
-		oob = ((pixel_x | pixel_y) & ~1023) != 0;
+		return;
+	}
 
-		/* map at even bytes: word = tile number in the low byte */
-		map_w = ((((unsigned)pixel_y >> 3) & 0x7Fu) << 7) | (((unsigned)pixel_x >> 3) & 0x7Fu);
-		tile = (repeat == 3 && oob) ? 0 : p->vram[(map_w << 1) & 0xFFFFu];
+	/* Fast path (no mosaic): the affine source coordinate advances by a
+	 * constant step per output pixel, so the per-pixel multiplies (a*px and
+	 * c*px) collapse into an accumulator add.  Horizontal flip only reverses
+	 * the step direction and shifts the start point by a*255/c*255.  This is
+	 * the hottest loop in Mode 7 titles (SMW intro, F1, Super Scope, ...) and
+	 * removing 2 multiplies + the hf/mosaic branches per pixel is a measurable
+	 * win on the EE's in-order pipeline. */
+	{
+		int acc_x = hf ? (origin_x + a * 255) : origin_x;
+		int acc_y = hf ? (origin_y + c * 255) : origin_y;
+		const int step_x = hf ? -a : a;
+		const int step_y = hf ? -c : c;
+		const int rep2 = (repeat == 2);
+		const int rep3 = (repeat == 3);
 
-		/* tile data at odd bytes: pixel in the high byte */
-		pix_w = (((unsigned)tile << 6) | (((unsigned)pixel_y & 7u) << 3) | ((unsigned)pixel_x & 7u));
-		colour = (repeat == 2 && oob) ? 0 : p->vram[((pix_w << 1) | 1u) & 0xFFFFu];
+		for (x = 0; x < 256; x++) {
+			int pixel_x = acc_x >> 8;
+			int pixel_y = acc_y >> 8;
+			int oob, tile, colour;
+			unsigned map_w, pix_w;
 
-		if (which == 1) {
-			/* BG2 (EXTBG): bit7 of the colour selects the priority */
-			if (!(colour & 0x7F)) {
-				out[x] = 0;
-				continue;
+			acc_x += step_x;
+			acc_y += step_y;
+
+			oob = ((pixel_x | pixel_y) & ~1023) != 0;
+
+			/* map at even bytes: word = tile number in the low byte */
+			map_w = ((((unsigned)pixel_y >> 3) & 0x7Fu) << 7) | (((unsigned)pixel_x >> 3) & 0x7Fu);
+			tile = (rep3 && oob) ? 0 : p->vram[(map_w << 1) & 0xFFFFu];
+
+			/* tile data at odd bytes: pixel in the high byte */
+			pix_w = (((unsigned)tile << 6) | (((unsigned)pixel_y & 7u) << 3) | ((unsigned)pixel_x & 7u));
+			colour = (rep2 && oob) ? 0 : p->vram[((pix_w << 1) | 1u) & 0xFFFFu];
+
+			if (which == 1) {
+				/* BG2 (EXTBG): bit7 of the colour selects the priority */
+				if (!(colour & 0x7F)) {
+					out[x] = 0;
+					continue;
+				}
+				out[x] = (uint16_t)(((colour & 0x80) ? (5 << 12) : (1 << 12)) | (colour & 0x7Fu));
+			} else {
+				if (!colour) {
+					out[x] = 0;
+					continue;
+				}
+				out[x] = (uint16_t)((prio_bg1 << 12) | 0x800u | (unsigned)(colour & 0xFF));
 			}
-			out[x] = (uint16_t)(((colour & 0x80) ? (5 << 12) : (1 << 12)) | (colour & 0x7Fu));
-		} else {
-			if (!colour) {
-				out[x] = 0;
-				continue;
-			}
-			out[x] = (uint16_t)((prio_bg1 << 12) | 0x800u | (unsigned)(colour & 0xFF));
 		}
 	}
 }
